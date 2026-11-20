@@ -2,9 +2,6 @@
 
 **Symbolique Inference Network Deterministic Intelligence Assistant**
 
-Produit d’ingénierie (pas une mini-démo showcase).  
-Local-first · patterns **01 RAG** + **02 tools** · couche **déterministe** forte.
-
 > Hub : [Chatbot Architectures Showcase](https://github.com/vinapol/chatbot-architectures-showcase)
 
 ---
