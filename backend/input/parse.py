@@ -1,0 +1,103 @@
+"""Couche INPUT : texte libre → (intent, payload) symboliques."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from core.sets import INTENTS
+from input.models import client_for, get_llm_client
+from input.parse_guard import correct_intent
+from input.parse_prompt import SYSTEM_PROMPT
+
+load_dotenv(Path(__file__).parent.parent / ".env", override=True)
+
+DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "moise")
+
+# compat : d'autres modules font encore `from input.parse import get_llm_client`
+__all__ = ["parse", "get_llm_client", "SYSTEM_PROMPT"]
+
+
+def _extract_json(text: str) -> dict:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return json.loads(text)
+
+
+def _normalize_payload(intent: str, payload: dict) -> dict:
+    """Corrige les confusions LLM child/parent ↔ element/set_name."""
+    out = dict(payload)
+
+    if intent in {"ASSERT_INSTANCE", "DEDUCE"}:
+        if not out.get("element") and out.get("child"):
+            out["element"] = out["child"]
+        if not out.get("set_name") and out.get("parent"):
+            out["set_name"] = out["parent"]
+
+    if intent == "ASSERT_SUBSET":
+        if not out.get("child") and out.get("element"):
+            out["child"] = out["element"]
+        if not out.get("parent") and out.get("set_name"):
+            out["parent"] = out["set_name"]
+
+    if intent in {"ASSERT_PAIR", "DEDUCE_PAIR"}:
+        if not out.get("rel_name") and out.get("name"):
+            out["rel_name"] = out["name"]
+        if not out.get("left_el") and out.get("element"):
+            out["left_el"] = out["element"]
+        if not out.get("right_el") and out.get("set_name"):
+            out["right_el"] = out["set_name"]
+
+    if intent == "ASSERT_RELATION":
+        if not out.get("name") and out.get("rel_name"):
+            out["name"] = out["rel_name"]
+
+    if intent == "ASSERT_SET_OP" and out.get("op"):
+        out["op"] = str(out["op"]).strip().casefold()
+
+    return out
+
+
+def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
+    """
+    Texte user → { ok, intent, payload } ou { ok: False, error }.
+    """
+    client, model = client_for("parse")
+
+    try:
+        response = client.chat.completions.create(
+            model=model,
+            temperature=0,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "system",
+                    "content": f'Contexte: user_id="{user_id}". Recopie cette valeur dans payload.user_id.',
+                },
+                {"role": "user", "content": message},
+            ],
+        )
+        raw = response.choices[0].message.content or ""
+        data = _extract_json(raw)
+    except Exception as e:
+        return {"ok": False, "error": f"parse failed: {e}"}
+
+    intent = data.get("intent")
+    payload = data.get("payload") or {}
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "payload must be an object"}
+
+    payload["user_id"] = user_id
+    if intent not in INTENTS:
+        return {"ok": False, "error": f"invalid intent: {intent!r}", "raw": data}
+
+    intent, payload = correct_intent(message, intent, payload)
+    payload = _normalize_payload(intent, payload)
+    payload["user_id"] = user_id
+    return {"ok": True, "intent": intent, "payload": payload}

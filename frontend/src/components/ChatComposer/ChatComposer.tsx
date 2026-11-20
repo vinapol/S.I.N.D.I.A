@@ -1,0 +1,40 @@
+import { FormEvent, useRef } from "react";
+import { AttachChip } from "../AttachChip/AttachChip";
+import { ComposerFields } from "./ComposerFields";
+import "./ChatComposer.css";
+
+type Props = {
+  input: string;
+  setInput: (v: string) => void;
+  pendingFile: File | null;
+  setPendingFile: (f: File | null) => void;
+  loading: boolean;
+  onSubmit: (e: FormEvent) => void;
+};
+
+export function ChatComposer(p: Props) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const canSend = Boolean(p.input.trim() || p.pendingFile);
+  return (
+    <form className="composer" onSubmit={p.onSubmit}>
+      {p.pendingFile ? (
+        <AttachChip
+          name={p.pendingFile.name}
+          disabled={p.loading}
+          onClear={() => {
+            p.setPendingFile(null);
+            if (fileRef.current) fileRef.current.value = "";
+          }}
+        />
+      ) : null}
+      <ComposerFields
+        fileRef={fileRef}
+        input={p.input}
+        setInput={p.setInput}
+        setPendingFile={p.setPendingFile}
+        loading={p.loading}
+        canSend={canSend}
+      />
+    </form>
+  );
+}

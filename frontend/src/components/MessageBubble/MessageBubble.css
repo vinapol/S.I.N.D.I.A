@@ -1,0 +1,42 @@
+.bubble {
+  max-width: min(92%, 34rem);
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  animation: rise 0.3s ease-out both;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  background: var(--user);
+  border-radius: 1rem 1rem 0.25rem 1rem;
+}
+
+.bubble.assistant {
+  align-self: flex-start;
+  background: var(--bot);
+  border-radius: 1rem 1rem 1rem 0.25rem;
+}
+
+.bubble.pending {
+  opacity: 0.7;
+}
+
+.bubble-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

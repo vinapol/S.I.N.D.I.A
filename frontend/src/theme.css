@@ -1,0 +1,26 @@
+:root {
+  --bg0: #0c1210;
+  --bg1: #14201a;
+  --ink: #e8f0ea;
+  --muted: #8aa094;
+  --line: #24352c;
+  --accent: #c6f24d;
+  --accent-ink: #10180f;
+  --user: #1c2e26;
+  --bot: #101a15;
+  --danger: #ff7a59;
+  --font-display: "Syne", sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}

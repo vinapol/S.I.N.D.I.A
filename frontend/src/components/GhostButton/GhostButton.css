@@ -1,0 +1,27 @@
+.ghost-btn {
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  padding: 0 0.9rem;
+  font-family: var(--font-display);
+  font-weight: 700;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ghost-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: rgba(198, 242, 77, 0.08);
+}
+
+.ghost-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ghost-btn.danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  background: rgba(255, 122, 89, 0.1);
+  color: var(--danger);
+}

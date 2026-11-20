@@ -1,0 +1,36 @@
+.shell-memory {
+  max-width: 820px;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 0.85rem;
+  overflow: hidden;
+  height: 100%;
+}
+.mem-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  letter-spacing: -0.03em;
+}
+.mem-sub { margin: 0.3rem 0 0; color: var(--muted); font-size: 0.85rem; }
+.mem-error { margin: 0; color: var(--danger); }
+.mem-body {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: 1rem;
+}
+.mem-body::-webkit-scrollbar { display: none; }
+.mem-section h2 {
+  margin: 0 0 0.65rem;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+}
+.mem-facts {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.mem-empty { margin: 0.5rem 0 0; color: var(--muted); font-size: 0.9rem; }

@@ -1,0 +1,12 @@
+.side-list {
+  padding: 0.35rem 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.side-empty {
+  margin: 0.75rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}

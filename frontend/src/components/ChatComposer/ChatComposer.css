@@ -1,0 +1,50 @@
+.composer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.25rem;
+}
+
+.composer-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.6rem;
+}
+
+.file-input {
+  display: none;
+}
+
+.composer input {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: rgba(10, 16, 13, 0.85);
+  color: var(--ink);
+  border-radius: 0.85rem;
+  padding: 0.9rem 1rem;
+  font: inherit;
+  outline: none;
+}
+
+.composer input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.composer button[type="submit"] {
+  border: 0;
+  border-radius: 0.85rem;
+  padding: 0 1.15rem;
+  font-family: var(--font-display);
+  font-weight: 700;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.composer button:disabled,
+.composer input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

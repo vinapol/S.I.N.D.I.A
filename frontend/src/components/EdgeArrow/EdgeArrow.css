@@ -1,0 +1,26 @@
+.edge-arrow {
+  position: fixed;
+  left: 0;
+  top: 1rem;
+  z-index: 30;
+  width: 1.35rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 0.65rem 0.65rem 0;
+  background: #121a16;
+  color: var(--ink);
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s ease, width 0.15s ease, color 0.15s ease;
+}
+
+.edge-arrow:hover {
+  width: 1.55rem;
+  background: #1a2420;
+  color: var(--accent);
+}

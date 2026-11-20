@@ -1,0 +1,83 @@
+"""API historique de chat (append / get / clear / list)."""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Literal
+
+from session import store
+
+Role = Literal["user", "assistant"]
+
+# Nombre max de tours gardés (user+assistant comptent chacun 1)
+MAX_TURNS = int(os.getenv("CHAT_HISTORY_MAX_TURNS", "40"))
+
+
+def get_history(session_id: str) -> list[dict[str, Any]]:
+    return store.load(session_id)
+
+
+def append_turn(
+    session_id: str,
+    role: Role,
+    content: str,
+    *,
+    intent: str | None = None,
+    user_id: str = "moise",
+) -> list[dict[str, Any]]:
+    store.ensure(session_id, user_id=user_id)
+    turns = store.load(session_id)
+    turn: dict[str, Any] = {"role": role, "content": content}
+    if intent:
+        turn["intent"] = intent
+    turns.append(turn)
+    if len(turns) > MAX_TURNS:
+        turns = turns[-MAX_TURNS:]
+
+    title = None
+    # Titre = premier message user (une fois)
+    if role == "user":
+        existing = store.get(session_id)
+        if existing and existing.get("title") in (None, "", "Nouvelle conversation"):
+            title = content.strip().split("\n", 1)[0][:60] or "Nouvelle conversation"
+
+    store.save(session_id, turns, user_id=user_id, title=title)
+    return turns
+
+
+def clear_history(session_id: str) -> None:
+    store.delete(session_id)
+
+
+def delete_conversation(session_id: str) -> dict[str, Any]:
+    try:
+        if not store.get(session_id):
+            return {"ok": False, "error": "conversation introuvable"}
+        store.delete(session_id)
+        return {"ok": True, "id": session_id}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def list_conversations(user_id: str) -> dict[str, Any]:
+    try:
+        return {"ok": True, "data": store.list_for_user(user_id)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def get_conversation(session_id: str) -> dict[str, Any]:
+    try:
+        row = store.get(session_id)
+        if not row:
+            return {"ok": False, "error": "conversation introuvable"}
+        return {"ok": True, "data": row}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def create_conversation(user_id: str, title: str | None = None) -> dict[str, Any]:
+    try:
+        return {"ok": True, "data": store.create(user_id=user_id, title=title)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}

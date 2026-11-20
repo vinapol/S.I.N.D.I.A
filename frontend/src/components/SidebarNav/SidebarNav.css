@@ -1,0 +1,35 @@
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.side-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 0.7rem 0.95rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.side-nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.side-nav-item.on {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.side-nav-ico {
+  width: 1.1rem;
+  text-align: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}

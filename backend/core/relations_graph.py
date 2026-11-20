@@ -1,0 +1,52 @@
+"""Charge le graphe complet pour infer_all()."""
+
+from __future__ import annotations
+
+from db import get_connection
+
+
+def get_full_graph(user_id: str) -> dict:
+    conn = get_connection()
+    try:
+        subsets = conn.execute(
+            "SELECT child, parent FROM relation_subsets WHERE user_id=%s",
+            (user_id,),
+        ).fetchall()
+        instances = conn.execute(
+            "SELECT element, set_name FROM relation_instances WHERE user_id=%s",
+            (user_id,),
+        ).fetchall()
+        ops = conn.execute(
+            """
+            SELECT result, op, left_set, right_set
+            FROM relation_set_ops WHERE user_id=%s
+            """,
+            (user_id,),
+        ).fetchall()
+        decls = conn.execute(
+            "SELECT name, domain, codomain FROM relation_decls WHERE user_id=%s",
+            (user_id,),
+        ).fetchall()
+        pairs = conn.execute(
+            """
+            SELECT rel_name, left_el, right_el
+            FROM relation_pairs WHERE user_id=%s
+            """,
+            (user_id,),
+        ).fetchall()
+        return {
+            "subsets": {(r["child"], r["parent"]) for r in subsets},
+            "instances": {(r["element"], r["set_name"]) for r in instances},
+            "set_ops": {
+                (r["result"], r["op"], r["left_set"], r["right_set"])
+                for r in ops
+            },
+            "decls": {
+                (r["name"], r["domain"], r["codomain"]) for r in decls
+            },
+            "pairs": {
+                (r["rel_name"], r["left_el"], r["right_el"]) for r in pairs
+            },
+        }
+    finally:
+        conn.close()

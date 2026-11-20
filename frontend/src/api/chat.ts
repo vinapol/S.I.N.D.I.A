@@ -1,0 +1,44 @@
+export type ChatResponse = {
+  ok: boolean;
+  intent?: string;
+  payload?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  session_id?: string;
+  stage?: string;
+  error?: string;
+  message?: string;
+};
+
+export async function sendChat(
+  message: string,
+  opts: { userId?: string; sessionId: string },
+): Promise<ChatResponse> {
+  const res = await fetch("/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message,
+      user_id: opts.userId ?? "moise",
+      session_id: opts.sessionId,
+    }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export function formatAssistant(data: ChatResponse): string {
+  const result = data.result ?? {};
+  if (typeof result.reply === "string" && result.reply.trim()) {
+    return result.reply;
+  }
+  if (!data.ok) {
+    return (
+      (typeof result.message === "string" && result.message) ||
+      data.error ||
+      data.message ||
+      "Erreur"
+    );
+  }
+  if (typeof result.message === "string") return result.message;
+  return "OK.";
+}

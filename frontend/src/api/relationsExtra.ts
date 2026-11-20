@@ -1,0 +1,44 @@
+import { deleteUrl, postJson } from "./http";
+
+export async function createSetOp(
+  result: string, op: string, left: string, right: string, userId = "moise",
+) {
+  return postJson("/memory/relations/set_op", {
+    user_id: userId, result, op, left, right,
+  });
+}
+
+export async function deleteSetOp(result: string, userId = "moise") {
+  const q = new URLSearchParams({ user_id: userId, result });
+  return deleteUrl(`/memory/relations/set_op?${q}`);
+}
+
+export async function createDecl(
+  name: string, domain: string, codomain: string, userId = "moise",
+) {
+  return postJson("/memory/relations/decl", {
+    user_id: userId, name, domain, codomain,
+  });
+}
+
+export async function deleteDecl(name: string, userId = "moise") {
+  const q = new URLSearchParams({ user_id: userId, name });
+  return deleteUrl(`/memory/relations/decl?${q}`);
+}
+
+export async function createPair(
+  relName: string, leftEl: string, rightEl: string, userId = "moise",
+) {
+  return postJson("/memory/relations/pair", {
+    user_id: userId, rel_name: relName, left_el: leftEl, right_el: rightEl,
+  });
+}
+
+export async function deletePair(
+  relName: string, leftEl: string, rightEl: string, userId = "moise",
+) {
+  const q = new URLSearchParams({
+    user_id: userId, rel_name: relName, left_el: leftEl, right_el: rightEl,
+  });
+  return deleteUrl(`/memory/relations/pair?${q}`);
+}

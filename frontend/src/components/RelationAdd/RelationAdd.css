@@ -1,0 +1,25 @@
+.rel-add {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
+  gap: 0.45rem;
+}
+
+.rel-add-3 {
+  grid-template-columns: auto 1fr 1fr 1fr auto;
+}
+
+.rel-add select,
+.rel-add input {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: rgba(10, 16, 13, 0.85);
+  color: var(--ink);
+  padding: 0.65rem 0.75rem;
+  font: inherit;
+}
+
+@media (max-width: 720px) {
+  .rel-add {
+    grid-template-columns: 1fr;
+  }
+}

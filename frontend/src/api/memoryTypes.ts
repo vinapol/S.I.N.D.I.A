@@ -1,0 +1,18 @@
+export type Fact = {
+  id: string;
+  content: string;
+  tags: string[];
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type SubsetRel = { child: string; parent: string };
+export type InstanceRel = { element: string; set_name: string };
+export type SetOpRel = {
+  result: string;
+  op: "union" | "intersection" | "difference" | "product" | string;
+  left: string;
+  right: string;
+};
+export type DeclRel = { name: string; domain: string; codomain: string };
+export type PairRel = { rel_name: string; left_el: string; right_el: string };

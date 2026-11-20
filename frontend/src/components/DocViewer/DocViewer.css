@@ -1,0 +1,10 @@
+.doc-viewer {
+  min-height: 0;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: rgba(10, 16, 13, 0.72);
+  overflow: hidden;
+}

@@ -1,0 +1,178 @@
+# S.I.N.D.I.A.
+
+**Symbolique Inference Network Deterministic Intelligence Assistant**
+
+Produit d’ingénierie (pas une mini-démo showcase).  
+Local-first · patterns **01 RAG** + **02 tools** · couche **déterministe** forte.
+
+> Hub : [Chatbot Architectures Showcase](https://github.com/vinapol/chatbot-architectures-showcase)
+
+---
+
+## Architecture cible
+
+```
+                    ┌─────────────────────┐
+                    │  Avatar 3D + Voix   │
+                    │  (synthèse vocale)  │
+                    └──────────┬──────────┘
+                               │
+┌──────────────────────────────▼──────────────────────────────┐
+│                         SINDIA                               │
+│                                                              │
+│  INPUT                                                       │
+│  ├─ LLM langage          (compréhension / dialogue)          │
+│  └─ Modèle vision        (analyse d’environnement)           │
+│                               │                              │
+│                               ▼                              │
+│  DÉTERMINISME  ★ cœur à développer                           │
+│  └─ Modèle symbolique     relations d’ensembles               │
+│     purement déterministe → redistribue les tâches           │
+│                               │                              │
+│                               ▼                              │
+│  TOOLS                                                       │
+│  ├─ Modèles spécialisés  Code · Math · Analyse d’image       │
+│  └─ Outils natifs        Python / C++                        │
+│                               │                              │
+│                               ▼                              │
+│  MÉMOIRE                                                     │
+│  ├─ SQL                  faits structurés                    │
+│  ├─ RAG                  docs / connaissance                 │
+│  ├─ Médias               image · son · texte                 │
+│  └─ Neo4j                contexte / relations long terme     │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Couches
+
+| Couche | Rôle | Notes |
+|--------|------|--------|
+| **Input** | LLM (langage) + vision (environnement) | Perception / compréhension, pas décision métier seule |
+| **Déterminisme** | Ensembles + relations (∈, ⊆) | Routage tools **et** déductions (ex. transitivité) — pas de matching textuel |
+| **Tools** | Modèles spécialisés + Python/C++ | Exécution concrète (code, calcul, analyse image…) |
+| **Mémoire** | SQL · RAG · médias · Neo4j | Court terme structuré + long terme relationnel |
+| **Présence** | Avatar 3D + synthèse vocale | Interface produit (créée à part) |
+
+### Lien avec le showcase
+
+| Brique démo | Dans SINDIA |
+|-------------|-------------|
+| **01 RAG** | Mémoire RAG / citations |
+| **02 Action SQL** | Tools + SQL contrôlés |
+| ex-04 local | Tout tourne en local (Ollama, etc.) |
+| ex-05 neuro-symbolic | Couche **déterminisme** (symbolique) |
+
+---
+
+## Structure repo
+
+```
+sindia/
+├── README.md
+├── backend/
+│   ├── main.py                 # orchestrateur / API
+│   ├── input/                  # LLM langage + vision
+│   ├── core/                   # ensembles, route_task, infer, dispatch
+│   ├── tools/                  # registry + exécuteurs (code, vision…)
+│   ├── memory/                 # SQL, RAG, médias, Neo4j
+│   ├── session/                # historique de chat court terme
+│   └── …
+├── frontend/                   # UI + avatar 3D + voix (plus tard)
+└── …
+```
+
+## MVP
+
+**Objectif :** une **fonctionnalité bout-en-bout** qui traverse toutes les couches, sans avatar 3D ni TTS.
+
+### Cible idéale d’usage
+**App mobile** — caméra + vision temps réel (environnement).  
+C’est le meilleur fit produit pour la couche **Input vision**.
+
+### Découpage pragmatique
+
+| Phase | Interface | Ce qu’on prouve |
+|-------|-----------|-----------------|
+| **MVP-1** | Messagerie **texte** simple (web ou mobile chat) | Pipeline complet : Input LLM → Déterminisme → 1 tool → Mémoire |
+| **MVP-2** | **App mobile** + caméra | Vision temps réel branchée sur le même déterminisme |
+
+**On commence par MVP-1** pour valider le cœur (surtout le **déterminisme**), sans bloquer sur caméra / permissions / latence vidéo.  
+L’API reste la même : MVP-2 = nouveau client (caméra), pas une autre archi.
+
+### Rôle MVP-1 : **Mémoire perso**
+
+SINDIA garde et retrouve ce que tu lui confies.
+
+| Intention (symbole) | Tool | Store |
+|---------------------|------|--------|
+| `REMEMBER` | `create_memory` | Postgres `facts` |
+| `RECALL` | `recall_memory` | SQL d’abord (+ RAG plus tard) |
+| `CHITCHAT` | — | réponse LLM seule |
+
+### Flux MVP-1
+
+1. User envoie un message texte  
+2. **Input** : LLM → `intent ∈ {REMEMBER, RECALL, CHITCHAT}` + payload  
+3. **Déterminisme (routage)** : \(f(intent)\) + `required ⊆ provided` → task  
+4. **Mémoire** : `create_memory` / `recall_memory`  
+5. Réponse texte dans l’UI messagerie  
+
+### Déterminisme : ensembles (pas du texte)
+
+Deux jobs dans `backend/determinism/` :
+
+1. **Routage** — `sets.py` + `route_task.py` : intents/tools comme `frozenset`, mapping \(f\), check ⊆  
+2. **Inférence** — `infer.py` : si `humain ⊆ mortel` et `Platon ∈ humain` ⇒ `Platon ∈ mortel` (transitivité)
+
+Le LLM ne doit **pas** être contourné par des `if "rappelle" in text` dans cette couche.
+
+```bash
+cd backend
+source ../.venv/bin/activate
+PYTHONPATH=. python -m determinism.infer    # démo Platon
+```
+
+Détails : [`backend/determinism/README.md`](backend/determinism/README.md)
+
+### Suite (tools & modèles)
+
+Checklist pour chaque nouveau tool : [`backend/tools/README.md`](backend/tools/README.md).  
+Modèles par rôle : `input/models.py` + `LLM_MODEL_*` dans `.env`.
+
+Ordre suggéré : `infer` → Redis sessions → RAG → tools code/vision → multi-modèles Ollama.
+
+Hors MVP-1 : avatar 3D, voix, Neo4j multi-hop, C++.
+
+## Statut
+
+🧭 MVP chat : parse → déterminisme → mémoire + chitchat (persona + historique).  
+Extensible via `tools/registry.py` + `input/models.py`.
+
+## Infra (`docker-compose.yml` dédié)
+
+```bash
+cd sindia
+make up          # ou : docker compose up -d
+make env         # copie .env.example → .env
+make ps
+make help        # liste des cibles
+```
+
+| Service | Port host | Credentials / URL |
+|---------|-----------|-------------------|
+| **Postgres** | `5433` | `sindia` / `sindia`, DB `sindia` |
+| **Qdrant** | `6335` | `http://127.0.0.1:6335` |
+| **Neo4j** | `7474` / `7687` | `neo4j` / `sindia` |
+| **Redis** | `6380` | `redis://127.0.0.1:6380/0` |
+| **Médias** | volume `sindia_media` | fichiers image / son / docs |
+
+`backend/memory/schema.sql` est monté dans `docker-entrypoint-initdb.d` (appliqué **une fois**, au premier create du volume Postgres).  
+Si tu modifies le schéma après coup : `psql` manuel ou reset volume (`docker compose down -v` — destructif).
+
+Copier la config :
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+Ollama reste **hors** Compose (installé sur la machine / Mac Mini).

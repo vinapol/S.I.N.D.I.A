@@ -1,0 +1,49 @@
+.docs-empty {
+  min-height: 0;
+  border: 1px dashed var(--line);
+  border-radius: 1rem;
+  padding: 2rem 1.25rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.docs-empty-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.15rem;
+}
+
+.docs-empty > p {
+  margin: 0;
+  max-width: 36rem;
+}
+
+.docs-quick {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  width: min(100%, 28rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.docs-quick button {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: rgba(10, 16, 13, 0.55);
+  color: var(--ink);
+  text-align: left;
+  border-radius: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  cursor: pointer;
+}
+
+.docs-quick span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}

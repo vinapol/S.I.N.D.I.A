@@ -1,0 +1,60 @@
+# Stack dédiée SINDIA (indépendante du hub showcase)
+# Ports décalés pour pouvoir cohabiter avec 01/02 si besoin.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sindia
+      POSTGRES_PASSWORD: sindia
+      POSTGRES_DB: sindia
+    ports:
+      - "5433:5432"
+    volumes:
+      - sindia_postgres:/var/lib/postgresql/data
+      # Appliqué au premier démarrage du volume uniquement
+      - ./backend/memory/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sindia -d sindia"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.5
+    ports:
+      - "6335:6333"
+      - "6336:6334"
+    volumes:
+      - sindia_qdrant:/qdrant/storage
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/sindia
+    ports:
+      - "7474:7474"   # Browser HTTP
+      - "7687:7687"   # Bolt
+    volumes:
+      - sindia_neo4j:/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    volumes:
+      - sindia_redis:/data
+    restart: unless-stopped
+
+  # Volume seul pour image / son / documents (monté par le backend plus tard)
+  # Utilisation : docker volume inspect sindia_media
+
+volumes:
+  sindia_postgres:
+  sindia_qdrant:
+  sindia_neo4j:
+  sindia_redis:
+  sindia_media:

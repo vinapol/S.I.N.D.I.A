@@ -1,0 +1,15 @@
+.thread {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.25rem 0.15rem 0.5rem;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+}
+
+.thread::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}

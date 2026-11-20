@@ -1,0 +1,103 @@
+"""Recall hybride : RAG (Qdrant) + boost mots-clés, fallback SQL ILIKE."""
+
+from __future__ import annotations
+
+import re
+
+from db import get_connection
+from memory.qdrant_store import search_facts
+
+
+def _sql_recall(
+    user_id: str,
+    tags: list[str] | None,
+    query: str | None,
+) -> list[dict]:
+    conn = get_connection()
+    sql = "SELECT id, content, tags, created_at, user_id FROM facts WHERE user_id = %s"
+    params: list = [user_id]
+    if tags:
+        sql += " AND tags && %s"
+        params.append(tags)
+    if query:
+        sql += " AND content ILIKE %s"
+        params.append(f"%{query}%")
+    sql += " ORDER BY created_at DESC LIMIT 50"
+    try:
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _rerank(rows: list[dict], query: str) -> list[dict]:
+    q = (query or "").casefold()
+    tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
+
+    def key(row: dict) -> float:
+        content = (row.get("content") or "").casefold()
+        score = float(row.get("score") or 0.0)
+        score += sum(0.12 for t in tokens if t in content)
+        # indices forts pour identité / sport
+        if any(t in q for t in ("nom", "appelle")) and (
+            "appelle" in content or "nom" in content
+        ):
+            score += 0.35
+        if "sport" in q and any(
+            w in content for w in ("sport", "basket", "foot", "yoga", "tennis")
+        ):
+            score += 0.25
+        return score
+
+    return sorted(rows, key=key, reverse=True)
+
+
+def recall_memory(
+    user_id: str,
+    tags: list[str] | None = None,
+    query: str | None = None,
+) -> dict:
+    rag_error = None
+
+    if query:
+        try:
+            rag_hits = search_facts(query, user_id=user_id, score_threshold=0.4)
+            if tags:
+                tagset = set(tags)
+                rag_hits = [
+                    h
+                    for h in rag_hits
+                    if tagset.intersection(h.get("tags") or [])
+                ]
+
+            # Fusionne d'éventuels hits SQL exacts (mots-clés)
+            try:
+                sql_hits = _sql_recall(user_id, tags, query)
+            except Exception:
+                sql_hits = []
+
+            by_id: dict[str, dict] = {}
+            for h in rag_hits:
+                by_id[str(h.get("id"))] = h
+            for h in sql_hits:
+                hid = str(h.get("id"))
+                if hid not in by_id:
+                    h = dict(h)
+                    h["score"] = h.get("score", 0.55)
+                    h["source"] = "sql"
+                    by_id[hid] = h
+
+            merged = _rerank(list(by_id.values()), query)
+            if merged:
+                return {"ok": True, "data": merged, "mode": "rag"}
+        except Exception as e:
+            rag_error = str(e)
+
+    try:
+        rows = _sql_recall(user_id, tags, query)
+        out: dict = {"ok": True, "data": rows, "mode": "sql"}
+        if rag_error:
+            out["rag_warning"] = rag_error
+        return out
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
