@@ -31,12 +31,17 @@ export function McpPanel() {
   const [probed, setProbed] = useState<Record<string, string>>({});
 
   function refresh() {
+    setError("");
     listMcpServers()
       .then(setServers)
       .catch(() => setError("serveurs MCP indisponibles"));
   }
 
   useEffect(refresh, []);
+  useEffect(() => {
+    if (open) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   async function probe(s: McpServer) {
     const key = s.name;

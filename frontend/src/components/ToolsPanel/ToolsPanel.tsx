@@ -9,11 +9,18 @@ export function ToolsPanel() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
-  useEffect(() => {
+  function load() {
+    setError("");
     listTools()
       .then(setTools)
       .catch(() => setError("outils indisponibles"));
-  }, []);
+  }
+
+  useEffect(load, []);
+  useEffect(() => {
+    if (open) load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   async function toggle(tool: ToolInfo) {
     setBusy(tool.name);
