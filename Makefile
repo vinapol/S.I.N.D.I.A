@@ -3,21 +3,82 @@
 
 COMPOSE ?= docker compose
 BACKEND  := backend
+FRONTEND := frontend
 ENV_FILE := $(BACKEND)/.env
+VENV     := .venv
+PY       := $(VENV)/bin/python
 
-.PHONY: help up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
+BACKEND_HOST  ?= 127.0.0.1
+BACKEND_PORT  ?= 8000
+BACKEND_URL   ?= http://$(BACKEND_HOST):$(BACKEND_PORT)
+FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 reste l'adresse officielle
+FRONTEND_PORT ?= 5175
+TEXT          ?= Bonjour, je suis SINDIA.
+
+.PHONY: help dev setup backend frontend banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
+dev: env up ## Lance TOUT : stack docker + API + frontend (Ctrl-C stoppe)
+	@trap 'kill 0' EXIT INT TERM; \
+	( cd $(BACKEND) && set -a && . ./.env && set +a && \
+		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload ) & \
+	( cd $(FRONTEND) && exec env BACKEND_URL=$(BACKEND_URL) \
+		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort ) & \
+	wait
+
+setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
+	@test -d $(VENV) || python3 -m venv $(VENV)
+	@$(PY) -m pip install -U pip
+	@$(PY) -m pip install -r $(BACKEND)/requirements.txt
+	@$(PY) -m pip install pocket-tts --extra-index-url https://download.pytorch.org/whl/cpu
+	@cd $(FRONTEND) && npm install
+	@$(MAKE) -s env
+	@echo "→ Prêt. Lance tout avec : make dev"
+
+backend: ## Lance l'API seule (uvicorn --reload, $(BACKEND_HOST):$(BACKEND_PORT))
+	cd $(BACKEND) && set -a && . ./.env && set +a && \
+		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload
+
+frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
+	cd $(FRONTEND) && BACKEND_URL=$(BACKEND_URL) \
+		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
+
+speak: ## Synthétise TEXT avec Pocket TTS (make speak TEXT="...")
+	@cd $(BACKEND) && ../$(PY) -c 'from voice.tts import speak; print(speak("$(TEXT)"))'
+
+test: ## Tests backend complets, LLM requis (pytest, ≈5 min)
+	cd $(BACKEND) && set -a && . ./.env && set +a && \
+		PYTHONPATH=. ../$(PY) -m pytest tests/ -v
+
+test-fast: ## Tests sans LLM (dont le moteur déterministe, < 5 s)
+	cd $(BACKEND) && PYTHONPATH=. ../$(PY) -m pytest \
+		tests/test_route.py tests/test_infer.py tests/test_parse_guard.py -v
+
+clean-tts: ## Supprime les WAV générés (backend/data/tts)
+	rm -rf $(BACKEND)/data/tts && mkdir -p $(BACKEND)/data/tts
+	@echo "→ WAV de synthèse supprimés"
+
 up: ## Démarre la stack (Postgres, Qdrant, Neo4j, Redis)
 	$(COMPOSE) up -d
-	@echo "→ Postgres  127.0.0.1:5433  (sindia/sindia)"
-	@echo "→ Qdrant    http://127.0.0.1:6335"
-	@echo "→ Neo4j     http://127.0.0.1:7474  (neo4j/sindia)"
-	@echo "→ Redis     127.0.0.1:6380"
+	@$(MAKE) -s banner
+
+banner: ## Affiche les adresses de démarrage
+	@echo ""
+	@echo "  ┌──────────────────────────────────────────────────┐"
+	@echo "  │  S.I.N.D.I.A — Symbolic Inference Network        │"
+	@echo "  │                Deterministic Intelligence        │"
+	@echo "  └──────────────────────────────────────────────────┘"
+	@echo "  S.I.N.D.I.A  →  http://localhost:$(FRONTEND_PORT)"
+	@echo "  API          →  $(BACKEND_URL)   (docs : $(BACKEND_URL)/docs)"
+	@echo "  Postgres     →  127.0.0.1:5433  (sindia/sindia)"
+	@echo "  Qdrant       →  http://127.0.0.1:6335"
+	@echo "  Neo4j        →  http://127.0.0.1:7474  (neo4j/sindia)"
+	@echo "  Redis        →  127.0.0.1:6380"
+	@echo ""
 
 down: ## Arrête la stack (garde les volumes)
 	$(COMPOSE) down

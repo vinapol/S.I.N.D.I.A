@@ -33,3 +33,9 @@ Thumbs.db
 #logs
 *.log
 logs/
+
+# Google OAuth (secrets locaux)
+backend/credentials.json
+
+# MCP : config locale (chemins/exécutables propres à la machine)
+backend/mcp_servers.json

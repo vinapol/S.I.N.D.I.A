@@ -16,6 +16,12 @@
   color: var(--ink);
   padding: 0.65rem 0.75rem;
   font: inherit;
+  min-width: 0;
+  width: 100%;
+}
+
+.rel-add select {
+  width: auto;
 }
 
 @media (max-width: 720px) {

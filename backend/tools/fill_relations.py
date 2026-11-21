@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from core.plan_next import _readable_urls
 from core.relations_ops import add_pair, add_relation_decl
 from core.relations_store import add_instance, add_subset
 from tools.fill_relations_extract import extract_relations_json
+from tools.web_read import read_page
 from tools.web_search import web_search
 
 
@@ -15,6 +17,7 @@ def fill_relations(
 ) -> dict:
     text = (content or "").strip()
     search_meta = None
+    pages_meta: list[dict] = []
     if not text and query:
         hit = web_search(user_id=user_id, query=query, max_results=5)
         if not hit.get("ok"):
@@ -24,6 +27,17 @@ def fill_relations(
             f"{r.get('title','')}\n{r.get('snippet','')}\n{r.get('url','')}"
             for r in (hit.get("data") or [])
         ]
+        # Lecture réelle des 2 premières pages lisibles : extraire depuis le
+        # texte complet, pas seulement les snippets.
+        for url in _readable_urls(hit, 2):
+            pr = read_page(user_id=user_id, url=url)
+            if not pr.get("ok"):
+                continue
+            row = (pr.get("data") or [{}])[0]
+            pages_meta.append(
+                {"url": pr.get("url"), "title": (pr.get("title") or "")[:120]}
+            )
+            parts.append((row.get("text") or "")[:3000])
         text = f"Requête: {query}\n\n" + "\n\n".join(parts)
     if not text:
         return {"ok": False, "error": "content ou query requis"}
@@ -38,6 +52,7 @@ def fill_relations(
         "user_id": user_id,
         "source": "search" if search_meta else "content",
         "search": search_meta,
+        "pages": pages_meta,
         "extracted": {
             "subsets": extracted["subsets"],
             "instances": extracted["instances"],

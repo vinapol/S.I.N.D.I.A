@@ -1,0 +1,120 @@
+.tools-panel {
+  min-width: 0;
+  flex: 1;
+}
+
+.panel-trigger {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-align: left;
+  padding: 0.4rem 0.55rem;
+  cursor: pointer;
+  border-radius: 0.5rem;
+}
+
+.panel-trigger:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+}
+
+.tools-list {
+  list-style: none;
+  margin: 0.25rem 0 0.5rem;
+  padding: 0;
+  max-height: 11rem;
+  overflow-y: auto;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.tools-list::-webkit-scrollbar { display: none; }
+
+.anchored-panel .tools-list {
+  max-height: none;
+  flex: none;
+}
+
+.tool-name {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.3rem 0.4rem;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 0.5rem;
+  min-width: 0;
+}
+
+.tool-name:hover {
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+}
+
+.tool-name:disabled {
+  opacity: 0.5;
+}
+
+.tool-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-row:not(.on) .tool-label {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.tool-switch {
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  position: relative;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.tool-switch::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0.12rem;
+  transform: translateY(-50%);
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: var(--muted);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.tool-switch.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.tool-switch.on::after {
+  transform: translate(0.62rem, -50%);
+  background: var(--accent);
+}
+
+.tools-error {
+  margin: 0.2rem 0.4rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}

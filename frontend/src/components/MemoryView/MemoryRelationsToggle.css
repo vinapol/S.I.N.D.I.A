@@ -1,0 +1,21 @@
+.mem-rel-toggle {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.mem-rel-toggle button {
+  border: 1px solid rgba(127, 180, 255, 0.3);
+  background: transparent;
+  color: var(--text-dim, #9aa7b8);
+  border-radius: 999px;
+  padding: 4px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.mem-rel-toggle button.is-on {
+  background: rgba(127, 180, 255, 0.15);
+  color: var(--text, #e8eef6);
+  border-color: rgba(127, 180, 255, 0.6);
+}

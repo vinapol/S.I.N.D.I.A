@@ -140,6 +140,30 @@ Ordre suggéré : `infer` → Redis sessions → RAG → tools code/vision → m
 
 Hors MVP-1 : avatar 3D, voix, Neo4j multi-hop, C++.
 
+## Outils & MCP
+
+Les tools sont enregistrés dans `backend/tools/registry.py` (TOOL_FUNCS + TOOL_META),
+routés via `backend/core/sets.py` (INTENTS → ROUTE → REQUEST_TYPES) et parsés par
+`backend/input/parse_prompt.py`. Beaucoup de narrations « données » sont générées en
+code pur (`backend/input/narrate.py`) pour éviter l'hallucination.
+
+### MCP (Model Context Protocol)
+
+SINDIA peut appeler des serveurs MCP locaux (transport stdio, process éphémère par appel) :
+
+| Élément | Rôle |
+|---------|------|
+| `backend/mcp_servers.json` | Config des serveurs (clé = nom, `commande` = ligne de lancement, `env`, `timeout`) |
+| `backend/tools/mcp_client.py` | Passerelle : `mcp_list`, `mcp_call`, sonde, CRUD de config |
+| `GET/POST/DELETE /mcp/servers` + `GET /mcp/servers/{name}/tools` | API de gestion |
+| Panneau **MCP** de la sidebar | Ajout/retrait/sonde des serveurs depuis l'interface (modal ancrée) |
+
+Dans le chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
+« via le serveur X, appelle l'outil Y avec … » → `MCP_CALL`.
+
+Le transport HTTP/SSE n'est pas supporté (serveurs locaux uniquement) et le serveur
+`fichiers` fourni en exemple est borné au dossier du projet.
+
 ## Statut
 
 🧭 MVP chat : parse → déterminisme → mémoire + chitchat (persona + historique).  

@@ -1,4 +1,5 @@
 import { formatAssistant, sendChat, uploadDocument } from "../api/index";
+import { isVoiceOn, playUrl } from "../api/voice";
 import type { Msg } from "../types/chat";
 
 export function push(
@@ -35,10 +36,12 @@ export async function uploadThenChat(
       return;
     }
   }
+  const voice = isVoiceOn();
   const data = await sendChat(
     title ? `à propos du document « ${title} » : ${text}` : text,
-    { sessionId },
+    { sessionId, voice },
   );
   push(setMessages, "assistant", formatAssistant(data), data.intent);
+  if (voice && data.audio_url) playUrl(data.audio_url);
   await onDone?.();
 }

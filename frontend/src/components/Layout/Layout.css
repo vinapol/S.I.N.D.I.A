@@ -11,12 +11,14 @@
 
 .layout {
   height: 100%;
+  --side-w: 288px;
   display: grid;
-  grid-template-columns: 288px minmax(0, 1fr);
+  grid-template-columns: var(--side-w) minmax(0, 1fr);
   gap: 0;
 }
 
 .layout.side-collapsed {
+  --side-w: 0px;
   grid-template-columns: 0 minmax(0, 1fr);
 }
 
@@ -27,7 +29,7 @@
 }
 
 @media (max-width: 860px) {
-  .layout.with-side { grid-template-columns: 260px minmax(0, 1fr); }
+  .layout.with-side { --side-w: 260px; grid-template-columns: var(--side-w) minmax(0, 1fr); }
 }
 
 @media (max-width: 720px) {

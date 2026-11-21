@@ -10,7 +10,10 @@ Pour ajouter un tool :
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from memory.create_memory import create_memory
@@ -21,15 +24,33 @@ from tools.document_tools import (
     save_document_text,
 )
 from tools.fill_relations import fill_relations
+from tools.file_ops import create_file, list_files, read_local_file
+from tools.google_api import (
+    agenda_create,
+    agenda_list,
+    drive_list,
+    mail_list,
+    mail_send,
+    sheets_append,
+    sheets_read,
+)
+from tools.mcp_client import mcp_call, mcp_list
 from tools.inference_tools import (
     assert_instance,
+    assert_negative,
     assert_pair,
     assert_relation,
+    assert_rule,
     assert_set_op,
     assert_subset,
+    assert_tool_trigger,
+    compute_arith,
     deduce_membership,
     deduce_pair,
+    quant_query,
+    suggest_tools,
 )
+from tools.web_read import read_page
 from tools.web_search import web_search
 
 ToolFn = Callable[..., dict[str, Any]]
@@ -42,13 +63,32 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "assert_set_op": assert_set_op,
     "assert_relation": assert_relation,
     "assert_pair": assert_pair,
+    "assert_rule": assert_rule,
+    "assert_negative": assert_negative,
+    "quant_query": quant_query,
+    "compute_arith": compute_arith,
+    "assert_tool_trigger": assert_tool_trigger,
+    "suggest_tools": suggest_tools,
     "deduce_membership": deduce_membership,
     "deduce_pair": deduce_pair,
     "read_document": read_document_tool,
     "list_documents": list_documents_tool,
     "save_document_text": save_document_text,
     "web_search": web_search,
+    "read_page": read_page,
+    "agenda_list": agenda_list,
+    "agenda_create": agenda_create,
+    "mail_list": mail_list,
+    "mail_send": mail_send,
+    "drive_list": drive_list,
+    "sheets_read": sheets_read,
+    "sheets_append": sheets_append,
     "fill_relations": fill_relations,
+    "create_file": create_file,
+    "read_local_file": read_local_file,
+    "list_files": list_files,
+    "mcp_list": mcp_list,
+    "mcp_call": mcp_call,
 }
 
 
@@ -58,3 +98,86 @@ def get_tool(name: str) -> ToolFn | None:
 
 def list_tools() -> list[str]:
     return sorted(TOOL_FUNCS)
+
+
+# --- Catalogue lisible + activation/désactivation persistée ---
+
+TOOL_META: dict[str, str] = {
+    "create_memory": "Enregistrer un fait en mémoire (Postgres)",
+    "recall_memory": "Retrouver des faits en mémoire (Postgres + RAG)",
+    "assert_subset": "Déclarer un sous-ensemble (A ⊆ B)",
+    "assert_instance": "Déclarer un élément dans un ensemble (x ∈ A)",
+    "assert_set_op": "Définir un ensemble par opération (∪ ∩ ∖ ×)",
+    "assert_relation": "Déclarer une relation R ⊆ A × B",
+    "assert_pair": "Ajouter une paire (a, b) à une relation",
+    "assert_rule": "Règle si/alors (tous les X sont Y, sauf Z)",
+    "assert_negative": "Négation explicite (x ∉ A, A ⊄ B)",
+    "quant_query": "Quantificateurs ∃ / ∀ / cardinal sur un ensemble",
+    "compute_arith": "Calcul arithmétique sûr (+ − × ÷ % **)",
+    "assert_tool_trigger": "Lier un sujet à un outil (« quand je parle de X, cherche sur le web »)",
+    "suggest_tools": "Déduire les outils utilisables selon le message",
+    "deduce_membership": "Déduire un ∈ via la clôture du graphe",
+    "deduce_pair": "Déduire une paire via la clôture du graphe",
+    "read_document": "Lire un document indexé",
+    "list_documents": "Lister les documents indexés",
+    "save_document_text": "Sauvegarder un texte comme document",
+    "web_search": "Recherche web (snippets DuckDuckGo)",
+    "read_page": "Lire le texte complet d'une page web",
+    "agenda_list": "Google Agenda — événements à venir",
+    "agenda_create": "Google Agenda — créer un événement",
+    "mail_list": "Gmail — derniers mails / recherche",
+    "mail_send": "Gmail — envoyer un mail",
+    "drive_list": "Google Drive — lister les fichiers",
+    "sheets_read": "Google Sheets — lire un classeur",
+    "sheets_append": "Google Sheets — ajouter des lignes",
+    "fill_relations": "Remplir les relations depuis un texte",
+    "create_file": "Créer/écrire un fichier sur le disque",
+    "read_local_file": "Lire un fichier du disque",
+    "list_files": "Lister un dossier du disque",
+    "mcp_list": "Lister les serveurs MCP configurés et leurs outils",
+    "mcp_call": "Exécuter un outil d'un serveur MCP",
+}
+
+_STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")
+
+
+def _state_path() -> Path:
+    return Path(os.getenv("TOOLS_STATE_FILE") or _STATE_PATH_DEFAULT)
+
+
+def _read_state() -> dict[str, bool]:
+    try:
+        raw = json.loads(_state_path().read_text())
+        return {k: bool(v) for k, v in raw.items() if k in TOOL_FUNCS}
+    except Exception:
+        return {}
+
+
+def is_enabled(name: str) -> bool:
+    """Un tool absent de l'état sauvegardé est activé par défaut."""
+    return _read_state().get(name, True)
+
+
+def set_enabled(name: str, enabled: bool) -> dict[str, Any]:
+    if name not in TOOL_FUNCS:
+        return {"ok": False, "error": f"outil inconnu: {name}"}
+    state = _read_state()
+    state[name] = bool(enabled)
+    try:
+        _state_path().parent.mkdir(parents=True, exist_ok=True)
+        _state_path().write_text(json.dumps(state, indent=2, sort_keys=True))
+    except Exception as e:
+        return {"ok": False, "error": f"sauvegarde impossible: {e}"}
+    return {"ok": True, "tool": name, "enabled": bool(enabled)}
+
+
+def tool_catalog() -> list[dict[str, Any]]:
+    state = _read_state()
+    return [
+        {
+            "name": name,
+            "description": TOOL_META.get(name, ""),
+            "enabled": state.get(name, True),
+        }
+        for name in sorted(TOOL_FUNCS)
+    ]

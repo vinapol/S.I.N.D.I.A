@@ -1,8 +1,21 @@
 .shell-docs {
   max-width: 1100px;
   display: grid;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 0.85rem;
+}
+
+.doc-main {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-main > * {
+  min-height: 0;
+  max-width: 100%;
 }
 
 .docs-error {

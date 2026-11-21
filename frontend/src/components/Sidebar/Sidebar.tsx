@@ -2,6 +2,8 @@ import { SideList } from "../SideList/SideList";
 import { SIDE_LABELS } from "./sidebarLabels";
 import type { SidebarProps } from "./sidebarProps";
 import { SidebarHead } from "./SidebarHead";
+import { ToolsPanel } from "../ToolsPanel/ToolsPanel";
+import { McpPanel } from "../McpPanel/McpPanel";
 import "./Sidebar.css";
 
 export function Sidebar(p: SidebarProps) {
@@ -11,6 +13,10 @@ export function Sidebar(p: SidebarProps) {
       <div className="side-section-label">{SIDE_LABELS[p.tab]}</div>
       <div className="side-scroll">
         <SideList {...p} />
+      </div>
+      <div className="side-actions">
+        <ToolsPanel />
+        <McpPanel />
       </div>
       <div className="side-foot">
         <p className="side-user" title={p.sessionId}>

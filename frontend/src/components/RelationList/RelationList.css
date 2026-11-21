@@ -19,6 +19,7 @@
   padding: 0.55rem 0.75rem;
   border-radius: 999px;
   border: 1px solid transparent;
+  min-width: 0;
 }
 
 .rel-row:hover {
@@ -28,4 +29,10 @@
 
 .rel-row span {
   font-size: 0.9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rel-row .ghost-btn {
+  flex-shrink: 0;
 }

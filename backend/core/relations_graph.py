@@ -34,6 +34,20 @@ def get_full_graph(user_id: str) -> dict:
             """,
             (user_id,),
         ).fetchall()
+        rules = conn.execute(
+            """
+            SELECT condition, conclusion, exception
+            FROM relation_rules WHERE user_id=%s
+            """,
+            (user_id,),
+        ).fetchall()
+        negatives = conn.execute(
+            """
+            SELECT kind, left_el, right_el
+            FROM relation_negatives WHERE user_id=%s
+            """,
+            (user_id,),
+        ).fetchall()
         return {
             "subsets": {(r["child"], r["parent"]) for r in subsets},
             "instances": {(r["element"], r["set_name"]) for r in instances},
@@ -46,6 +60,13 @@ def get_full_graph(user_id: str) -> dict:
             },
             "pairs": {
                 (r["rel_name"], r["left_el"], r["right_el"]) for r in pairs
+            },
+            "rules": {
+                (r["condition"], r["conclusion"], r["exception"])
+                for r in rules
+            },
+            "negatives": {
+                (r["kind"], r["left_el"], r["right_el"]) for r in negatives
             },
         }
     finally:

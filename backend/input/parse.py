@@ -61,6 +61,17 @@ def _normalize_payload(intent: str, payload: dict) -> dict:
     if intent == "ASSERT_SET_OP" and out.get("op"):
         out["op"] = str(out["op"]).strip().casefold()
 
+    if intent == "ASSERT_NEGATIVE":
+        if not out.get("kind"):
+            out["kind"] = "not_subset" if out.get("child") or out.get("parent") else "not_instance"
+        if not out.get("left_el"):
+            out["left_el"] = out.get("child") or out.get("element")
+        if not out.get("right_el"):
+            out["right_el"] = out.get("parent") or out.get("set_name")
+
+    if intent == "QUANT_QUERY" and out.get("mode"):
+        out["mode"] = str(out["mode"]).strip().casefold()
+
     return out
 
 

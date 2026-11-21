@@ -21,6 +21,12 @@ _SUBSET_RE = re.compile(
 _DEDUCE_RE = re.compile(
     r"(?i)^\s*est[- ]ce\s+que\s+(.+?)\s+est\s+(?:un|une|des)?\s*(.+?)\s*\??\s*$"
 )
+# Question d'appartenance sans « est-ce que » : « le canari est un oiseau ou pas ? »
+_QUESTION_DEDUCE_RE = re.compile(
+    r"(?i)^\s*(?:est[- ]ce\s+que\s+)?(.+?)\s+est\s+(?:un|une|des)\s+(.+?)\?\s*$"
+)
+# Linguistique : ces mots en tête de question → pas une déduction symbolique
+_INTERROGATIVES = ("quel", "quoi", "qui", "comment", "combien", "où", "pourquoi", "quand")
 _SEARCH_RE = re.compile(
     r"(?i)^\s*(?:cherche|recherche|google|search)\s+(?:sur\s+(?:le\s+)?web\s+)?"
     r"(?:moi\s+)?(.+)$"
@@ -29,18 +35,121 @@ _FILL_RE = re.compile(
     r"(?i)\b(remplis?\s+les\s+relations|extrais?\s+les\s+(?:ensembles|relations)|"
     r"mets?\s+[àa]\s+jour\s+le\s+graphe|alimente\s+le\s+graphe)\b"
 )
+_CREATE_FILE_RE = re.compile(
+    r"(?i)^\s*(?:cr[ée](?:[ée]z?|er|[ée])\s+(?:un\s+|le\s+|nouveau\s+)?fichier|"
+    r"[ée]cris?\s+(?:dans|sur)\s+(?:le\s+fichier\s+|fichier\s+))"
+)
+_READ_FILE_RE = re.compile(r"(?i)\b(lis|ouvre|affiche)\s+(?:le\s+|la\s+)?fichier\b")
+_LIST_FILES_RE = re.compile(r"(?i)\b(liste|liste-moi|lister)\s+(?:les\s+fichiers|le\s+dossier|mon\s+dossier|le\s+contenu)")
+# « tous les X sont Y sauf Z » → règle avec exception
+_RULE_SAUFA_ALL_RE = re.compile(
+    r"(?i)^tous\s+les\s+(.+?)\s+(?:sont|seront)\s+(.+?)\s+"
+    r"sauf\s+(?:les\s+|le\s+|la\s+|l'|des\s+|de\s+la\s+|du\s+)?(.+?)\s*[.,!?]?\s*$"
+)
+# « tous les X [verbe en -ent] Y [sauf Z] » → même traitement
+_RULE_VERBE_RE = re.compile(
+    r"(?i)^tous\s+les\s+(.+?)\s+(\S+ent)(?:\s+(.+?))?\s*[.,!?]?\s*$"
+)
+_RULE_SAUF_SPLIT_RE = re.compile(
+    r"^(.*?)(?:\s+sauf\s+(?:les\s+|le\s+|la\s+|l')?(.+))?\s*$"
+)
+# pluriel → singulier naïf pour les verbes (conclusion = symbole de propriété)
+_IRREG_PLURIEL = {
+    "peuvent": "peut", "vont": "va", "font": "fait", "ont": "a",
+    "savent": "sait", "doivent": "doit", "viennent": "vient",
+    "sont": "est", "seront": "sera",
+}
+_RULE_IF_RE = re.compile(r"(?i)^si\s+.+?\s+(?:est|sont)\b.+\balors\b")
+# --- Négations explicites ---
+# « les X ne sont pas des Y » → not_subset
+_NEG_NOT_SUBSET_RE = re.compile(
+    r"(?i)^les\s+(.+?)\s+ne\s+(?:sont|seront)\s+pas\s+(?:des|de\s+la|du|de\s+l')\s*(.+?)\s*[.!?]?\s*$"
+)
+# « le/l'/la X n'est pas un(e) Y » → not_instance
+_NEG_NOT_INSTANCE_RE = re.compile(
+    r"(?i)^(?:un|une|le|la|l')?\s*(.+?)\s+n['’](?:est|est\s+plus)\s+pas\s+(?:(?:un|une|le|la|l'|des|de\s+la|du)\s*)?(.+?)\s*[.!?]?\s*$"
+)
+# « les X ne <verbe> pas [obj] » → not_instance (verbe → prédicat au singulier)
+_NEG_VERBE_RE = re.compile(
+    r"(?i)^les\s+(.+?)\s+ne\s+(\S+?)(?:\s+(.+?))?\s+pas\s*[.!?]?\s*$"
+)
+# --- Quantificateurs ---
+_COUNT_RE = re.compile(r"(?i)^combien\s+(?:d['’]|de\s+|des\s+)(.+?)\s*\??\s*$")
+_EXISTS_RE = re.compile(
+    r"(?i)^(?:est[- ]ce\s+qu[e'’]\s*)?(?:y\s+a[- ]t[- ]il|existe[- ]t[- ]il|il\s+y\s+a)\s+"
+    r"(?:des?\s+|du\s+|de\s+la\s+|d['’])?(.+?)\s*\??\s*$"
+)
+_FORALL_Q_RE = re.compile(
+    r"(?i)^tous\s+les\s+(.+?)\s+\S+?-ils\s+(?:des\s+|de\s+la\s+|du\s+|de\s+l')?(.+?)\s*\?\s*$"
+)
+# --- Arithmétique ---
+_ARITH_PREFIX_RE = re.compile(
+    r"(?i)^(?:combien\s+font|calcule[rz]?|que\s+vaut|combien\s+(?:ça|c['’])\s*(?:fait|vaut))\s*:?\s*(.+)$"
+)
+_ARITH_ONLY_RE = re.compile(r"^[0-9+\-*/%()^. ,]+$")
+# --- Déclencheurs d'outils ---
+# « quand je parle d'oiseaux, cherche sur le web » → prefix capte le sujet,
+# la queue (après la virgule) décide de l'outil.
+_TRIGGER_PREFIX_RE = re.compile(
+    r"(?i)^(?:quand|si|lorsque|des\s+que)\s+(?:je\s+)?(?:parle[sz]?\b|mentionne[sz]*\b|"
+    r"[ée]voque[sz]*\b|il\s+est\s+question\s+|c['’]est\s+)"
+    r"(?:d['’]|de\s+(?:l['’]|la|le)|des|du|d['’]un[e]?)?\s*(?:un[e]?\s+|le\s+|la\s+|l['’])?"
+    r"(.+?)\s*[,.;:!?]"
+)
+# outil déduit de la queue de phrase
+_TRIG_WEB_RE = re.compile(r"(?i)\b(recherc\w+|google\w*|sur\s+le\s+web|cherche\w*)\b")
+_TRIG_PAGE_RE = re.compile(r"(?i)\b(lis|lire|ouvre|ouvrir|affiche\w*|page\s+web|consulte\w*)\b")
+_TRIG_AGENDA_LIST_RE = re.compile(
+    r"(?i)\b(consulte\w*\s+(?:mon|le|l')?\s*agenda|regarde\s+(?:mon|le)?\s*agenda|l'agenda|mon\s+agenda)\b"
+)
+_TRIG_AGENDA_CREATE_RE = re.compile(r"(?i)\b(ajoute\w*|cr[ée]\w*|bloque\w*)\b.{0,40}\bagenda\b|\bagenda\b.{0,20}\b(ajout\w*|cr[ée]\w*)\b")
+_TRIG_MAIL_LIST_RE = re.compile(r"(?i)\b((?:lis|lire|consulte\w*|regarde\w*|affiche|liste|check)\w*\s+(?:mes\s+)?mails?\b|mails?\b.{0,25}\b(lis|lire|consulte\w*|regarde\w*|affiche|liste)\b)")
+_TRIG_MAIL_SEND_RE = re.compile(r"(?i)\b(envoie\w*|envoyer)\b.{0,30}\bmail\b")
+_TRIG_DOC_RE = re.compile(r"(?i)\b(document\w*|mes\s+docs)\b")
+# --- Drive / Sheets ---
+_SHEET_URL_RE = re.compile(r"(?i)docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})")
+_AJOUT_FEUILLE_RE = re.compile(
+    r"(?i)\bajoute[rz]?\s+(?:une\s+ligne\s+|la\s+ligne\s+)?[«\"']?(.+?)[»\"']?\s*"
+    r"à\s+(?:ma|la|mon|au)\s+(?:feuille|classeur|sheet)"
+)
+_SHEET_READ_VERB_RE = re.compile(r"(?i)\b(lis|lire|ouvre|affiche|montre|consulte)\b")
 
 
 def singularize(s: str) -> str:
     t = (s or "").strip()
+    if len(t) > 4 and t.endswith("eaux"):
+        return t[:-1]
+    if len(t) > 4 and t.endswith("aux"):
+        return t[:-3] + "al"
     if len(t) > 3 and t.endswith("s") and not t.endswith(("us", "is", "ss", "ois")):
         return t[:-1]
     return t
 
 
+def _strip_deduce_noise(term: str) -> str:
+    """élément/set_name d'une question : retire article et « ou pas »."""
+    t = (term or "").strip()
+    t = re.sub(r"(?i)^(?:les|des|un|une|le|la|l')\s+", "", t)
+    t = re.sub(r"(?i)\s+ou\s+pas\s*$", "", t)
+    return t.strip(" ?.")
+
+
 def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]:
     out = dict(payload)
     msg = message or ""
+
+    if (
+        msg.rstrip().endswith("?")
+        and intent in {"CHITCHAT", "ASSERT_INSTANCE", "ASSERT_SUBSET"}
+    ):
+        m = _QUESTION_DEDUCE_RE.match(msg.strip())
+        if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+            out["element"] = _strip_deduce_noise(m.group(1))
+            out["set_name"] = _strip_deduce_noise(m.group(2))
+            if out["element"] and out["set_name"]:
+                intent = "DEDUCE"
+                out["query"] = None
+                out["content"] = None
 
     if _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
         intent = "REMEMBER"
@@ -64,7 +173,220 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         if m and not out.get("query"):
             out["query"] = m.group(1).strip()
 
+    if _CREATE_FILE_RE.match(msg) and intent in {"CHITCHAT", "REMEMBER", "SAVE_DOCUMENT"}:
+        intent = "CREATE_FILE"
+    elif _READ_FILE_RE.search(msg) and intent in {"CHITCHAT", "READ_DOCUMENT", "RECALL"}:
+        intent = "READ_LOCAL_FILE"
+    elif _LIST_FILES_RE.search(msg) and intent in {"CHITCHAT", "LIST_DOCUMENTS", "RECALL"}:
+        intent = "LIST_FILES"
+
+    if intent in {"CHITCHAT", "ASSERT_SUBSET", "ASSERT_INSTANCE", "REMEMBER"}:
+        intent, out = _catch_rule(msg, intent, out)
+
+    if intent in {"CHITCHAT", "ASSERT_SUBSET", "ASSERT_INSTANCE", "ASSERT_RULE", "DEDUCE"}:
+        intent, out = _catch_negative(msg, intent, out)
+
+    if intent in {"CHITCHAT", "DEDUCE", "REMEMBER", "RECALL"}:
+        intent, out = _catch_quant(msg, intent, out)
+
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL", "DEDUCE"}:
+        intent, out = _catch_arith(msg, intent, out)
+
+    if intent in {"CHITCHAT", "ASSERT_RULE", "REMEMBER"}:
+        intent, out = _catch_trigger(msg, intent, out)
+
+    if intent in {
+        "CHITCHAT", "LIST_DOCUMENTS", "READ_DOCUMENT", "READ_PAGE",
+        "SEARCH_WEB", "RECALL", "REMEMBER", "SAVE_DOCUMENT",
+        "READ_LOCAL_FILE", "LIST_FILES",
+    }:
+        intent, out = _catch_drive_sheets(msg, intent, out)
+
     out = _force_set_symbols(msg, intent, out)
+    return intent, out
+
+
+def _catch_trigger(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """« quand je parle de X, …outil… » → ASSERT_TOOL_TRIGGER (déterministe)."""
+    m = _TRIGGER_PREFIX_RE.match(msg.strip())
+    if not m:
+        return intent, out
+    tail = msg.strip()[m.end():]
+
+    if _TRIG_WEB_RE.search(tail):
+        tool = "web_search"
+    elif _TRIG_AGENDA_LIST_RE.search(tail):
+        tool = "agenda_list"
+    elif _TRIG_AGENDA_CREATE_RE.search(tail):
+        tool = "agenda_create"
+    elif _TRIG_MAIL_SEND_RE.search(tail):
+        tool = "mail_send"
+    elif _TRIG_MAIL_LIST_RE.search(tail):
+        tool = "mail_list"
+    elif _TRIG_PAGE_RE.search(tail):
+        tool = "read_page"
+    elif _TRIG_DOC_RE.search(tail):
+        tool = "list_documents"
+    else:
+        return intent, out
+
+    out["condition"] = singularize(_strip_article(m.group(1).strip()))
+    out["tool_name"] = tool
+    return "ASSERT_TOOL_TRIGGER", out
+
+
+def _catch_drive_sheets(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """Drive / Sheets : correction déterministe (URL → sheet_id, drive → DRIVE_LIST)."""
+    low = (msg or "").casefold()
+    m = _SHEET_URL_RE.search(msg or "")
+    if m:
+        out["sheet_id"] = m.group(1)
+        if re.search(r"(?i)\b(ajoute|ajouter)\b", low):
+            return "SHEETS_APPEND", out
+        return "SHEETS_READ", out
+    if re.search(r"(?i)\b(sheets|feuille|classeur)\b", low):
+        am = _AJOUT_FEUILLE_RE.search(msg or "")
+        if am:
+            cells = [c.strip(" «»\"'").strip() for c in am.group(1).split(",")]
+            cells = [c for c in cells if c]
+            if cells:
+                out["values"] = [[c if not c.replace(".", "", 1).isdigit() else c for c in cells]]
+                return "SHEETS_APPEND", out
+        if _SHEET_READ_VERB_RE.search(low):
+            return "SHEETS_READ", out
+    if "drive" in low and intent in {"SEARCH_WEB", "RECALL", "REMEMBER", "READ_DOCUMENT"}:
+        if "web" not in low:
+            qm = re.search(r"(?i)\bcherch\w+\s+(.+?)\s+(?:dans|sur|du)\s+(?:mon|le)\s+drive\b", low)
+            if qm and not out.get("query"):
+                out["query"] = qm.group(1)
+            return "DRIVE_LIST", out
+    if "drive" in low and intent in {"CHITCHAT", "LIST_DOCUMENTS"}:
+        if re.search(r"(?i)\b(fichiers?|liste|lister|contenu|cherche)\b", low):
+            qm = re.search(r"(?i)\bcherch\w+\s+(.+?)\s+(?:dans|sur|du)\s+(?:mon|le)\s+drive\b", low)
+            if qm and not out.get("query"):
+                out["query"] = qm.group(1)
+            return "DRIVE_LIST", out
+    return intent, out
+
+
+def _catch_negative(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """Négation explicite → ASSERT_NEGATIVE avec extraction déterministe."""
+    m = _NEG_NOT_SUBSET_RE.match(msg.strip())
+    if m:
+        out["kind"] = "not_subset"
+        out["left_el"] = singularize(_strip_article(m.group(1).strip()))
+        out["right_el"] = singularize(_strip_article(m.group(2).strip(" ,.")))
+        return "ASSERT_NEGATIVE", out
+    m = _NEG_NOT_INSTANCE_RE.match(msg.strip())
+    if m:
+        out["kind"] = "not_instance"
+        out["left_el"] = singularize(_strip_article(m.group(1).strip()))
+        out["right_el"] = singularize(_strip_article(m.group(2).strip(" ,.")))
+        return "ASSERT_NEGATIVE", out
+    m = _NEG_VERBE_RE.match(msg.strip())
+    if m:
+        cond = m.group(1).strip()
+        neg_verbe = m.group(2).strip().casefold()
+        if neg_verbe not in {"sont", "est", "sera", "seront"}:
+            rest = (m.group(3) or "").strip()
+            concl = _sing_verbe(neg_verbe) + ((" " + rest) if rest else "")
+            out["kind"] = "not_instance"
+            out["left_el"] = singularize(_strip_article(cond))
+            out["right_el"] = singularize(_strip_article(concl.strip()))
+            return "ASSERT_NEGATIVE", out
+    return intent, out
+
+
+def _catch_quant(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """Questions ∃ / ∀ / cardinal → QUANT_QUERY."""
+    # coupe le prédicat : « combien d'oiseaux sont mortels ? » → oiseau
+    def _head(t: str) -> str:
+        return re.split(
+            r"(?i)\s+(?:sont|est|ont|existent|se\s+trouvent|peuvent|se\s+nourrissent)\b",
+            t, maxsplit=1,
+        )[0]
+
+    m = _COUNT_RE.match(msg.strip())
+    if m and not _ARITH_PREFIX_RE.match(msg.strip()):
+        out["mode"] = "count"
+        out["set_name"] = singularize(_strip_article(_head(m.group(1)).strip(" ?.")))
+        out.pop("element", None)
+        return "QUANT_QUERY", out
+    m = _EXISTS_RE.match(msg.strip())
+    if m:
+        out["mode"] = "exists"
+        out["set_name"] = singularize(_strip_article(_head(m.group(1)).strip(" ?.")))
+        out.pop("element", None)
+        return "QUANT_QUERY", out
+    m = _FORALL_Q_RE.match(msg.strip())
+    if m:
+        out["mode"] = "forall"
+        out["set_name"] = singularize(_strip_article(m.group(1).strip()))
+        out["superset"] = singularize(_strip_article(m.group(2).strip(" ?.")))
+        out.pop("element", None)
+        return "QUANT_QUERY", out
+    return intent, out
+
+
+def _catch_arith(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """Calcul numérique pur → COMPUTE_ARITH (jamais eval, AST dans le tool)."""
+    m = _ARITH_PREFIX_RE.match(msg.strip())
+    expr = m.group(1).strip(" ?.") if m else msg.strip().rstrip("?").strip()
+    if _ARITH_ONLY_RE.match(expr) and any(c.isdigit() for c in expr):
+        out["expression"] = expr.replace(" ", "")
+        return "COMPUTE_ARITH", out
+    return intent, out
+
+
+def _sing_verbe(v: str) -> str:
+    v = (v or "").strip().casefold()
+    if v in _IRREG_PLURIEL:
+        return _IRREG_PLURIEL[v]
+    if v.endswith("ent") and len(v) > 4:
+        return v[:-3] + "e"
+    return v
+
+
+_ARTICLE_RE = re.compile(r"^(?:les\s+|des\s+|de\s+la\s+|du\s+|de\s+l'\s*|le\s+|la\s+|l\s*'|d['’])")
+
+
+def _strip_article(s: str) -> str:
+    return _ARTICLE_RE.sub("", (s or "").strip()).strip()
+
+
+def _catch_rule(msg: str, intent: str, out: dict) -> tuple[str, dict]:
+    """« tous les X sont Y sauf Z » → ASSERT_RULE avec extraction déterministe."""
+    m = _RULE_SAUFA_ALL_RE.match(msg.strip())
+    if not m:
+        m2 = _RULE_VERBE_RE.match(msg.strip())
+        if m2:
+            cond = m2.group(1).strip()
+            verbe = m2.group(2).strip()
+            rest = (m2.group(3) or "").strip()
+            exception = ""
+            if rest.startswith("sauf "):
+                exception = singularize(_strip_article(rest[5:].strip(" ,.")))
+                rest = ""
+            else:
+                sm = _RULE_SAUF_SPLIT_RE.match(rest)
+                if sm and sm.group(2):
+                    rest = (sm.group(1) or "").strip()
+                    exception = singularize(sm.group(2).strip(" ,."))
+            concl = _sing_verbe(verbe) + ((" " + rest) if rest else "")
+            out["condition"] = singularize(_strip_article(cond))
+            out["conclusion"] = singularize(_strip_article(concl.strip()))
+            out["exception"] = exception
+            return "ASSERT_RULE", out
+    else:
+        out["condition"] = singularize(m.group(1).strip())
+        out["conclusion"] = singularize(_strip_article(m.group(2).strip(" ,.")))
+        out["exception"] = singularize(m.group(3).strip(" ,."))
+        return "ASSERT_RULE", out
+
+    if _RULE_IF_RE.match(msg.strip()) and not (
+        out.get("condition") and out.get("conclusion")
+    ):
+        intent = "ASSERT_RULE"
     return intent, out
 
 

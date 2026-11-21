@@ -4,6 +4,7 @@ export type ChatResponse = {
   payload?: Record<string, unknown>;
   result?: Record<string, unknown>;
   session_id?: string;
+  audio_url?: string | null;
   stage?: string;
   error?: string;
   message?: string;
@@ -11,7 +12,7 @@ export type ChatResponse = {
 
 export async function sendChat(
   message: string,
-  opts: { userId?: string; sessionId: string },
+  opts: { userId?: string; sessionId: string; voice?: boolean },
 ): Promise<ChatResponse> {
   const res = await fetch("/chat", {
     method: "POST",
@@ -20,6 +21,7 @@ export async function sendChat(
       message,
       user_id: opts.userId ?? "moise",
       session_id: opts.sessionId,
+      voice: opts.voice ?? false,
     }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -1,0 +1,235 @@
+"""Passerelle MCP (Model Context Protocol) pour SINDIA.
+
+Configure des serveurs MCP locaux dans backend/mcp_servers.json :
+
+    {
+      "défaut_timeout_s": 60,
+      "serveurs": {
+        "fetch":    {"commande": ["uvx", "mcp-server-fetch"]},
+        "fichiers": {"commande": ["npx", "-y",
+                                  "@modelcontextprotocol/server-filesystem",
+                                  "/home/moi/Documents"],
+                     "env": {}}
+      }
+    }
+
+Deux tools SINDIA exposent le tout :
+  - mcp_list(user_id)                 → serveurs configurés + leurs outils
+  - mcp_call(user_id, server, tool,   → exécute un outil MCP
+             arguments)
+
+Transport stdio uniquement (processus local lancé à l'appel, fermé après).
+Un process MCP par appel : simple, sans état caché — la latence de spawn
+(~0,3 s) est acceptable pour un usage assistant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+CONFIG_FILE = Path(__file__).parent.parent / "mcp_servers.json"
+DEFAULT_TIMEOUT = float(os.getenv("MCP_TIMEOUT", "60"))
+
+
+def load_config() -> dict[str, Any]:
+    """Lit mcp_servers.json ; {} si absent (aucun serveur)."""
+    if not CONFIG_FILE.is_file():
+        return {}
+    try:
+        return json.loads(CONFIG_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def _write_config(cfg: dict[str, Any]) -> None:
+    CONFIG_FILE.write_text(
+        json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def mcp_servers() -> list[dict[str, Any]]:
+    """Config lisible de chaque serveur (sans lancer de process)."""
+    serveurs = load_config().get("serveurs") or {}
+    return [
+        {
+            "name": name,
+            "commande": scfg.get("commande") or [],
+            "env": scfg.get("env") or {},
+            "timeout": scfg.get("timeout"),
+        }
+        for name, scfg in serveurs.items()
+    ]
+
+
+def mcp_save(
+    name: str, commande: list[str], env: dict | None = None, timeout: float | None = None
+) -> dict:
+    """Ajoute ou remplace un serveur dans mcp_servers.json."""
+    name = (name or "").strip()
+    if not _NAME_RE.match(name):
+        return {"ok": False, "error": "nom invalide (lettres, chiffres, - et _ ; max 40)"}
+    cmd = [c.strip() for c in (commande or []) if isinstance(c, str) and c.strip()]
+    if not cmd:
+        return {"ok": False, "error": "« commande » vide (ex. npx -y @modelcontextprotocol/server-filesystem /chemin)"}
+    scfg: dict[str, Any] = {"commande": cmd}
+    if env:
+        scfg["env"] = {str(k): str(v) for k, v in env.items() if str(k)}
+    try:
+        if timeout is not None:
+            scfg["timeout"] = max(1.0, float(timeout))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "timeout invalide"}
+    try:
+        cfg = load_config()
+        cfg.setdefault("serveurs", {})[name] = scfg
+        _write_config(cfg)
+    except Exception as e:
+        return {"ok": False, "error": f"sauvegarde impossible : {e}"}
+    return {"ok": True, "server": name}
+
+
+def mcp_delete(name: str) -> dict:
+    """Retire un serveur de mcp_servers.json."""
+    cfg = load_config()
+    serveurs = cfg.get("serveurs") or {}
+    if name not in serveurs:
+        return {"ok": False, "error": f"serveur « {name} » inconnu"}
+    del serveurs[name]
+    cfg["serveurs"] = serveurs
+    try:
+        _write_config(cfg)
+    except Exception as e:
+        return {"ok": False, "error": f"sauvegarde impossible : {e}"}
+    return {"ok": True, "server": name}
+
+
+def mcp_probe(name: str) -> dict:
+    """Se connecte à un serveur et retourne ses outils (ou l'erreur)."""
+    scfg = (load_config().get("serveurs") or {}).get(name)
+    if scfg is None:
+        return {"ok": False, "error": f"serveur « {name} » inconnu (mcp_servers.json)"}
+    params, timeout = _server_params(name, scfg)
+    if params is None:
+        return {"ok": False, "error": str(timeout)}
+    try:
+        return {
+            "ok": True,
+            "name": name,
+            "tools": asyncio.run(_async_list_tools(params, timeout)),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _server_params(name: str, cfg: dict) -> tuple:
+    """(StdioServerParameters, timeout) ou (None, message d'erreur)."""
+    from mcp import StdioServerParameters
+
+    cmd = cfg.get("commande") or cfg.get("command")
+    if not cmd or not isinstance(cmd, list) or not cmd[0]:
+        return None, f"serveur « {name} » : « commande » manquante dans mcp_servers.json"
+    if not shutil.which(cmd[0]):
+        return None, f"serveur « {name} » : exécutable « {cmd[0]} » introuvable sur le PATH"
+    env = cfg.get("env") or None
+    params = StdioServerParameters(command=cmd[0], args=[str(a) for a in cmd[1:]], env=env)
+    timeout = float(cfg.get("timeout", load_config().get("défaut_timeout_s", DEFAULT_TIMEOUT)))
+    return params, timeout
+
+
+async def _async_list_tools(params, timeout: float) -> list[dict]:
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await asyncio.wait_for(session.initialize(), timeout)
+            res = await asyncio.wait_for(session.list_tools(), timeout)
+            return [
+                {
+                    "name": tl.name,
+                    "description": (tl.description or "").strip(),
+                }
+                for tl in res.tools
+            ]
+
+
+async def _async_call_tool(params, tool: str, arguments: dict, timeout: float) -> dict:
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await asyncio.wait_for(session.initialize(), timeout)
+            res = await asyncio.wait_for(
+                session.call_tool(tool, arguments or {}), timeout
+            )
+    textes = [c.text for c in (res.content or []) if getattr(c, "text", None)]
+    out: dict[str, Any] = {
+        "mcp_is_error": bool(getattr(res, "is_error", False) or getattr(res, "isError", False)),
+        "text": "\n".join(t for t in textes if t).strip(),
+    }
+    structured = getattr(res, "structured_content", None) or getattr(
+        res, "structuredContent", None
+    )
+    if structured:
+        out["structured"] = structured
+    return out
+
+
+def mcp_list(user_id: str) -> dict:
+    """Liste les serveurs MCP configurés et leurs outils."""
+    cfg = load_config()
+    serveurs = cfg.get("serveurs") or {}
+    if not serveurs:
+        return {
+            "ok": False,
+            "error": "aucun serveur MCP configuré (backend/mcp_servers.json)",
+        }
+    data, erreurs = [], {}
+    for name, scfg in serveurs.items():
+        params, timeout = _server_params(name, scfg)
+        if params is None:
+            erreurs[name] = timeout
+            continue
+        try:
+            tools = asyncio.run(_async_list_tools(params, timeout))
+            data.append({"server": name, "tools_count": len(tools), "tools": tools})
+        except Exception as e:
+            erreurs[name] = str(e)
+    return {"ok": bool(data), "user_id": user_id, "count": len(data), "data": data, "errors": erreurs}
+
+
+def mcp_call(user_id: str, server: str, tool: str, arguments: dict | None = None) -> dict:
+    """Exécute un outil d'un serveur MCP (transport stdio, process éphémère)."""
+    cfg = load_config()
+    serveurs = cfg.get("serveurs") or {}
+    scfg = serveurs.get(server)
+    if scfg is None:
+        return {"ok": False, "error": f"serveur MCP « {server} » inconnu (mcp_servers.json)"}
+    params, timeout = _server_params(server, scfg)
+    if params is None:
+        return {"ok": False, "error": str(timeout)}
+    try:
+        res = asyncio.run(_async_call_tool(params, tool, arguments or {}, timeout))
+    except Exception as e:
+        return {"ok": False, "error": f"MCP {server}.{tool} : {e}"}
+    if res.get("mcp_is_error"):
+        return {"ok": False, "error": res.get("text") or "erreur renvoyée par le serveur MCP"}
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "server": server,
+        "tool": tool,
+        "count": 1 if res.get("text") else 0,
+        "result": res.get("text") or "",
+        "structured": res.get("structured"),
+    }

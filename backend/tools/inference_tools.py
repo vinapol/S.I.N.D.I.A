@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import ast
+import operator
+
 from core.infer import infer_all
 from core.infer_symbols import pair_symbol
 from core.relations_ops import add_pair, add_relation_decl, add_set_op
-from core.relations_store import add_instance, add_subset, get_graph, norm_symbol
+from core.relations_store import (
+    add_instance,
+    add_negative,
+    add_rule,
+    add_subset,
+    add_tool_trigger,
+    get_graph,
+    get_tool_triggers,
+    norm_symbol,
+)
 
 
 def assert_subset(user_id: str, child: str, parent: str) -> dict:
@@ -37,6 +49,159 @@ def assert_pair(
     return add_pair(user_id, rel_name, left_el, right_el)
 
 
+def assert_rule(
+    user_id: str, condition: str, conclusion: str, exception: str = ""
+) -> dict:
+    """Règle si/alors : x ∈ condition ⇒ x ∈ conclusion (sauf x ∈ exception)."""
+    return add_rule(user_id, condition, conclusion, exception or "")
+
+
+def assert_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
+    """Déclencheur : « quand on parle de condition, tool_name devient utilisable »."""
+    from tools.registry import TOOL_FUNCS
+
+    tool_name = (tool_name or "").strip()
+    if tool_name not in TOOL_FUNCS:
+        return {
+            "ok": False,
+            "error": f"outil inconnu: {tool_name} — tools possibles : "
+            + ", ".join(sorted(TOOL_FUNCS)),
+        }
+    return add_tool_trigger(user_id, condition, tool_name)
+
+
+def suggest_tools(user_id: str, message: str) -> dict:
+    """Selon le graphe et les déclencheurs appris : outils utilisables en plus."""
+    from core.tool_triggers import deduce_tools
+
+    try:
+        g = get_graph(user_id)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    tools = deduce_tools(g, get_tool_triggers(user_id), message)
+    return {
+        "ok": True,
+        "message": message,
+        "tools": tools,
+        "autorisés_maintenant": tools or "aucun supplémentaire",
+    }
+
+
+def assert_negative(
+    user_id: str, kind: str, left_el: str, right_el: str
+) -> dict:
+    """Négation explicite : « x n'appartient pas à A » (not_instance)
+
+    ou « A n'est pas inclus dans B » (not_subset).
+    """
+    return add_negative(user_id, kind, left_el, right_el)
+
+
+def _derived_with_neg(user_id: str) -> dict | dict[str, str]:
+    try:
+        g = get_graph(user_id)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return infer_all(
+        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
+        g.get("rules"), g.get("negatives"),
+    )
+
+
+def quant_query(user_id: str, mode: str, set_name: str, superset: str = "") -> dict:
+    """Quantificateurs sur le monde clos dérivé.
+
+    mode="exists" → y a-t-il au moins un élément dans set_name ?
+    mode="forall" → tous les éléments de set_name appartiennent-ils à superset ?
+    mode="count"  → combien d'éléments distincts dans set_name ?
+    """
+    mode = (mode or "").strip().casefold()
+    set_name, superset = norm_symbol(set_name), norm_symbol(superset)
+    if mode not in {"exists", "forall", "count"}:
+        return {"ok": False, "error": "mode ∈ {exists, forall, count} requis"}
+    if mode == "forall" and not superset:
+        return {"ok": False, "error": "forall exige superset (le contenant)"}
+
+    derived = _derived_with_neg(user_id)
+    if not isinstance(derived, dict) or not derived.get("instances"):
+        return derived if isinstance(derived, dict) else {"ok": False}
+    members = sorted({x for (x, s) in derived["instances"] if s == set_name})
+    out = {
+        "ok": True,
+        "mode": mode,
+        "set_name": set_name,
+        "members": members,
+        "world": "clos : impossible de prouver ≠ « faux », c'est « non dérivable »",
+    }
+    if mode == "count":
+        out["count"] = len(members)
+    elif mode == "exists":
+        out["exists"] = bool(members)
+        out["examples"] = members[:5]
+    else:  # forall
+        missing = [x for x in members if (x, superset) not in derived["instances"]]
+        out["superset"] = superset
+        out["forall"] = bool(members) and not missing
+        out["counterexamples"] = missing[:5]
+    return out
+
+
+_ARITH_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+_ARITH_MAX = 10 ** 18
+
+
+def _arith_eval(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _arith_eval(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _arith_eval(node.operand)
+        return val if isinstance(node.op, ast.UAdd) else -val
+    if isinstance(node, ast.BinOp) and type(node.op) in _ARITH_OPS:
+        left, right = _arith_eval(node.left), _arith_eval(node.right)
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > 256 or abs(left) > 10 ** 12:
+                raise ValueError("puissance trop grande")
+        result = _ARITH_OPS[type(node.op)](left, right)
+        if isinstance(result, complex) or abs(result) > _ARITH_MAX:
+            raise ValueError("résultat hors limites")
+        return result
+    raise ValueError(f"expression non permise : {ast.dump(node)[:60]}")
+
+
+def compute_arith(expression: str) -> dict:
+    """Évalue une expression arithmétique en toute sécurité (AST, pas eval)."""
+    expression = (expression or "").strip().strip("?")
+    if not expression or len(expression) > 200:
+        return {"ok": False, "error": "expression vide ou trop longue (max 200)"}
+    try:
+        tree = ast.parse(expression, mode="eval")
+        result = _arith_eval(tree)
+    except ZeroDivisionError:
+        return {"ok": False, "expression": expression, "error": "division par zéro"}
+    except (ValueError, SyntaxError, TypeError) as e:
+        return {"ok": False, "expression": expression, "error": str(e)}
+    if isinstance(result, float) and result.is_integer():
+        result = int(result)
+    out = {"ok": True, "expression": expression, "result": result}
+    if isinstance(result, int):
+        out["result"] = result
+    else:
+        out["result"] = round(result, 10)
+        out["result_exact"] = result
+    return out
+
+
 def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     try:
@@ -44,20 +209,66 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
     except Exception as e:
         return {"ok": False, "error": str(e)}
     derived = infer_all(
-        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"]
+        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
+        g.get("rules"), g.get("negatives"),
     )
     hit = (element, set_name) in derived["instances"]
+    negated = (element, set_name) in derived.get("neg_instances", set())
+    base = infer_all(
+        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
+        None, g.get("negatives"),
+    )
+    base_hit = (element, set_name) in base["instances"]
     return {
         "ok": True,
         "element": element,
         "set_name": set_name,
         "belongs": hit,
+        "negated": negated,
+        "via_rules": bool(hit) and not base_hit,
         "derived_sets": sorted(s for x, s in derived["instances"] if x == element),
         "subsets": sorted(derived["subsets"]),
         "given_instances": sorted(g["instances"]),
         "set_ops": sorted(g["set_ops"]),
+        "rules": sorted(g.get("rules") or set()),
         "pairs": sorted(derived["pairs"]),
     }
+
+
+def derive_graph(user_id: str, cap: int = 15, new_only: bool = True) -> dict:
+    """Grâce aux règles du moteur : tout ce qui est dérivable du graphe stocké.
+
+    new_only=True  → listes restreintes aux déductions ABSENTES des assertions
+                     (utile après une assertion : « ce que ça implique de neuf »).
+    new_only=False → ajoute aussi les listes complètes "instances"/"subsets"/"pairs"
+                     (graphe dérivé, utile pour injecter la connaissance en contexte).
+    """
+    try:
+        g = get_graph(user_id)
+        derived = infer_all(
+            g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
+            g.get("rules"), g.get("negatives"),
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+    out = {
+        "ok": True,
+        "new_subsets": sorted(derived["subsets"] - g["subsets"])[:cap],
+        "new_instances": sorted(derived["instances"] - g["instances"])[:cap],
+        "new_pairs": sorted(derived["pairs"] - g["pairs"])[:cap],
+        "counts": {
+            "subsets": len(derived["subsets"]),
+            "instances": len(derived["instances"]),
+            "pairs": len(derived["pairs"]),
+        },
+    }
+    if not new_only:
+        out["subsets"] = sorted(derived["subsets"])[:cap]
+        out["instances"] = sorted(derived["instances"])[:cap]
+        out["pairs"] = sorted(derived["pairs"])[:cap]
+        out["negatives"] = sorted(g.get("negatives") or set())[:cap]
+    return out
 
 
 def deduce_pair(
@@ -71,16 +282,19 @@ def deduce_pair(
     except Exception as e:
         return {"ok": False, "error": str(e)}
     derived = infer_all(
-        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"]
+        g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
+        g.get("rules"), g.get("negatives"),
     )
     hit = (rel_name, left_el, right_el) in derived["pairs"]
     as_el = pair_symbol(left_el, right_el)
     in_set = (as_el, rel_name) in derived["instances"]
+    negated = (as_el, rel_name) in derived.get("neg_instances", set())
     return {
         "ok": True,
         "rel_name": rel_name,
         "left_el": left_el,
         "right_el": right_el,
         "belongs": hit or in_set,
+        "negated": negated,
         "pairs": sorted(derived["pairs"]),
     }

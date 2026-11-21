@@ -1,0 +1,12 @@
+# SINDIA backend — dépendances directes
+fastapi>=0.115
+uvicorn>=0.30
+psycopg[binary]>=3.2
+openai>=1.60
+python-dotenv>=1.0
+qdrant-client>=1.12
+pytest>=8
+-r requirements-tools.txt
+# Voix (voice/tts.py) — optionnel : TTS_ENABLED=0 sans ces paquets.
+# pocket-tts, numpy et scipy sont installés à part (modèle TTS local).
+pyworld>=0.3  # prosodie plate ; requiert setuptools<81 (pkg_resources)

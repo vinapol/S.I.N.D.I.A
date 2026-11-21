@@ -51,6 +51,32 @@ CREATE TABLE IF NOT EXISTS relation_pairs (
     PRIMARY KEY (user_id, rel_name, left_el, right_el)
 );
 
+-- Règle si/alors : x ∈ cond ⇒ x ∈ concl, sauf si x ∈ exception ('' = sans exception)
+CREATE TABLE IF NOT EXISTS relation_rules (
+    user_id TEXT NOT NULL,
+    condition TEXT NOT NULL,
+    conclusion TEXT NOT NULL,
+    exception TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, condition, conclusion, exception)
+);
+
+-- Négation explicite : kind ∈ not_instance (x ∉ A) | not_subset (A ⊄ B)
+CREATE TABLE IF NOT EXISTS relation_negatives (
+    user_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    left_el TEXT NOT NULL,
+    right_el TEXT NOT NULL,
+    PRIMARY KEY (user_id, kind, left_el, right_el)
+);
+
+-- Déclencheurs d'outils : « quand on parle de condition → tool_name utilisable »
+CREATE TABLE IF NOT EXISTS relation_tool_triggers (
+    user_id TEXT NOT NULL,
+    condition TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    PRIMARY KEY (user_id, condition, tool_name)
+);
+
 -- Documents uploadés (fichier disque + métadonnées / texte extrait)
 CREATE TABLE IF NOT EXISTS documents (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

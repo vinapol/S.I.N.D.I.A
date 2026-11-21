@@ -3,7 +3,7 @@
   border-right: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   background: #0a0e0c;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -32,6 +32,13 @@
 }
 
 .side-scroll::-webkit-scrollbar { display: none; }
+
+.side-actions {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.4rem 0.6rem 0.2rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
 
 .side-foot {
   padding: 0.75rem 1rem 1rem;

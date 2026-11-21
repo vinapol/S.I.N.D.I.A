@@ -1,0 +1,103 @@
+.mcp-panel {
+  min-width: 0;
+  flex: 1;
+}
+
+.mcp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.25rem;
+}
+
+.mcp-row .tool-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.mcp-row .tool-label {
+  color: var(--ink);
+}
+
+.mcp-remove {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0.15rem 0.35rem;
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+
+.mcp-remove:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+}
+
+.mcp-tools {
+  width: 100%;
+  margin: 0 0.2rem 0.25rem;
+  font-size: 0.68rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-add,
+.mcp-save {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  padding: 0.3rem 0.4rem;
+  cursor: pointer;
+  border-radius: 0.5rem;
+}
+
+.mcp-add:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+}
+
+.mcp-add:disabled {
+  opacity: 0.5;
+}
+
+.mcp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0.25rem 0 0.5rem;
+}
+
+.mcp-input {
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--line) 25%, transparent);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 0.5rem;
+  min-width: 0;
+}
+
+.mcp-input::placeholder {
+  color: var(--muted);
+}
+
+.mcp-save:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+}
+
+.mcp-save:disabled {
+  opacity: 0.5;
+}

@@ -20,8 +20,8 @@ export function MemoryView({ mem, mode }: { mem: Mem; mode: Mode }) {
           </p>
         </div>
       </header>
-      {mem.error ? <p className="mem-error">{mem.error}</p> : null}
       <div className="mem-body">
+        {mem.error ? <p className="mem-error">{mem.error}</p> : null}
         {isFacts ? <MemoryFacts mem={mem} /> : <MemoryRelations mem={mem} />}
       </div>
     </div>

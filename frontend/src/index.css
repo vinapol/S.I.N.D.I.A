@@ -32,3 +32,23 @@ body::-webkit-scrollbar,
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+
+/* Garde-fous anti-débordement (les vues scrollent dans leur colonne). */
+img,
+canvas,
+video {
+  max-width: 100%;
+}
+
+input,
+select,
+textarea,
+button {
+  max-width: 100%;
+}
+
+input,
+select,
+textarea {
+  min-width: 0;
+}

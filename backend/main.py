@@ -37,6 +37,10 @@ from session.history import (
     list_conversations,
 )
 from session import store as session_store
+from tools.inference_tools import derive_graph
+from voice.tts import OUTPUT_DIR as TTS_OUTPUT_DIR, resolve_audio_path, speak
+from tools.registry import set_enabled, tool_catalog
+from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, mcp_servers
 
 app = FastAPI(
     title="SINDIA",
@@ -65,6 +69,12 @@ class ChatRequest(BaseModel):
     message: str
     user_id: str = Field(default="moise")
     session_id: str = Field(default="default")
+    voice: bool = Field(default=False, description="Synthétiser la réponse (Pocket TTS)")
+
+
+class TTSRequest(BaseModel):
+    text: str
+    voice: str | None = None
 
 
 class SessionCreate(BaseModel):
@@ -118,6 +128,10 @@ class PairCreate(BaseModel):
     right_el: str
 
 
+class ToolToggle(BaseModel):
+    enabled: bool
+
+
 @app.get("/health")
 def health():
     return {
@@ -168,13 +182,91 @@ def chat(body: ChatRequest):
             user_id=body.user_id,
         )
 
+    # Voix : uniquement si demandé, phrase valide, jamais le JSON brut
+    audio_url = None
+    if body.voice and reply and result.get("ok"):
+        spoken = speak(str(reply))
+        if spoken.get("ok"):
+            audio_url = spoken.get("audio_url")
+
     return {
         "ok": result.get("ok", False),
         "intent": parsed["intent"],
         "payload": parsed["payload"],
         "session_id": body.session_id,
+        "audio_url": audio_url,
         "result": result,
     }
+
+
+@app.post("/tts")
+def tts(body: TTSRequest):
+    return speak(body.text, voice=body.voice)
+
+
+@app.get("/tts/audio/{filename}")
+def tts_audio(filename: str):
+    path = resolve_audio_path(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="audio introuvable")
+    return FileResponse(
+        path=TTS_OUTPUT_DIR / filename,
+        media_type="audio/wav",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@app.get("/tools")
+def tools_list():
+    return {"ok": True, "tools": tool_catalog()}
+
+
+@app.patch("/tools/{name}")
+def tools_set(name: str, body: ToolToggle):
+    result = set_enabled(name, body.enabled)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error", "outil inconnu"))
+    return result
+
+
+class McpServerCreate(BaseModel):
+    name: str
+    commande: list[str] = Field(min_length=1)
+    env: dict[str, str] = Field(default_factory=dict)
+    timeout: float | None = None
+
+
+@app.get("/mcp/servers")
+def mcp_servers_list():
+    return {
+        "ok": True,
+        "servers": mcp_servers(),
+        "défaut_timeout_s": DEFAULT_TIMEOUT,
+    }
+
+
+@app.post("/mcp/servers")
+def mcp_server_create(body: McpServerCreate):
+    result = mcp_save(body.name, body.commande, body.env, body.timeout)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "serveur refusé"))
+    return result
+
+
+@app.delete("/mcp/servers/{name}")
+def mcp_server_delete(name: str):
+    result = mcp_delete(name)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error", "serveur inconnu"))
+    return result
+
+
+@app.get("/mcp/servers/{name}/tools")
+def mcp_server_tools(name: str):
+    result = mcp_probe(name)
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail=result.get("error", "MCP indisponible"))
+    return result
 
 
 @app.get("/sessions")
@@ -280,6 +372,12 @@ def memory_facts_delete(fact_id: str, user_id: str = "moise"):
 @app.get("/memory/relations")
 def memory_relations_list(user_id: str = "moise"):
     return list_relations(user_id=user_id)
+
+
+@app.get("/memory/derived")
+def memory_derived(user_id: str = "moise", cap: int = 100):
+    """Graphe dérivé par le moteur : assertions + tout ce qui s'en déduit."""
+    return derive_graph(user_id, cap=max(1, min(cap, 500)), new_only=False)
 
 
 @app.post("/memory/relations/subset")

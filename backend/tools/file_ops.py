@@ -1,0 +1,151 @@
+"""Tools fichiers — lecture, création, listage sur le disque.
+
+Périmètre : tout le disque accessible à l'utilisateur Linux qui lance le
+backend (choix explicite). Garde-fous minimaux : /proc, /sys, /dev refusés
+(pseudo-filesystems), taille de contenu bornée, refus d'écraser un dossier.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+_FORBIDDEN_ROOTS = ("/proc", "/sys", "/dev")
+
+_LIST_LIMIT_MAX = 200
+
+
+def _max_write_chars() -> int:
+    return int(os.getenv("FILE_TOOL_MAX_CHARS", "200000"))
+
+
+def _max_read_chars() -> int:
+    return int(os.getenv("FILE_READ_MAX_CHARS", "9000"))
+
+
+def _resolve(path: str) -> Path:
+    p = (path or "").strip()
+    exp = Path(p).expanduser()
+    if not exp.is_absolute():
+        exp = Path.cwd() / exp
+    return Path(os.path.normpath(str(exp)))
+
+
+def _guard(path: Path) -> str | None:
+    s = str(path)
+    if any(s == r or s.startswith(r + "/") for r in _FORBIDDEN_ROOTS):
+        return f"chemin interdit : {path}"
+    return None
+
+
+def create_file(
+    user_id: str,
+    path: str,
+    content: str,
+    append: bool = False,
+) -> dict[str, Any]:
+    """Écrit `content` dans `path` (crée les dossiers parents)."""
+    p = _resolve(path)
+    err = _guard(p)
+    if err:
+        return {"ok": False, "error": err, "path": str(p)}
+    if p.is_dir():
+        return {"ok": False, "error": "cible existante = dossier", "path": str(p)}
+    content = str(content or "")
+    if content:
+        content = content.rstrip("\n") + "\n"
+    truncated = False
+    if len(content) > _max_write_chars():
+        content = content[:_max_write_chars()]
+        truncated = True
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        mode = "a" if append else "w"
+        with open(p, mode, encoding="utf-8") as f:
+            f.write(content)
+    except OSError as e:
+        return {"ok": False, "error": f"écriture échouée : {e}", "path": str(p)}
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "path": str(p),
+        "bytes": p.stat().st_size if p.exists() else len(content),
+        "append": bool(append),
+        "truncated": truncated,
+    }
+
+
+def read_local_file(
+    user_id: str,
+    path: str,
+    max_chars: int = 0,
+) -> dict[str, Any]:
+    """Fichier texte → { ok, path, name, chars, data: [{path, name, text}] }."""
+    p = _resolve(path)
+    err = _guard(p)
+    if err:
+        return {"ok": False, "error": err, "path": str(p)}
+    if not p.exists():
+        return {"ok": False, "error": "fichier introuvable", "path": str(p)}
+    if p.is_dir():
+        return {"ok": False, "error": "cible = dossier (utilise list_files)", "path": str(p)}
+    try:
+        raw = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return {"ok": False, "error": f"lecture échouée : {e}", "path": str(p)}
+    cap = max_chars or _max_read_chars()
+    text = raw[:cap]
+    if len(text) < 1:
+        return {"ok": False, "error": "fichier vide", "path": str(p)}
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "path": str(p),
+        "chars": len(text),
+        "data": [{"path": str(p), "name": p.name, "text": text}],
+    }
+
+
+def list_files(
+    user_id: str,
+    path: str = ".",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Liste le contenu d'un dossier → data = [{name, path, kind, size, mtime}]."""
+    p = _resolve(path)
+    err = _guard(p)
+    if err:
+        return {"ok": False, "error": err, "path": str(p)}
+    if not p.exists():
+        return {"ok": False, "error": "dossier introuvable", "path": str(p)}
+    if not p.is_dir():
+        return {"ok": False, "error": "cible = fichier (utilise read_local_file)", "path": str(p)}
+    try:
+        lim = max(1, min(int(limit or 50), _LIST_LIMIT_MAX))
+        entries = []
+        for child in p.iterdir():
+            st = child.stat()
+            entries.append(
+                {
+                    "name": child.name,
+                    "path": str(child),
+                    "kind": "dir" if child.is_dir() else "file",
+                    "size": st.st_size,
+                    "mtime": time.strftime(
+                        "%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)
+                    ),
+                }
+            )
+    except OSError as e:
+        return {"ok": False, "error": f"listage échoué : {e}", "path": str(p)}
+    entries.sort(key=lambda r: r["name"])
+    entries = entries[:lim]
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "path": str(p),
+        "count": len(entries),
+        "data": entries,
+    }

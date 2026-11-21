@@ -48,3 +48,20 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.composer-voice {
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem;
+  font: inherit;
+  font-size: 0.8rem;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.composer-voice.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}

@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"FILL_RELATIONS",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -18,7 +18,17 @@ Schéma exact :
     "left": string|null, "right": string|null,
     "name": string|null, "domain": string|null, "codomain": string|null,
     "rel_name": string|null, "left_el": string|null, "right_el": string|null,
-    "title": string|null, "document_id": string|null, "filename": string|null
+    "title": string|null, "document_id": string|null, "filename": string|null,
+    "url": string|null,
+    "days": number|null, "from_date": string|null, "start": string|null, "end": string|null,
+    "minutes": number|null, "location": string|null, "to": string|null, "subject": string|null,
+    "body": string|null,
+    "path": string|null, "append": true|false|null, "max_chars": number|null, "limit": number|null,
+    "condition": string|null, "conclusion": string|null, "exception": string|null,
+    "kind": "not_instance"|"not_subset"|null, "mode": "exists"|"forall"|"count"|null,
+    "superset": string|null, "expression": string|null, "tool_name": string|null,
+    "sheet_id": string|null, "range_name": string|null, "values": string[][]|null,
+    "mcp_server": string|null, "mcp_tool": string|null, "arguments": object|null
   }
 }
 
@@ -26,25 +36,129 @@ Règles d'intent :
 - REMEMBER : enseigner un fait (« note que… ») → content.
 - RECALL : question sur un fait stocké (« tu te souviens… »).
 - SEARCH_WEB : chercher sur internet (« cherche… », « recherche web… », « google… ») → query.
+- READ_PAGE : lire le contenu d'une page web précise (« lis/ouvre cette page : https://… »)
+  quand une URL https://… est écrite dans le message ET qu'on demande de la lire → url.
+- LIST_AGENDA : événements à venir (« qu'est-ce que j'ai demain ? », « mon agenda de la semaine »)
+  → days (nombre de jours, 1 si non précisé) et from_date (date ISO de début si citée, sinon null).
+- CREATE_EVENT : créer un événement (« bloque vendredi 14h pour la revue », « ajoute rendez-vous dentiste mardi 9h »)
+  → title, start (ISO local « 2026-11-21T14:00:00 » ; date seule pour une journée), minutes (durée si dite),
+  end (ISO si cité), location (si cité). Convertir « vendredi » , « demain » en date ISO à partir du contexte.
+- LIST_MAIL : lire ses mails (« quels sont mes derniers mails ? », « des mails de Marc ? »)
+  → query (syntaxe Gmail si filtrage : « from:marc »), max_results sinon null.
+- SEND_MAIL : écrire/envoyer un mail (« envoie un mail à alex@x.com pour dire que… »)
+  → to, subject, body (le contenu demandé, reformulé en message complet).
+- DRIVE_LIST : lister/chercher des fichiers du Drive
+  (« quels sont mes fichiers Drive ? », « cherche mon classeur budget dans le drive »)
+  → query (syntaxe Drive si filtre : « name contains 'budget' », sinon null),
+  max_results si précisé.
+- SHEETS_READ : lire une feuille Google Sheets (« lis ma feuille budget », « montre-moi
+  les lignes de classeur <URL Sheets> ») → sheet_id (l'ID long de l'URL
+  docs.google.com/spreadsheets/d/<ID>/edit), range_name (« Feuille1!A1:Z100 », sinon null).
+- SHEETS_APPEND : ajouter des lignes à une feuille (« ajoute dupont, 35 à ma feuille notes »)
+  → sheet_id, values (liste de lignes = liste de listes de valeurs) et
+  range_name (défaut « A1 »).
+- MCP_LIST : lister les serveurs MCP configurés (« quels sont mes serveurs MCP ? »,
+  « quels outils MCP as-tu ? »). Aucun champ requis : mcp_server, mcp_tool, arguments = null.
+- MCP_CALL : exécuter un outil d'un serveur MCP nommé
+  (« via le serveur fetch, récupère https://exemple.com », « utilise l'outil read_file
+  du serveur fichiers sur ~/notes.md »)
+  → mcp_server (nom du serveur dans mcp_servers.json), mcp_tool (nom exact de l'outil),
+  arguments (objet JSON libre avec les paramètres de l'outil, {} ou null si aucun ;
+  les paramètres usuels sont en anglais, ex. {"url": "https://…"}).
 - FILL_RELATIONS : extraire et ENREGISTRER des relations ⊆/∈ depuis un texte OU après recherche
   (« remplis les relations depuis… », « extrais les ensembles de… », « cherche X et mets à jour le graphe »)
   → content et/ou query.
+- CREATE_FILE : créer/écrire un fichier (« crée un fichier notes.md avec… », « écris dans /home/…/rapport.txt : … »)
+  → path (chemin complet, ~ accepté), content (le texte à écrire), append=true si « ajoute à/concatène ».
+- READ_LOCAL_FILE : lire un fichier du disque (« lis le fichier ~/notes.md », « ouvre /home/…/cv.pdf.txt »)
+  → path, max_chars (nombre de caractères max si précisé).
+- LIST_FILES : lister un dossier (« liste mon dossier Documents », « qu'y a-t-il dans ~/projets ? »)
+  → path (défaut « . » si non précisé), limit si précisé.
+- ASSERT_RULE : règle générale si/alors applicable à TOUS les éléments d'un ensemble
+  (« tous les oiseaux volent sauf les pingouins », « si quelque chose est un oiseau alors ça vole », 
+  « tous les X sont Y » avec une EXCEPTION explicite). → condition (l'ensemble de départ, ex. oiseau),
+  conclusion (l'ensemble d'arrivée, ex. vole), exception (l'ensemble excluant, ex. pingouin, sinon null).
+  NE PAS utiliser ASSERT_RULE pour UN élément précis (« Félix est un chat » → ASSERT_INSTANCE),
+  ni pour « les X sont des Y » (inclusion d'ensembles → ASSERT_SUBSET).
+- ASSERT_NEGATIVE : négation explicite dans le monde clos
+  (« les pingouins ne volent pas », « un reptile n'est pas un mammifère », « Socrate n'est pas mortel »).
+  → kind=not_instance quand on nie une propriété/un appartenance (« X ne ... pas (être) Y »),
+    kind=not_subset quand on nie une inclusion entre deux catégories (« les X ne sont pas des Y »).
+  → left_el (le sujet singulier, ex. pingouin) et right_el (le prédicat/category singulier, ex. vole).
+  Seulement si la négation est EXPLICITE (« ne ... pas », « jamais ») ; une simple absence ≠ négation.
+- QUANT_QUERY : question quantifiée sur UN ensemble
+  (« combien de X … ? » → mode=count ; « y a-t-il des X ? » → mode=exists ;
+   « tous les X sont-ils Y ? / tous les X ...ent-ils Y ? » → mode=forall avec superset=Y).
+  → set_name = l'ensemble interrogé, superset = le contenant (forall seulement).
+- COMPUTE_ARITH : calcul numérique pur
+  (« combien font 12 fois 7 ? », « calcule (3+4)*2 », « que vaut √ de 144 » → expression="144 ** 0.5")
+  → expression = l'expression mathématique seule (+ - * / % // ** et racine = ** 0.5), sans texte ni « = ».
+- ASSERT_TOOL_TRIGGER : l'utilisateur APPREND une association sujet → outil
+  (« quand je parle d'oiseaux, tu peux rechercher sur le web », « si je mentionne un rendez-vous,
+  consulte mon agenda », « quand je parle d'une ville, lis une page web à son sujet »).
+  → condition (le sujet, singulier court, ex. oiseau) et tool_name (parmi :
+  web_search, read_page, agenda_list, agenda_create, mail_list, mail_send, list_documents,
+  read_document, recall_memory, create_memory, create_file, read_local_file, list_files,
+  fill_relations, save_document_text).
+  NE PAS confondre avec ASSERT_RULE (qui relie deux ensembles entre eux, jamais à un outil).
 - ASSERT_* / DEDUCE* / docs / CHITCHAT : comme avant.
 - Si l'utilisateur veut seulement des liens/infos web → SEARCH_WEB.
 - S'il veut alimenter le graphe à partir du web/texte → FILL_RELATIONS (pas SEARCH_WEB seul).
 
 Payload :
 - SEARCH_WEB : query obligatoire.
+- READ_PAGE : url obligatoire (copier l'URL complète telle quelle).
+- CREATE_EVENT : title et start obligatoires (start ISO local, jamais en toutes lettres).
+- SEND_MAIL : to, subject et body obligatoires.
+- SHEETS_READ : sheet_id obligatoire (ID long d'URL Sheets, jamais le titre).
+- SHEETS_APPEND : sheet_id et values obligatoires ; range_name = « A1 » sauf feuille précisée.
+- MCP_CALL : mcp_server et mcp_tool obligatoires ; arguments = objet JSON des paramètres
+  de l'outil (null si l'outil n'en demande pas). « outil »/« serveur » ne suffisent pas
+  seuls : s'ils sont inconnus, préférer MCP_LIST pour les découvrir.
 - FILL_RELATIONS : content (texte source) et/ou query (recherche puis extraction).
+- CREATE_FILE : path et content obligatoires (le chemin tel que dicter, ~ = dossier maison).
+- READ_LOCAL_FILE : path obligatoire.
+- ASSERT_RULE : condition et conclusion obligatoires (symboles courts, ex. oiseau → vole), exception si « sauf ».
+- ASSERT_NEGATIVE : kind, left_el et right_el obligatoires (symboles courts au singulier).
+- QUANT_QUERY : mode et set_name obligatoires ; superset obligatoire si mode=forall.
+- COMPUTE_ARITH : expression obligatoire (chiffres et opérateurs uniquement).
+- ASSERT_TOOL_TRIGGER : condition et tool_name obligatoires (tool_name = nom d'outil exact de la liste).
 - Champs inutilisés → null.
 
 Exemples :
 "cherche les dernières news sur Ollama" → SEARCH_WEB query=dernières news Ollama
+"lis cette page : https://journaldugeek.com/dossier/avengers-5/" → READ_PAGE url=https://journaldugeek.com/dossier/avengers-5/
+"qu'est-ce que j'ai demain ?" → LIST_AGENDA days=1
+"ajoute un rendez-vous dentiste mardi 9h" → CREATE_EVENT title=rendez-vous dentiste start=<mardi 09:00 ISO> minutes=60
+"quels sont mes derniers mails ?" → LIST_MAIL
+"envoie un mail à alex@example.com pour dire que je serai en retard" → SEND_MAIL to=alex@example.com subject=Retard body=...
 "remplis les relations : les chats sont des mammifères et Félix est un chat"
   → FILL_RELATIONS content=les chats sont des mammifères et Félix est un chat
 "cherche Platon philosophe et remplis le graphe" → FILL_RELATIONS query=Platon philosophe
+"crée un fichier ~/Documents/todo.md avec « acheter du pain »" → CREATE_FILE path=~/Documents/todo.md content=acheter du pain
+"lis le fichier ~/Documents/notes.md" → READ_LOCAL_FILE path=~/Documents/notes.md
+"qu'y a-t-il dans mon dossier Documents ?" → LIST_FILES path=~/Documents
+"tous les oiseaux volent sauf les pingouins" → ASSERT_RULE condition=oiseau conclusion=vole exception=pingouin
+"si un truc est dangereux alors ça fait peur" → ASSERT_RULE condition=dangereux conclusion=fait peur
+"les pingouins ne volent pas" → ASSERT_NEGATIVE kind=not_instance left_el=pingouin right_el=vole
+"les baleines ne sont pas des poissons" → ASSERT_NEGATIVE kind=not_subset left_el=baleine right_el=poisson
+"combien d'oiseaux ai-je dans mon graphe ?" → QUANT_QUERY mode=count set_name=oiseau
+"y a-t-il au moins un mammifère ?" → QUANT_QUERY mode=exists set_name=mammifere
+"tous les oiseaux sont-ils des animaux ?" → QUANT_QUERY mode=forall set_name=oiseau superset=animal
+"combien font (12 + 5) * 3 ?" → COMPUTE_ARITH expression=(12 + 5) * 3
+"que vaut la racine de 144 ?" → COMPUTE_ARITH expression=144 ** 0.5
+"quand je parle d'oiseaux, tu peux rechercher sur le web" → ASSERT_TOOL_TRIGGER condition=oiseau tool_name=web_search
+"si je mentionne un rendez-vous, consulte mon agenda" → ASSERT_TOOL_TRIGGER condition=rendez-vous tool_name=agenda_list
+"quand je parle d'une ville, lis une page web à son sujet" → ASSERT_TOOL_TRIGGER condition=ville tool_name=read_page
 "les humains sont mortels" → ASSERT_SUBSET child=humain parent=mortel
 "est-ce que Platon est mortel ?" → DEDUCE element=Platon set_name=mortel
 "note que je préfère le thé vert" → REMEMBER content=je préfère le thé vert
+"quels sont mes fichiers dans le drive ?" → DRIVE_LIST
+"cherche « budget » dans mon drive" → DRIVE_LIST query=budget
+"lis ma feuille Google Sheets" → SHEETS_READ sheet_id=<ID depuis une URL sheets.google.com…/d/<ID>/…>
+"ajoute dupont et 35 à ma feuille de notes" → SHEETS_APPEND sheet_id=<ID d'URL> values=[["dupont", 35]]
+"ajoute une ligne « dépenses, 12 » à ma feuille budget" → SHEETS_APPEND sheet_id=<ID d'URL> values=[["dépenses", 12]]
+"quels sont mes serveurs MCP ?" → MCP_LIST
+"via le serveur fetch, récupère https://exemple.com" → MCP_CALL mcp_server=fetch mcp_tool=fetch arguments={"url": "https://exemple.com"}
 "salut" → CHITCHAT
 """
