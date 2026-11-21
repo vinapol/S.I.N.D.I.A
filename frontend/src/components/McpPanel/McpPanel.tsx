@@ -25,6 +25,7 @@ export function McpPanel() {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
+  const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
 
   // Outils découverts par serveur : name → liste ou message d'erreur
@@ -58,16 +59,26 @@ export function McpPanel() {
   }
 
   async function add() {
+    const u = url.trim();
     const parts = splitCommand(command);
-    if (!parts.length) {
-      setError("commande vide");
+    if (!u && !parts.length) {
+      setError("fournir une commande locale ou une URL http(s)");
+      return;
+    }
+    if (u && !u.startsWith("http://") && !u.startsWith("https://")) {
+      setError("l'URL doit commencer par http:// ou https://");
       return;
     }
     setBusy(true);
     try {
-      await saveMcpServer({ name: name.trim(), commande: parts });
+      await saveMcpServer({
+        name: name.trim(),
+        commande: u ? [] : parts,
+        url: u || null,
+      });
       setName("");
       setCommand("");
+      setUrl("");
       setAdding(false);
       setError("");
       refresh();
@@ -108,7 +119,7 @@ export function McpPanel() {
                 <button
                   type="button"
                   className="tool-name"
-                  title={s.commande.join(" ")}
+                  title={s.url ?? s.commande.join(" ")}
                   onClick={() => probe(s)}
                 >
                   <span className="tool-label">{s.name}</span>
@@ -141,7 +152,13 @@ export function McpPanel() {
               />
               <input
                 className="mcp-input"
-                placeholder="commande (ex. npx -y @modelcontextprotocol/server-filesystem /chemin)"
+                placeholder="URL (http://… ou https://…, serveur distant)"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+              />
+              <input
+                className="mcp-input"
+                placeholder="commande locale (ex. npx -y …) — ignorée si URL"
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
               />
@@ -149,7 +166,7 @@ export function McpPanel() {
                 type="button"
                 className="mcp-save"
                 onClick={add}
-                disabled={busy || !name.trim() || !command.trim()}
+                disabled={busy || !name.trim() || (!url.trim() && !command.trim())}
               >
                 enregistrer
               </button>

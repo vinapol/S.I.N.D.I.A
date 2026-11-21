@@ -33,6 +33,7 @@ INTENTS = frozenset(
         "LIST_FILES",
         "MCP_LIST",
         "MCP_CALL",
+        "SYSTEM_STATS",
     }
 )
 
@@ -71,6 +72,7 @@ TOOLS = frozenset(
         "list_files",
         "mcp_list",
         "mcp_call",
+        "system_stats",
     }
 )
 
@@ -108,6 +110,7 @@ ROUTE = {
     "LIST_FILES": "list_files",
     "MCP_LIST": "mcp_list",
     "MCP_CALL": "mcp_call",
+    "SYSTEM_STATS": "system_stats",
 }
 
 REQUEST_TYPES = {
@@ -144,6 +147,7 @@ REQUEST_TYPES = {
     "list_files": frozenset({"user_id"}),
     "mcp_list": frozenset({"user_id"}),
     "mcp_call": frozenset({"user_id", "mcp_server", "mcp_tool"}),
+    "system_stats": frozenset({"user_id"}),
 }
 
 

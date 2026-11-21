@@ -1,0 +1,108 @@
+.sys-panel {
+  min-width: 0;
+  flex: 1;
+}
+
+.sys-loading {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+.sys-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.sys-gauge-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.72rem;
+  margin-bottom: 0.2rem;
+}
+
+.sys-gauge-label {
+  color: var(--ink);
+}
+
+.sys-gauge-detail {
+  color: var(--muted);
+}
+
+.sys-bar {
+  height: 0.4rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+  overflow: hidden;
+}
+
+.sys-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #8ea86b);
+  transition: width 0.6s ease;
+}
+
+.sys-bar-warm {
+  background: #d2a53e;
+}
+
+.sys-bar-hot {
+  background: var(--danger, #c2554f);
+}
+
+.sys-cores {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 2.2rem;
+  padding: 0 0.1rem;
+}
+
+.sys-core {
+  position: relative;
+  flex: 1;
+  max-width: 14px;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--line) 30%, transparent);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.sys-core-fill {
+  width: 100%;
+  background: var(--accent, #8ea86b);
+}
+
+.sys-meta {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.sys-top summary {
+  font-size: 0.72rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sys-top ul {
+  margin: 0.35rem 0 0;
+  padding: 0 0 0 0.9rem;
+  font-size: 0.7rem;
+  color: var(--ink);
+}
+
+.sys-top li {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.1rem 0;
+}
+
+.sys-top-mem {
+  color: var(--muted);
+}

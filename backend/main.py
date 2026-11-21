@@ -41,6 +41,7 @@ from tools.inference_tools import derive_graph
 from voice.tts import OUTPUT_DIR as TTS_OUTPUT_DIR, resolve_audio_path, speak
 from tools.registry import set_enabled, tool_catalog
 from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, mcp_servers
+from tools.sysmon import system_snapshot
 
 app = FastAPI(
     title="SINDIA",
@@ -231,7 +232,8 @@ def tools_set(name: str, body: ToolToggle):
 
 class McpServerCreate(BaseModel):
     name: str
-    commande: list[str] = Field(min_length=1)
+    commande: list[str] = Field(default_factory=list)
+    url: str | None = None
     env: dict[str, str] = Field(default_factory=dict)
     timeout: float | None = None
 
@@ -247,7 +249,7 @@ def mcp_servers_list():
 
 @app.post("/mcp/servers")
 def mcp_server_create(body: McpServerCreate):
-    result = mcp_save(body.name, body.commande, body.env, body.timeout)
+    result = mcp_save(body.name, body.commande, body.env, body.timeout, url=body.url)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "serveur refusé"))
     return result
@@ -266,6 +268,14 @@ def mcp_server_tools(name: str):
     result = mcp_probe(name)
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail=result.get("error", "MCP indisponible"))
+    return result
+
+
+@app.get("/system")
+def system_status():
+    result = system_snapshot()
+    if not result.get("ok"):
+        raise HTTPException(status_code=503, detail=result.get("error", "mesures indisponibles"))
     return result
 
 

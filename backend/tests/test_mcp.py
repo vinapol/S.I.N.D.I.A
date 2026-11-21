@@ -161,8 +161,46 @@ def test_mcp_save_et_list(cfg_file):
     servers = m.mcp_servers()
     assert servers == [{
         "name": "fetch", "commande": ["uvx", "mcp-server-fetch"],
-        "env": {"X": "1"}, "timeout": 30.0,
+        "url": None, "env": {"X": "1"}, "timeout": 30.0,
     }]
+
+
+def test_mcp_save_url(cfg_file):
+    r = m.mcp_save(" distant_url ", None, url=" https://exemple.com/mcp ")
+    assert r["ok"] is True
+    s = m.mcp_servers()[0]
+    assert s["name"] == "distant_url"
+    assert s["url"] == "https://exemple.com/mcp"
+    assert s["commande"] == []
+
+
+def test_mcp_save_url_invalide(cfg_file):
+    assert m.mcp_save("x", url="ftp://exemple.com")["ok"] is False
+    assert "https://" in m.mcp_save("x", url="ftp://exemple.com")["error"]
+
+
+def test_mcp_save_sans_url_ni_commande(cfg_file):
+    r = m.mcp_save("x")
+    assert r["ok"] is False
+
+
+def test_resolve_server_http():
+    spec, timeout = m._resolve_server("d", {"url": "https://exemple.com/mcp", "timeout": 7})
+    assert spec == ("http", "https://exemple.com/mcp")
+    assert timeout == 7.0
+
+
+def test_resolve_server_mauvais_url():
+    spec, msg = m._resolve_server("d", {"url": "nimporte"})
+    assert spec is None
+    assert "https://" in msg
+
+
+def test_resolve_server_stdio(monkeypatch):
+    monkeypatch.setattr(m, "_server_params", lambda name, cfg: ("params", 5.0))
+    spec, timeout = m._resolve_server("d", {"commande": ["uvx", "x"]})
+    assert spec[0] == "stdio"
+    assert timeout == 5.0
 
 
 def test_mcp_save_remplace(cfg_file):

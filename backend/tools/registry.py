@@ -35,6 +35,7 @@ from tools.google_api import (
     sheets_read,
 )
 from tools.mcp_client import mcp_call, mcp_list
+from tools.sysmon import system_snapshot as system_stats
 from tools.inference_tools import (
     assert_instance,
     assert_negative,
@@ -89,6 +90,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "list_files": list_files,
     "mcp_list": mcp_list,
     "mcp_call": mcp_call,
+    "system_stats": system_stats,
 }
 
 
@@ -136,6 +138,7 @@ TOOL_META: dict[str, str] = {
     "list_files": "Lister un dossier du disque",
     "mcp_list": "Lister les serveurs MCP configurés et leurs outils",
     "mcp_call": "Exécuter un outil d'un serveur MCP",
+    "system_stats": "État de la machine (CPU, RAM, disque, charge)",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")

@@ -2,6 +2,7 @@ import { AppMain } from "./AppMain";
 import { EdgeArrow } from "./components/EdgeArrow/EdgeArrow";
 import { Layout } from "./components/Layout/Layout";
 import { Sidebar } from "./components/Sidebar/Sidebar";
+import { ConfirmDialog } from "./components/ConfirmDialog/ConfirmDialog";
 import { useAppController } from "./hooks/useAppController";
 import "./App.css";
 
@@ -39,6 +40,19 @@ export default function App() {
         <EdgeArrow onOpen={() => a.setSidebarOpen(true)} />
       ) : null}
       <AppMain a={a} />
+      {a.actions.pending ? (
+        <ConfirmDialog
+          title={
+            a.actions.pending.kind === "session"
+              ? "Supprimer cette conversation ?"
+              : "Supprimer ce document ?"
+          }
+          message="Cette action est définitive."
+          confirmLabel="Supprimer"
+          onConfirm={() => void a.actions.confirmPending()}
+          onCancel={a.actions.cancelPending}
+        />
+      ) : null}
     </Layout>
   );
 }

@@ -4,6 +4,7 @@ import type { SidebarProps } from "./sidebarProps";
 import { SidebarHead } from "./SidebarHead";
 import { ToolsPanel } from "../ToolsPanel/ToolsPanel";
 import { McpPanel } from "../McpPanel/McpPanel";
+import { SysPanel } from "../SysPanel/SysPanel";
 import "./Sidebar.css";
 
 export function Sidebar(p: SidebarProps) {
@@ -17,6 +18,7 @@ export function Sidebar(p: SidebarProps) {
       <div className="side-actions">
         <ToolsPanel />
         <McpPanel />
+        <SysPanel />
       </div>
       <div className="side-foot">
         <p className="side-user" title={p.sessionId}>

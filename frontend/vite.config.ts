@@ -20,6 +20,7 @@ export default defineConfig({
       "/documents": { target: backendUrl, changeOrigin: true },
       "/tools": { target: backendUrl, changeOrigin: true },
       "/mcp": { target: backendUrl, changeOrigin: true },
+      "/system": { target: backendUrl, changeOrigin: true },
       "/tts": { target: backendUrl, changeOrigin: true },
       "/sessions": { target: backendUrl, changeOrigin: true },
       "/memory": { target: backendUrl, changeOrigin: true },

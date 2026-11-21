@@ -131,6 +131,14 @@ def _template_reply(task: str, result: dict[str, Any]) -> str | None:
             tool_names = ", ".join(t.get("name") or t if isinstance(t, dict) else str(t) for t in tools[:6])
             items.append(f"{r.get('server') or '?'} ({tool_names})")
         return f"{count} serveur{'s' if count > 1 else ''} MCP : " + "; ".join(items) + "."
+    if task == "system_stats":
+        if not result.get("ok"):
+            return "Échec : mesures système indisponibles."
+        return (
+            f"Machine — CPU {result.get('cpu_pct')} %, RAM {result.get('ram_pct')} % "
+            f"({result.get('ram_used_gib')}/{result.get('ram_total_gib')} Gio), "
+            f"disque {result.get('disk_pct')} %, charge(5 min) {result.get('load5')}."
+        )
     return None
 
 
@@ -146,6 +154,7 @@ TEMPLATE_TOOLS = {
     "list_files",
     "list_documents",
     "mcp_list",
+    "system_stats",
 }
 
 

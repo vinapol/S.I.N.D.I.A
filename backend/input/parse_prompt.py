@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -65,6 +65,8 @@ Règles d'intent :
   → mcp_server (nom du serveur dans mcp_servers.json), mcp_tool (nom exact de l'outil),
   arguments (objet JSON libre avec les paramètres de l'outil, {} ou null si aucun ;
   les paramètres usuels sont en anglais, ex. {"url": "https://…"}).
+- SYSTEM_STATS : état de la machine locale (« quelle est la charge ? », « CPU, RAM, disque ? »).
+  Aucun champ requis : mcp_server, mcp_tool, arguments = null.
 - FILL_RELATIONS : extraire et ENREGISTRER des relations ⊆/∈ depuis un texte OU après recherche
   (« remplis les relations depuis… », « extrais les ensembles de… », « cherche X et mets à jour le graphe »)
   → content et/ou query.
@@ -159,6 +161,7 @@ Exemples :
 "ajoute dupont et 35 à ma feuille de notes" → SHEETS_APPEND sheet_id=<ID d'URL> values=[["dupont", 35]]
 "ajoute une ligne « dépenses, 12 » à ma feuille budget" → SHEETS_APPEND sheet_id=<ID d'URL> values=[["dépenses", 12]]
 "quels sont mes serveurs MCP ?" → MCP_LIST
+"quelle est la charge de ma machine ?" → SYSTEM_STATS
 "via le serveur fetch, récupère https://exemple.com" → MCP_CALL mcp_server=fetch mcp_tool=fetch arguments={"url": "https://exemple.com"}
 "salut" → CHITCHAT
 """

@@ -3,6 +3,7 @@
 export type McpServer = {
   name: string;
   commande: string[];
+  url: string | null;
   env: Record<string, string>;
   timeout: number | null;
 };
@@ -33,7 +34,8 @@ export async function listMcpServers(): Promise<McpServer[]> {
 
 export async function saveMcpServer(body: {
   name: string;
-  commande: string[];
+  commande?: string[];
+  url?: string | null;
   env?: Record<string, string>;
   timeout?: number | null;
 }): Promise<void> {
