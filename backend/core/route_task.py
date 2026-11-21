@@ -1,4 +1,4 @@
-from core.sets import ROUTE, REQUEST_TYPES, provided_args, is_known_intent
+from core.sets import ROUTE, missing_args, provided_args, is_known_intent
 
 def route_task(intent:str, payload:dict) -> dict:
     if not is_known_intent(intent):
@@ -8,9 +8,10 @@ def route_task(intent:str, payload:dict) -> dict:
 
     if tool is None:
         return {"ok": True, "task": None, "args": None}
-    if not REQUEST_TYPES[tool]<=provided_args(payload):
-        missing_args = REQUEST_TYPES[tool] - provided_args(payload)
-        return {"ok": False, "message": f"Missing arguments: {missing_args}"}
+    _ = provided_args  # conservé pour compat : d'autres modules l'importent d'ici
+    manquants = missing_args(tool, payload)
+    if manquants:
+        return {"ok": False, "message": f"Missing arguments: {manquants}"}
 
     return {"ok": True, "task": tool, "args": payload}
     

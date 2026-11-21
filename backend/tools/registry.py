@@ -35,7 +35,12 @@ from tools.google_api import (
     sheets_read,
 )
 from tools.mcp_client import mcp_call, mcp_list
-from tools.sysmon import system_snapshot as system_stats
+from tools.sysmon import system_snapshot as _system_snapshot
+
+
+def system_stats(user_id: str = "") -> dict:
+    """État de la machine — wrapper : dispatch injecte user_id (non utilisé)."""
+    return _system_snapshot()
 from tools.inference_tools import (
     assert_instance,
     assert_negative,

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from datetime import datetime
 
 from core.dispatch import dispatch
 from input.parse import parse
@@ -52,14 +56,21 @@ app = FastAPI(
     version="0.0.1",
 )
 
+_CORS_DEFAULT = [
+    "http://127.0.0.1:5175",
+    "http://localhost:5175",
+    "http://127.0.0.1:5176",
+    "http://localhost:5176",
+]
+# Origines supplémentaires : BACKEND_CORS_ORIGINS="http://192.168.1.20:8000,…"
+_cors_env = [o.strip() for o in os.getenv("BACKEND_CORS_ORIGINS", "").split(",") if o.strip()]
+# App mobile sur le LAN (téléphone / émulateur) : http://10.x.x.x, 172.16-31.x.x, 192.168.x.x
+_CORS_LAN_RE = r"^http://(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)[0-9.]+(:\d+)?$"
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5175",
-        "http://localhost:5175",
-        "http://127.0.0.1:5176",
-        "http://localhost:5176",
-    ],
+    allow_origins=_CORS_DEFAULT + _cors_env,
+    allow_origin_regex=_CORS_LAN_RE,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -87,12 +98,18 @@ class FactCreate(BaseModel):
     user_id: str = Field(default="moise")
     content: str
     tags: list[str] = Field(default_factory=list)
+    source: str = Field(default="user", description="user|doc|web|mcp|capteur|inference")
+    confiance: float = Field(default=1.0, ge=0.0, le=1.0)
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
 
 
 class FactUpdate(BaseModel):
     user_id: str = Field(default="moise")
     content: str
     tags: list[str] | None = None
+    valid_until: datetime | None = None
+    confiance: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class SubsetCreate(BaseModel):
@@ -351,8 +368,8 @@ def documents_delete(document_id: str, user_id: str = "moise"):
 
 
 @app.get("/memory/facts")
-def memory_facts_list(user_id: str = "moise"):
-    return list_facts(user_id=user_id)
+def memory_facts_list(user_id: str = "moise", include_expired: bool = False):
+    return list_facts(user_id=user_id, include_expired=include_expired)
 
 
 @app.post("/memory/facts")
@@ -361,6 +378,10 @@ def memory_facts_create(body: FactCreate):
         content=body.content,
         tags=body.tags,
         user_id=body.user_id,
+        source=body.source,
+        confiance=body.confiance,
+        valid_from=body.valid_from,
+        valid_until=body.valid_until,
     )
 
 
@@ -371,6 +392,8 @@ def memory_facts_update(fact_id: str, body: FactUpdate):
         fact_id=fact_id,
         content=body.content,
         tags=body.tags,
+        valid_until=body.valid_until,
+        confiance=body.confiance,
     )
 
 

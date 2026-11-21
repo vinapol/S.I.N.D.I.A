@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from db import get_connection
 from memory.qdrant_store import delete_fact, upsert_fact
 
@@ -9,21 +11,29 @@ from memory.qdrant_store import delete_fact, upsert_fact
 def _iso(row: dict) -> dict:
     out = dict(row)
     out["id"] = str(out["id"])
-    if out.get("created_at") is not None and hasattr(out["created_at"], "isoformat"):
-        out["created_at"] = out["created_at"].isoformat()
-    if out.get("updated_at") is not None and hasattr(out["updated_at"], "isoformat"):
-        out["updated_at"] = out["updated_at"].isoformat()
+    for key in ("created_at", "updated_at", "valid_from", "valid_until"):
+        if out.get(key) is not None and hasattr(out[key], "isoformat"):
+            out[key] = out[key].isoformat()
     out["tags"] = list(out.get("tags") or [])
     return out
 
 
-def list_facts(user_id: str, limit: int = 200) -> dict:
+def list_facts(user_id: str, limit: int = 200, include_expired: bool = False) -> dict:
     conn = get_connection()
     try:
-        rows = conn.execute(
+        filtre_vivant = (
+            ""
+            if include_expired
+            else """
+              AND valid_from <= CURRENT_TIMESTAMP
+              AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
             """
-            SELECT id, content, tags, created_at, updated_at, user_id
-            FROM facts WHERE user_id = %s
+        )
+        rows = conn.execute(
+            f"""
+            SELECT id, content, tags, created_at, updated_at, user_id,
+                   valid_from, valid_until, source, confiance
+            FROM facts WHERE user_id = %s{filtre_vivant}
             ORDER BY updated_at DESC NULLS LAST, created_at DESC
             LIMIT %s
             """,
@@ -41,22 +51,36 @@ def update_fact(
     fact_id: str,
     content: str,
     tags: list[str] | None = None,
+    valid_until: datetime | None = None,
+    confiance: float | None = None,
 ) -> dict:
     content = (content or "").strip()
     if not content:
         return {"ok": False, "error": "content requis"}
+    if confiance is not None and not 0.0 <= float(confiance) <= 1.0:
+        return {"ok": False, "error": "confiance doit être entre 0.0 et 1.0"}
     conn = get_connection()
     try:
+        set_valid = "valid_until = %s," if valid_until is not None else ""
+        set_conf = "confiance = %s," if confiance is not None else ""
+        params: list = [content, tags]
+        if valid_until is not None:
+            params.append(valid_until)
+        if confiance is not None:
+            params.append(float(confiance))
+        params.extend([user_id, fact_id])
         row = conn.execute(
-            """
+            f"""
             UPDATE facts
             SET content = %s,
                 tags = COALESCE(%s, tags),
+                {set_valid}{set_conf}
                 updated_at = CURRENT_TIMESTAMP
             WHERE user_id = %s AND id = %s
-            RETURNING id, content, tags, created_at, updated_at, user_id
+            RETURNING id, content, tags, created_at, updated_at, user_id,
+                      valid_from, valid_until, source, confiance
             """,
-            (content, tags, user_id, fact_id),
+            tuple(params),
         ).fetchone()
         if not row:
             return {"ok": False, "error": "fait introuvable"}

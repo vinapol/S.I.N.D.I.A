@@ -1,13 +1,22 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+-- Fait universel ; la validité temporelle distingue l'assertion (valide de… à…,
+-- NULL = sans fin) de l'événement (fenêtre nulle ou brève). La source et la
+-- confiance alimentent la révision de croyances (Phase 2 du plan world model).
 CREATE TABLE IF NOT EXISTS facts (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     content TEXT NOT NULL,
     tags TEXT[],
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    user_id TEXT
+    user_id TEXT,
+    valid_from TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    valid_until TIMESTAMP,
+    source TEXT NOT NULL DEFAULT 'user',
+    confiance REAL NOT NULL DEFAULT 1.0 CHECK (confiance >= 0.0 AND confiance <= 1.0)
 );
+-- Rendu n'affecte pas les lectures existantes (fenêtre par défaut = maintenant)
+CREATE INDEX IF NOT EXISTS facts_user_valid_idx ON facts (user_id, valid_from);
 -- A ⊆ B
 CREATE TABLE IF NOT EXISTS relation_subsets (
     user_id TEXT NOT NULL,

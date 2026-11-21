@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from input.dates_fr import extract_date, strip_date_expr
+
 _REMEMBER_RE = re.compile(
     r"(?i)^\s*(note\s+que|note\s*:|enregistre\s+que|retiens\s+que|"
     r"souviens[- ]toi\s+que|mémorise\s+que)\b"
@@ -157,6 +159,11 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
             parts = _REMEMBER_RE.split(msg.strip(), maxsplit=1)
             out["content"] = (parts[-1] if parts else msg).strip() or msg
             out["query"] = None
+        # Date FR relative (« hier », « le 12 mars »…) → valid_from déterministe
+        iso_date, expr = extract_date(out.get("content") or "")
+        if iso_date:
+            out["valid_from"] = iso_date
+            out["content"] = strip_date_expr(out.get("content") or "", expr)
     elif _RECALL_RE.search(msg) and intent == "REMEMBER":
         intent = "RECALL"
         if not out.get("query"):

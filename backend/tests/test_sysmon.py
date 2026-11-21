@@ -48,3 +48,13 @@ def test_narration_system_stats():
 def test_narration_system_stats_echec():
     t = _template_reply("system_stats", {"ok": False})
     assert t == "Échec : mesures système indisponibles."
+
+
+def test_dispatch_injecte_user_id():
+    from core import dispatch as _dispatch
+
+    out = _dispatch._run_tool(
+        "system_stats", {"user_id": "moise"}, "état de la machine"
+    )
+    assert out["ok"] is True
+    assert "cpu_pct" in out

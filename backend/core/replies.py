@@ -1,224 +1,86 @@
-"""Normalisation des kwargs tools (plus de phrases préfabriquées ici)."""
+"""Normalisation des kwargs tools — dérivée de TOOL_SPECS (core/sets.py)."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from core.sets import TOOL_SPECS
+
+
+def _clamp_int(value: Any, lo: int | None = None, hi: int | None = None) -> int | None:
+    try:
+        out = int(value)
+    except (TypeError, ValueError):
+        return None
+    if lo is not None:
+        out = max(lo, out)
+    if hi is not None:
+        out = min(hi, out)
+    return out
+
 
 def prepare_args(task: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Normalise les kwargs avant l'appel tool."""
-    if task == "create_memory":
-        return {
-            "content": args["content"],
-            "user_id": args["user_id"],
-            "tags": args.get("tags") or [],
-        }
-    if task == "recall_memory":
-        return {
-            "user_id": args["user_id"],
-            "tags": args.get("tags"),
-            "query": args.get("query"),
-        }
-    if task == "assert_subset":
-        return {
-            "user_id": args["user_id"],
-            "child": args["child"],
-            "parent": args["parent"],
-        }
-    if task == "assert_instance":
-        return {
-            "user_id": args["user_id"],
-            "element": args["element"],
-            "set_name": args["set_name"],
-        }
-    if task == "deduce_membership":
-        return {
-            "user_id": args["user_id"],
-            "element": args["element"],
-            "set_name": args["set_name"],
-        }
-    if task == "assert_set_op":
-        return {
-            "user_id": args["user_id"],
-            "result": args["result"],
-            "op": args["op"],
-            "left": args["left"],
-            "right": args["right"],
-        }
-    if task == "assert_relation":
-        return {
-            "user_id": args["user_id"],
-            "name": args["name"],
-            "domain": args["domain"],
-            "codomain": args["codomain"],
-        }
-    if task == "assert_pair":
-        return {
-            "user_id": args["user_id"],
-            "rel_name": args["rel_name"],
-            "left_el": args["left_el"],
-            "right_el": args["right_el"],
-        }
-    if task == "deduce_pair":
-        return {
-            "user_id": args["user_id"],
-            "rel_name": args["rel_name"],
-            "left_el": args["left_el"],
-            "right_el": args["right_el"],
-        }
+    """Construit les kwargs du tool depuis TOOL_SPECS (une seule déclaration)."""
+    spec = TOOL_SPECS.get(task)
+    if spec is None:
+        return dict(args)
+
+    # Alias d'abord : l'appelant parle en noms « payload », le tool en noms finaux
+    renamed = dict(args)
+    for src, dst in (spec.get("alias") or {}).items():
+        if src in renamed and dst not in renamed:
+            renamed[dst] = renamed.pop(src)
+
+    out: dict[str, Any] = {}
+    for key in spec.get("req", ()):
+        out[key] = renamed.get(key)
+    for key in spec.get("opt", ()):
+        out[key] = renamed.get(key) if key in renamed and renamed[key] is not None else None
+    for key in spec.get("int", ()):
+        lo, hi = _INT_BOUNDS.get((task, key), (None, None))
+        out[key] = _clamp_int(renamed.get(key), lo, hi)
+        if out[key] is None and (task, key) in _INT_DEFAULTS:
+            out[key] = _INT_DEFAULTS[(task, key)]
+    for key in spec.get("bool", ()):
+        out[key] = bool(renamed.get(key))
+
+    return _post_fix(task, out, renamed)
+
+
+_INT_BOUNDS: dict[tuple[str, str], tuple[int | None, int | None]] = {
+    ("agenda_list", "days"): (1, 30),
+    ("agenda_create", "minutes"): (5, None),
+    ("read_local_file", "max_chars"): (1, 50000),
+    ("list_files", "limit"): (1, 200),
+    ("drive_list", "max_results"): (None, None),
+}
+
+_INT_DEFAULTS: dict[tuple[str, str], int] = {
+    ("agenda_list", "days"): 1,
+    ("agenda_create", "minutes"): 60,
+    ("list_files", "limit"): 50,
+}
+
+
+def _post_fix(task: str, out: dict[str, Any], renamed: dict[str, Any]) -> dict[str, Any]:
+    """Ajustements fins que la spec seule ne peut pas exprimer."""
     if task == "assert_rule":
-        return {
-            "user_id": args["user_id"],
-            "condition": args["condition"],
-            "conclusion": args["conclusion"],
-            "exception": args.get("exception") or "",
-        }
-    if task == "assert_negative":
-        return {
-            "user_id": args["user_id"],
-            "kind": args["kind"],
-            "left_el": args["left_el"],
-            "right_el": args["right_el"],
-        }
-    if task == "quant_query":
-        return {
-            "user_id": args["user_id"],
-            "mode": args["mode"],
-            "set_name": args["set_name"],
-            "superset": args.get("superset") or "",
-        }
-    if task == "compute_arith":
-        return {"expression": args["expression"]}
-    if task == "assert_tool_trigger":
-        return {
-            "user_id": args["user_id"],
-            "condition": args["condition"],
-            "tool_name": args["tool_name"],
-        }
-    if task == "suggest_tools":
-        return {
-            "user_id": args["user_id"],
-            "message": args.get("message") or "",
-        }
-    if task == "read_document":
-        return {
-            "user_id": args["user_id"],
-            "document_id": args.get("document_id"),
-            "title": args.get("title"),
-            "query": args.get("query"),
-        }
-    if task == "list_documents":
-        return {"user_id": args["user_id"]}
-    if task == "save_document_text":
-        return {
-            "user_id": args["user_id"],
-            "content": args["content"],
-            "title": args.get("title"),
-            "filename": args.get("filename"),
-        }
-    if task == "web_search":
-        return {
-            "user_id": args["user_id"],
-            "query": args["query"],
-            "max_results": args.get("max_results"),
-        }
-    if task == "read_page":
-        return {
-            "user_id": args["user_id"],
-            "url": args["url"],
-        }
-    if task == "agenda_list":
-        try:
-            days = max(1, min(int(args.get("days") or 1), 30))
-        except (TypeError, ValueError):
-            days = 1
-        return {
-            "user_id": args["user_id"],
-            "days": days,
-            "from_date": args.get("from_date") or args.get("start"),
-        }
-    if task == "agenda_create":
-        try:
-            minutes = max(5, int(args.get("minutes") or 60))
-        except (TypeError, ValueError):
-            minutes = 60
-        return {
-            "user_id": args["user_id"],
-            "title": args["title"],
-            "start": args["start"],
-            "end": args.get("end"),
-            "minutes": minutes,
-            "location": args.get("location"),
-        }
-    if task == "mail_list":
-        return {
-            "user_id": args["user_id"],
-            "query": args.get("query"),
-            "max_results": args.get("max_results"),
-        }
-    if task == "mail_send":
-        return {
-            "user_id": args["user_id"],
-            "to": args["to"],
-            "subject": args["subject"],
-            "body": args.get("body") or "",
-        }
-    if task == "drive_list":
-        return {
-            "user_id": args["user_id"],
-            "query": args.get("query"),
-            "max_results": int(args["max_results"]) if args.get("max_results") else None,
-        }
-    if task == "sheets_read":
-        return {
-            "user_id": args["user_id"],
-            "sheet_id": args["sheet_id"],
-            "range_name": args.get("range_name") or "A1:Z100",
-        }
-    if task == "sheets_append":
-        return {
-            "user_id": args["user_id"],
-            "sheet_id": args["sheet_id"],
-            "values": args["values"],
-            "range_name": args.get("range_name") or "A1",
-        }
-    if task == "fill_relations":
-        return {
-            "user_id": args["user_id"],
-            "content": args.get("content"),
-            "query": args.get("query"),
-        }
-    if task == "create_file":
-        return {
-            "user_id": args["user_id"],
-            "path": args["path"],
-            "content": args.get("content") or "",
-            "append": bool(args.get("append")),
-        }
-    if task == "read_local_file":
-        try:
-            max_chars = max(1, min(int(args.get("max_chars") or 0), 50000))
-        except (TypeError, ValueError):
-            max_chars = 0
-        return {
-            "user_id": args["user_id"],
-            "path": args["path"],
-            "max_chars": max_chars or None,
-        }
-    if task == "list_files":
-        try:
-            limit = max(1, min(int(args.get("limit") or 50), 200))
-        except (TypeError, ValueError):
-            limit = 50
-        return {"user_id": args["user_id"], "path": args.get("path") or ".", "limit": limit}
-    if task == "mcp_call":
-        arguments = args.get("arguments")
-        if not isinstance(arguments, dict):
-            arguments = {}
-        return {
-            "user_id": args["user_id"],
-            "server": args["mcp_server"],
-            "tool": args["mcp_tool"],
-            "arguments": arguments,
-        }
-    return dict(args)
+        out["exception"] = out.get("exception") or ""
+    elif task == "quant_query":
+        out["superset"] = out.get("superset") or ""
+    elif task == "create_file":
+        out["content"] = out.get("content") or ""
+    elif task == "read_local_file":
+        out["max_chars"] = out.get("max_chars") or None
+    elif task == "mail_send":
+        out["body"] = out.get("body") or ""
+    elif task == "sheets_read":
+        out["range_name"] = out.get("range_name") or "A1:Z100"
+    elif task == "sheets_append":
+        out["range_name"] = out.get("range_name") or "A1"
+    elif task == "list_files":
+        out.setdefault("path", ".")
+    elif task == "mcp_call":
+        arguments = renamed.get("arguments")
+        out["arguments"] = arguments if isinstance(arguments, dict) else {}
+    return out

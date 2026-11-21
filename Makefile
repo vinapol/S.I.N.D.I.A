@@ -4,30 +4,33 @@
 COMPOSE ?= docker compose
 BACKEND  := backend
 FRONTEND := frontend
+MOBILE   := mobile
 ENV_FILE := $(BACKEND)/.env
 VENV     := .venv
 PY       := $(VENV)/bin/python
 
-BACKEND_HOST  ?= 127.0.0.1
+# 0.0.0.0 = joignable du LAN (téléphone/émulateur) ; sans auth : réseau de confiance uniquement
+BACKEND_HOST  ?= 0.0.0.0
 BACKEND_PORT  ?= 8000
 BACKEND_URL   ?= http://$(BACKEND_HOST):$(BACKEND_PORT)
 FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 reste l'adresse officielle
 FRONTEND_PORT ?= 5175
 TEXT          ?= Bonjour, je suis SINDIA.
 
-.PHONY: help dev setup backend frontend banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
+.PHONY: help dev setup backend frontend mobile banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-dev: env up ## Lance TOUT : stack docker + API + frontend (Ctrl-C stoppe)
+dev: env up ## Lance TOUT : stack docker + API + frontend + mobile (Ctrl-C stoppe)
 	@trap 'kill 0' EXIT INT TERM; \
 	( cd $(BACKEND) && set -a && . ./.env && set +a && \
 		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload ) & \
 	( cd $(FRONTEND) && exec env BACKEND_URL=$(BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort ) & \
+	$(MAKE) --no-print-directory -s mobile & \
 	wait
 
 setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
@@ -46,6 +49,9 @@ backend: ## Lance l'API seule (uvicorn --reload, $(BACKEND_HOST):$(BACKEND_PORT)
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
+
+mobile: ## Lance l'app mobile (Expo, QR du LAN ; a = émulateur, i = iOS)
+	cd $(MOBILE) && exec env -u CI script -qec "npx expo start" /dev/null
 
 speak: ## Synthétise TEXT avec Pocket TTS (make speak TEXT="...")
 	@cd $(BACKEND) && ../$(PY) -c 'from voice.tts import speak; print(speak("$(TEXT)"))'

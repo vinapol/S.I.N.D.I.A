@@ -113,41 +113,53 @@ ROUTE = {
     "SYSTEM_STATS": "system_stats",
 }
 
+# Déclaration UNIQUE du contrat kwargs des tools (dette 3) : une entrée par tool.
+#   "req"    : kwargs obligatoires (route_task refuse s'il en manque)
+#   "opt"    : kwargs optionnels transmis tels quels si présents
+#   "int"    : kwargs optionnels convertis en int (clamp min/max)
+#   "bool"   : kwargs optionnels convertis en bool
+#   "alias"  : renommages {nom_source: nom_tool}
+TOOL_SPECS: dict[str, dict] = {
+    "create_memory": {"req": ("user_id", "content"), "opt": ("tags", "valid_from", "valid_until", "source", "confiance")},
+    "recall_memory": {"req": ("user_id",), "opt": ("tags", "query")},
+    "assert_subset": {"req": ("user_id", "child", "parent")},
+    "assert_instance": {"req": ("user_id", "element", "set_name")},
+    "assert_set_op": {"req": ("user_id", "result", "op", "left", "right")},
+    "assert_relation": {"req": ("user_id", "name", "domain", "codomain")},
+    "assert_pair": {"req": ("user_id", "rel_name", "left_el", "right_el")},
+    "deduce_membership": {"req": ("user_id", "element", "set_name")},
+    "deduce_pair": {"req": ("user_id", "rel_name", "left_el", "right_el")},
+    "assert_rule": {"req": ("user_id", "condition", "conclusion"), "opt": ("exception",)},
+    "assert_negative": {"req": ("user_id", "kind", "left_el", "right_el")},
+    "quant_query": {"req": ("user_id", "mode", "set_name"), "opt": ("superset",)},
+    "compute_arith": {"req": ("expression",)},
+    "assert_tool_trigger": {"req": ("user_id", "condition", "tool_name")},
+    "suggest_tools": {"req": ("user_id",), "opt": ("message",)},
+    "read_document": {"req": ("user_id",), "opt": ("document_id", "title", "query")},
+    "list_documents": {"req": ("user_id",)},
+    "save_document_text": {"req": ("user_id", "content"), "opt": ("title", "filename")},
+    "web_search": {"req": ("user_id", "query"), "opt": ("max_results",)},
+    "read_page": {"req": ("user_id", "url")},
+    "agenda_list": {"req": ("user_id",), "int": ("days",), "opt": ("from_date",)},
+    "agenda_create": {"req": ("user_id", "title", "start"), "int": ("minutes",), "opt": ("end", "location")},
+    "mail_list": {"req": ("user_id",), "opt": ("query", "max_results")},
+    "mail_send": {"req": ("user_id", "to", "subject"), "opt": ("body",)},
+    "drive_list": {"req": ("user_id",), "int": ("max_results",), "opt": ("query",)},
+    "sheets_read": {"req": ("user_id", "sheet_id"), "opt": ("range_name",)},
+    "sheets_append": {"req": ("user_id", "sheet_id", "values"), "opt": ("range_name",)},
+    "fill_relations": {"req": ("user_id",), "opt": ("content", "query")},
+    "create_file": {"req": ("user_id", "path"), "opt": ("content", "append")},
+    "read_local_file": {"req": ("user_id", "path"), "int": ("max_chars",)},
+    "list_files": {"req": ("user_id",), "int": ("limit",), "opt": ("path",)},
+    "mcp_list": {"req": ("user_id",)},
+    "mcp_call": {"req": ("user_id", "server", "tool"), "opt": ("arguments",),
+                 "alias": {"mcp_server": "server", "mcp_tool": "tool"}},
+    "system_stats": {"req": ("user_id",)},
+}
+
+# Compat : dérivé de TOOL_SPECS (lecture seuleailleurs dans le code/tests)
 REQUEST_TYPES = {
-    "create_memory": frozenset({"user_id", "content"}),
-    "recall_memory": frozenset({"user_id"}),
-    "assert_subset": frozenset({"user_id", "child", "parent"}),
-    "assert_instance": frozenset({"user_id", "element", "set_name"}),
-    "assert_set_op": frozenset({"user_id", "result", "op", "left", "right"}),
-    "assert_relation": frozenset({"user_id", "name", "domain", "codomain"}),
-    "assert_pair": frozenset({"user_id", "rel_name", "left_el", "right_el"}),
-    "deduce_membership": frozenset({"user_id", "element", "set_name"}),
-    "deduce_pair": frozenset({"user_id", "rel_name", "left_el", "right_el"}),
-    "assert_rule": frozenset({"user_id", "condition", "conclusion"}),
-    "assert_negative": frozenset({"user_id", "kind", "left_el", "right_el"}),
-    "quant_query": frozenset({"user_id", "mode", "set_name"}),
-    "compute_arith": frozenset({"expression"}),
-    "assert_tool_trigger": frozenset({"user_id", "condition", "tool_name"}),
-    "suggest_tools": frozenset({"user_id"}),
-    "read_document": frozenset({"user_id"}),
-    "list_documents": frozenset({"user_id"}),
-    "save_document_text": frozenset({"user_id", "content"}),
-    "web_search": frozenset({"user_id", "query"}),
-    "read_page": frozenset({"user_id", "url"}),
-    "agenda_list": frozenset({"user_id"}),
-    "agenda_create": frozenset({"user_id", "title", "start"}),
-    "mail_list": frozenset({"user_id"}),
-    "mail_send": frozenset({"user_id", "to", "subject", "body"}),
-    "drive_list": frozenset({"user_id"}),
-    "sheets_read": frozenset({"user_id", "sheet_id"}),
-    "sheets_append": frozenset({"user_id", "sheet_id", "values"}),
-    "fill_relations": frozenset({"user_id"}),
-    "create_file": frozenset({"user_id", "path", "content"}),
-    "read_local_file": frozenset({"user_id", "path"}),
-    "list_files": frozenset({"user_id"}),
-    "mcp_list": frozenset({"user_id"}),
-    "mcp_call": frozenset({"user_id", "mcp_server", "mcp_tool"}),
-    "system_stats": frozenset({"user_id"}),
+    tool: frozenset(spec["req"]) for tool, spec in TOOL_SPECS.items()
 }
 
 
@@ -157,3 +169,19 @@ def is_known_intent(intent: str) -> bool:
 
 def provided_args(payload: dict) -> frozenset:
     return frozenset(k for k, v in payload.items() if v is not None)
+
+
+def missing_args(tool: str, payload: dict) -> frozenset:
+    """Requis manquants, après résolution des alias déclarés (spec)."""
+    spec = TOOL_SPECS.get(tool) or {}
+    aliases = spec.get("alias") or {}
+    return frozenset(
+        req
+        for req in spec.get("req", ())
+        if payload.get(req) is None
+        and not any(
+            payload.get(src) is not None
+            for src, dst in aliases.items()
+            if dst == req
+        )
+    )
