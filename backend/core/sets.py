@@ -129,7 +129,11 @@ TOOL_SPECS: dict[str, dict] = {
     "assert_pair": {"req": ("user_id", "rel_name", "left_el", "right_el")},
     "deduce_membership": {"req": ("user_id", "element", "set_name")},
     "deduce_pair": {"req": ("user_id", "rel_name", "left_el", "right_el")},
-    "assert_rule": {"req": ("user_id", "condition", "conclusion"), "opt": ("exception",)},
+    "assert_rule": {
+        "req": ("user_id", "condition", "conclusion"),
+        "opt": ("exception", "metrique", "op", "seuil", "periodes",
+                "evenement", "tool_action", "predire", "delai_min"),
+    },
     "assert_negative": {"req": ("user_id", "kind", "left_el", "right_el")},
     "quant_query": {"req": ("user_id", "mode", "set_name"), "opt": ("superset",)},
     "compute_arith": {"req": ("expression",)},

@@ -3,6 +3,7 @@ import type { useMemory } from "../../hooks/useMemory";
 import { MemoryGraph3D } from "./MemoryGraph3D";
 import { RelationAdd } from "../RelationAdd/RelationAdd";
 import { RelationList } from "../RelationList/RelationList";
+import { RelationsCandidates } from "./RelationsCandidates";
 import "./MemoryRelationsToggle.css";
 
 type Mem = ReturnType<typeof useMemory>;
@@ -13,6 +14,7 @@ export function MemoryRelations({ mem }: { mem: Mem }) {
   return (
     <section className="mem-section">
       <h2>Relations</h2>
+      <RelationsCandidates mem={mem} />
       <div className="mem-rel-toggle">
         <button
           type="button"

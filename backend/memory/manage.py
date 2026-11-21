@@ -15,10 +15,16 @@ def _iso(row: dict) -> dict:
         if out.get(key) is not None and hasattr(out[key], "isoformat"):
             out[key] = out[key].isoformat()
     out["tags"] = list(out.get("tags") or [])
+    out["conflit"] = bool(out.get("conflit"))
     return out
 
 
-def list_facts(user_id: str, limit: int = 200, include_expired: bool = False) -> dict:
+def list_facts(
+    user_id: str,
+    limit: int = 200,
+    include_expired: bool = False,
+    conflit: bool | None = None,
+) -> dict:
     conn = get_connection()
     try:
         filtre_vivant = (
@@ -29,11 +35,12 @@ def list_facts(user_id: str, limit: int = 200, include_expired: bool = False) ->
               AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
             """
         )
+        filtre_conflit = " AND conflit" if conflit else ""
         rows = conn.execute(
             f"""
             SELECT id, content, tags, created_at, updated_at, user_id,
-                   valid_from, valid_until, source, confiance
-            FROM facts WHERE user_id = %s{filtre_vivant}
+                   valid_from, valid_until, source, confiance, conflit
+            FROM facts WHERE user_id = %s{filtre_vivant}{filtre_conflit}
             ORDER BY updated_at DESC NULLS LAST, created_at DESC
             LIMIT %s
             """,

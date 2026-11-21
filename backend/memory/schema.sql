@@ -13,10 +13,21 @@ CREATE TABLE IF NOT EXISTS facts (
     valid_from TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     valid_until TIMESTAMP,
     source TEXT NOT NULL DEFAULT 'user',
-    confiance REAL NOT NULL DEFAULT 1.0 CHECK (confiance >= 0.0 AND confiance <= 1.0)
+    confiance REAL NOT NULL DEFAULT 1.0 CHECK (confiance >= 0.0 AND confiance <= 1.0),
+    -- Phase 2 : les deux faits rivaux coexistent, flag posés par detect_conflit
+    conflit BOOLEAN NOT NULL DEFAULT FALSE
 );
 -- Rendu n'affecte pas les lectures existantes (fenêtre par défaut = maintenant)
 CREATE INDEX IF NOT EXISTS facts_user_valid_idx ON facts (user_id, valid_from);
+
+-- Phase 2 — révision de croyances : une source = un canal déclaratif
+-- (user|doc|web|mcp|capteur|inference, suffixé si besoin : « capteur:sysmon »).
+-- Trancher un conflit abaisse la confiance de la source perdante.
+CREATE TABLE IF NOT EXISTS sources (
+    source        TEXT PRIMARY KEY,
+    confiance     REAL NOT NULL DEFAULT 1.0 CHECK (confiance >= 0.0 AND confiance <= 1.0),
+    derniere_vue  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 -- A ⊆ B
 CREATE TABLE IF NOT EXISTS relation_subsets (
     user_id TEXT NOT NULL,
@@ -112,3 +123,121 @@ CREATE TABLE IF NOT EXISTS conversations (
 );
 CREATE INDEX IF NOT EXISTS conversations_user_updated_idx
     ON conversations (user_id, updated_at DESC);
+-- Migration 0003 — auto-alimentation du graphe : file de validation
+-- Chaque fait structuré (fact content) propose des relations candidates ;
+-- seul l'accept écrit dans les tables de relations (subset/instance/pair).
+CREATE TABLE IF NOT EXISTS relation_candidates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('subset', 'instance', 'pair')),
+    gauche TEXT NOT NULL,
+    rel TEXT NOT NULL DEFAULT '',
+    droite TEXT NOT NULL,
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'accepted', 'rejected')),
+    fact_id UUID,
+    source TEXT NOT NULL DEFAULT 'user',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS relation_candidates_user_statut_idx
+    ON relation_candidates (user_id, statut);
+CREATE UNIQUE INDEX IF NOT EXISTS relation_candidates_uniques_idx
+    ON relation_candidates (user_id, kind, gauche, rel, droite, statut);
+
+-- Migration 0004 — Phase 3 : perception (boucle capteurs)
+-- Jobs configurables (intervalle, capteur, seuils déclaratifs JSONB).
+CREATE TABLE IF NOT EXISTS perception_jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    capteur TEXT NOT NULL,
+    intervalle_s INT NOT NULL DEFAULT 300 CHECK (intervalle_s >= 10),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    seuils JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    dernier_run TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS perception_jobs_unique_idx
+    ON perception_jobs (user_id, capteur);
+
+-- Mesures brutes (TS) avec TTL applicatif ; anomalie flaguée pour le journal.
+CREATE TABLE IF NOT EXISTS mesures (
+    id BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    capteur TEXT NOT NULL,
+    metrique TEXT NOT NULL,
+    valeur REAL NOT NULL,
+    unite TEXT NOT NULL DEFAULT '',
+    anomalie BOOLEAN NOT NULL DEFAULT FALSE,
+    detail TEXT,
+    mesure_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS mesures_user_time_idx ON mesures (user_id, mesure_at DESC);
+-- Migration 0005 — Phase 4 : causalité (règles agenda, prédictions, file d'actions)
+-- Une règle = déclencheur perceptif (métrique ± seuil, N périodes) → action.
+-- La confiance de la règle bouge avec ses verdicts de prédiction (±0,05/−0,15 borné).
+
+CREATE TABLE IF NOT EXISTS causal_rules (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    declencheur TEXT NOT NULL DEFAULT 'anomalie'
+        CHECK (declencheur IN ('anomalie')),
+    metrique TEXT NOT NULL,
+    op TEXT NOT NULL DEFAULT '>',
+    seuil REAL NOT NULL,
+    periodes INT NOT NULL DEFAULT 1 CHECK (periodes >= 1),
+    action_kind TEXT NOT NULL CHECK (action_kind IN ('evenement', 'tool', 'predire')),
+    evenement TEXT,
+    tool_name TEXT,
+    args_json JSONB,
+    prediction TEXT,
+    delai_s INT,
+    verification JSONB,
+    anti_spam_s INT NOT NULL DEFAULT 300 CHECK (anti_spam_s >= 0),
+    confiance REAL NOT NULL DEFAULT 0.5 CHECK (confiance >= 0 AND confiance <= 1),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    dernier_declenchement TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS causal_rules_user_idx ON causal_rules (user_id, active);
+
+-- Prédictions : une échéance + un verdict ci-dit non. Sans verdict, la
+-- confiance de la règle ne bouge pas.
+CREATE TABLE IF NOT EXISTS predictions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    rule_id UUID NOT NULL REFERENCES causal_rules (id) ON DELETE CASCADE,
+    contenu TEXT NOT NULL,
+    echeance TIMESTAMP NOT NULL,
+    verification JSONB,
+    verdict TEXT CHECK (verdict IN ('correcte', 'fausse', 'indeterminee')),
+    verifie_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS predictions_user_idx ON predictions (user_id, echeance);
+
+-- File d'actions à effet sortant : écrites en pending, jamais exécutées
+-- avant confirmation explicite (sauf tool approuvé opt-in par l'utilisateur).
+CREATE TABLE IF NOT EXISTS action_queue (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    rule_id UUID,
+    tool_name TEXT NOT NULL,
+    args JSONB NOT NULL DEFAULT '{}'::jsonb,
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'executed', 'rejected', 'erreur')),
+    erreur TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS action_queue_user_statut_idx
+    ON action_queue (user_id, statut);
+
+-- Auto-approval opt-in par tool : un insert ici = le tool s'exécute sans file.
+CREATE TABLE IF NOT EXISTS tool_approvals (
+    user_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    approuve BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, tool_name)
+);

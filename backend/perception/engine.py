@@ -1,0 +1,343 @@
+"""Phase 3 — moteur de perception : capteur « machine », anomalies, journal.
+
+Tout est déterministe : les mesures brutes vont dans `mesures`, une anomalie
+(seuil déclaratif franchi) crée un fait en mémoire par écriture directe
+(source `capteur`) — jamais via le parsing LLM. Principe bord montant : le
+fait n'est écrit qu'au passage normal → anormal, pas à chaque mesure.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from json import dumps
+
+from db import get_connection
+from memory.create_memory import create_memory
+
+# Seuils déclaratifs par défaut (surchargeables par job via JSONB)
+SEUILS_DEFAUT = {"ram_pct": 90.0, "disk_pct": 95.0, "swap_pct": 90.0, "cpu_pct": 95.0}
+
+# Métriques relevées dans le snapshot system_snapshot()
+_METRIQUES = (
+    ("cpu_pct", "cpu_pct", "%"),
+    ("ram_pct", "ram_pct", "%"),
+    ("swap_pct", "swap_pct", "%"),
+    ("disk_pct", "disk_pct", "%"),
+    ("load5", "load5", ""),
+)
+
+TTL_JOURS = int(os.getenv("PERCEPTION_TTL_JOURS", "7"))
+
+
+def anomalies_de(snapshot: dict, seuils: dict | None = None) -> list[dict]:
+    """Logique pure : liste des métriques au-dessus de leur seuil déclaratif."""
+    regles = {**SEUILS_DEFAUT, **(seuils or {})}
+    out = []
+    for metrique, cle_snapshot, unite in _METRIQUES:
+        seuil = regles.get(metrique)
+        valeur = snapshot.get(cle_snapshot)
+        if seuil is None or valeur is None:
+            continue
+        if float(valeur) > float(seuil):
+            out.append({
+                "metrique": metrique,
+                "valeur": round(float(valeur), 1),
+                "seuil": float(seuil),
+                "unite": unite,
+            })
+    return out
+
+
+def enregistrer_mesures(
+    conn,
+    user_id: str,
+    capteur: str,
+    snapshot: dict,
+    anomalieMetriques: set[str],
+) -> int:
+    """Écrit les mesures brutes flaggées (une ligne par métrique)."""
+    n = 0
+    for metrique, cle_snapshot, unite in _METRIQUES:
+        valeur = snapshot.get(cle_snapshot)
+        if valeur is None:
+            continue
+        conn.execute(
+            """
+            INSERT INTO mesures (user_id, capteur, metrique, valeur, unite, anomalie)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                user_id,
+                capteur,
+                metrique,
+                float(valeur),
+                unite,
+                metrique in anomalieMetriques,
+            ),
+        )
+        n += 1
+    purge_mesures(conn, user_id)
+    return n
+
+
+def purge_mesures(conn, user_id: str, jours: int = TTL_JOURS) -> None:
+    """TTL applicatif : évite l'explosion de la table de mesures."""
+    conn.execute(
+        "DELETE FROM mesures WHERE user_id = %s AND mesure_at < CURRENT_TIMESTAMP - (%s || ' days')::interval",
+        (user_id, jours),
+    )
+
+
+def anomalie_nouvelle(conn, user_id: str, capteur: str, metrique: str) -> bool:
+    """Bord montant : TRUE si la mesure précédente de cette métrique était normale."""
+    prev = conn.execute(
+        """
+        SELECT anomalie FROM mesures
+        WHERE user_id = %s AND capteur = %s AND metrique = %s
+        ORDER BY mesure_at DESC LIMIT 1
+        """,
+        (user_id, capteur, metrique),
+    ).fetchone()
+    return prev is None or not bool(prev["anomalie"])
+
+
+def collect_machine(
+    user_id: str,
+    capteur: str = "machine",
+    seuils: dict | None = None,
+    snapshot_fn=None,
+) -> dict:
+    """Un cycle du capteur machine : mesure → journal → faits sur anomalie.
+
+    snapshot_fn injectable pour les tests (sans psutil).
+    """
+    if snapshot_fn is None:
+        from tools.sysmon import system_snapshot as snapshot_fn
+    snapshot = snapshot_fn()
+    if not snapshot.get("ok"):
+        return {"ok": False, "error": snapshot.get("error", "snapshot indisponible")}
+
+    anomalies = anomalies_de(snapshot, seuils)
+    faits_ecrits: list[str] = []
+
+    conn = get_connection()
+    try:
+        # Bord montant évalué AVANT l'insertion du tour : sinon la mesure
+        # qu'on vient d'écrire (anomalie=True) masquerait son propre fait.
+        nouvelles = [
+            a for a in anomalies
+            if anomalie_nouvelle(conn, user_id, capteur, a["metrique"])
+        ]
+        enregistrer_mesures(
+            conn, user_id, capteur, snapshot,
+            {a["metrique"] for a in anomalies},
+        )
+        conn.commit()
+        for a in nouvelles:
+            detail = (
+                f"{a['metrique']} = {a['valeur']} {a['unite']} "
+                f"(seuil {a['seuil']})"
+            ).replace(" %", " %")
+            rep = create_memory(
+                content=f"anomalie machine : {detail}",
+                tags=["perception", "machine"],
+                user_id=user_id,
+                source=f"capteur:{capteur}",
+            )
+            if rep.get("ok"):
+                faits_ecrits.append(rep["data"]["id"] if isinstance(rep.get("data"), dict) else str(rep["data"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "capteur": capteur,
+        "mesures": len(_METRIQUES),
+        "anomalies": anomalies,
+        "faits": faits_ecrits,
+    }
+
+
+# ------------------------------------------------------------------- jobs
+
+def upsert_job(
+    user_id: str,
+    capteur: str,
+    intervalle_s: int = 300,
+    seuils: dict | None = None,
+    active: bool = True,
+) -> dict:
+    """Crée ou met à jour le job d'un capteur (unique par (user, capteur))."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            INSERT INTO perception_jobs (user_id, capteur, intervalle_s, seuils, active)
+            VALUES (%s, %s, %s, %s::jsonb, %s)
+            ON CONFLICT (user_id, capteur)
+            DO UPDATE SET intervalle_s = EXCLUDED.intervalle_s,
+                          seuils = EXCLUDED.seuils,
+                          active = EXCLUDED.active
+            RETURNING id, user_id, capteur, intervalle_s, active, seuils,
+                      created_at, dernier_run
+            """,
+            (user_id, capteur, int(intervalle_s), dumps(seuils or {}), active),
+        ).fetchone()
+        conn.commit()
+        return {"ok": True, "data": _job_iso(row)}
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def delete_job(user_id: str, job_id: str) -> dict:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "DELETE FROM perception_jobs WHERE user_id = %s AND id = %s RETURNING id",
+            (user_id, job_id),
+        ).fetchone()
+        if not row:
+            return {"ok": False, "error": "job introuvable"}
+        conn.commit()
+        return {"ok": True, "id": str(row["id"])}
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def job_est_du(job: dict, now: datetime) -> bool:
+    """Logique pure : le job doit-il tourner maintenant ?"""
+    if not job["active"]:
+        return False
+    dernier = job.get("dernier_run")
+    if dernier is None:
+        return True
+    if isinstance(dernier, str):
+        dernier = datetime.fromisoformat(dernier)
+    elapsed = (now - dernier).total_seconds()
+    return elapsed >= float(job["intervalle_s"])
+
+
+_CAPTEURS = {"machine": collect_machine}
+
+
+def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
+    """Un tour du scheduler : exécute chaque job actif arrivé à échéance.
+
+    Après la collecte, l'agenda causal (Phase 4) est évalué : règles
+    satisfaites déclenchées, prédictions échues jugées.
+    """
+    now = now or datetime.now()
+    rapport: list[dict] = []
+    conn = get_connection()
+    try:
+        jobs = conn.execute(
+            "SELECT id, user_id, capteur, intervalle_s, active, seuils, dernier_run"
+            " FROM perception_jobs WHERE active ORDER BY created_at"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    for job in jobs or []:
+        job = dict(job)
+        if not job_est_du(job, now):
+            rapport.append({"job": str(job["id"]), "capteur": job["capteur"], "run": False})
+            continue
+        capteur_fn = _CAPTEURS.get(job["capteur"])
+        if capteur_fn is None:
+            rapport.append({
+                "job": str(job["id"]), "capteur": job["capteur"],
+                "run": False, "error": "capteur inconnu",
+            })
+            continue
+        try:
+            res = capteur_fn(
+                job["user_id"], capteur=job["capteur"],
+                seuils=job.get("seuils") or {}, snapshot_fn=snapshot_fn,
+            )
+        except Exception as e:
+            res = {"ok": False, "error": str(e)}
+        _marquer_run(job["id"])
+        if res.get("ok"):
+            # Phase 4 : anomalies fraîches → agenda causal (règles + verdicts).
+            res["causalite"] = _causalite_evaluer(job["user_id"], res.get("anomalies"))
+        rapport.append({"job": str(job["id"]), "capteur": job["capteur"], "run": True, **res})
+    return rapport
+
+
+def _causalite_evaluer(user_id: str, anomalies: list[dict] | None) -> dict:
+    """Hook causal défensif : une panne du module ne bloque pas la perception."""
+    try:
+        from causality.engine import evaluer as causality_evaluer
+
+        return causality_evaluer(user_id, anomalies=anomalies)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _marquer_run(job_id: str) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE perception_jobs SET dernier_run = CURRENT_TIMESTAMP WHERE id = %s",
+            (job_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _job_iso(row: dict | None) -> dict | None:
+    if row is None:
+        return None
+    row = dict(row)
+    row["id"] = str(row["id"])
+    for key in ("created_at", "dernier_run"):
+        if row.get(key) is not None and hasattr(row[key], "isoformat"):
+            row[key] = row[key].isoformat()
+    return row
+
+
+def journal(user_id: str, limit: int = 50) -> dict:
+    """Journal « activité récente » : mesures récentes + anomalies + jobs."""
+    conn = get_connection()
+    try:
+        mesures = conn.execute(
+            """
+            SELECT id, capteur, metrique, valeur, unite, anomalie, mesure_at
+            FROM mesures WHERE user_id = %s
+            ORDER BY mesure_at DESC LIMIT %s
+            """,
+            (user_id, limit),
+        ).fetchall()
+        jobs = conn.execute(
+            """
+            SELECT id, capteur, intervalle_s, active, seuils, dernier_run
+            FROM perception_jobs WHERE user_id = %s ORDER BY created_at
+            """,
+            (user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "data": {
+            "mesures": [_mesure_iso(m) for m in mesures or []],
+            "jobs": [_job_iso(j) for j in jobs or []],
+        },
+    }
+
+
+def _mesure_iso(row: dict) -> dict:
+    row = dict(row)
+    row["id"] = int(row["id"])
+    if hasattr(row.get("mesure_at"), "isoformat"):
+        row["mesure_at"] = row["mesure_at"].isoformat()
+    return row

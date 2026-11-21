@@ -50,9 +50,59 @@ def assert_pair(
 
 
 def assert_rule(
-    user_id: str, condition: str, conclusion: str, exception: str = ""
+    user_id: str,
+    condition: str,
+    conclusion: str,
+    exception: str = "",
+    metrique: str | None = None,
+    op: str = ">",
+    seuil: float | None = None,
+    periodes: int = 1,
+    evenement: str | None = None,
+    tool_action: str | None = None,
+    predire: str | None = None,
+    delai_min: int = 5,
 ) -> dict:
-    """Règle si/alors : x ∈ condition ⇒ x ∈ conclusion (sauf x ∈ exception)."""
+    """Règle si/alors : x ∈ condition ⇒ x ∈ conclusion (sauf x ∈ exception).
+
+    Règle causale (Phase 4) si métrique + seuil + action sont présents :
+    déclencheur perceptif (« anomalie sur P ») → créer un fait (evenement),
+    lancer un tool (tool_action, file de confirmation si effet sortant) ou
+    émettre une prédiction (predire, échéance delai_min minutes plus tard,
+    vérifiée sur la métrique à l'échéance — par défaut « redescend sous
+    seuil »).
+    """
+    if metrique and seuil is not None:
+        from causality.engine import upsert_regle
+
+        try:
+            seuil_f = float(str(seuil).replace(",", "."))
+        except ValueError:
+            return {"ok": False, "error": f"seuil non numérique : {seuil}"}
+
+        if predire:
+            kind, delai_s = "predire", max(1, int(delai_min)) * 60
+            verification = {"type": "metrique_inf", "metrique": metrique, "seuil": seuil_f}
+        elif evenement:
+            kind, delai_s, verification = "evenement", None, None
+        elif tool_action:
+            kind, delai_s, verification = "tool", None, None
+        else:
+            return {"ok": False, "error": "action requise : predire, evenement ou tool_action"}
+
+        return upsert_regle(
+            user_id=user_id,
+            metrique=metrique,
+            seuil=seuil_f,
+            action_kind=kind,
+            op=op if op in {">", "<", ">=", "<=", "=="} else ">",
+            periodes=periodes,
+            evenement=evenement,
+            tool_name=tool_action,
+            prediction=predire,
+            delai_s=delai_s,
+            verification=verification,
+        )
     return add_rule(user_id, condition, conclusion, exception or "")
 
 

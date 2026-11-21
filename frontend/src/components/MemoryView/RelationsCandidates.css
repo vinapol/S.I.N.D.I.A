@@ -1,0 +1,103 @@
+.rel-cands {
+  border: 1px solid rgba(198, 242, 77, 0.25);
+  border-radius: 0.85rem;
+  padding: 0.75rem 1rem;
+  background: rgba(198, 242, 77, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.rel-cands-title {
+  margin: 0;
+  font-size: 0.85rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink, #e8f0ea);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.rel-cands-count {
+  font-size: 0.7rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(198, 242, 77, 0.15);
+  color: #c6f24d;
+}
+
+.rel-cands-sub {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted, #8aa094);
+}
+
+.rel-cands-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.rel-cand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.92rem;
+}
+
+.rel-cand-kind {
+  flex-shrink: 0;
+  width: 1.6rem;
+  text-align: center;
+  color: #c6f24d;
+  border: 1px solid rgba(198, 242, 77, 0.3);
+  border-radius: 0.4rem;
+  padding: 0.1rem 0;
+  font-size: 0.8rem;
+}
+
+.rel-cand-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.rel-cand-text em {
+  color: #8aa094;
+  font-style: normal;
+}
+
+.rel-cand-actions {
+  display: flex;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.rel-cand-btn {
+  font: inherit;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--line, #24352c);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.rel-cand-btn.ok:hover:not(:disabled) {
+  border-color: #c6f24d;
+  color: #c6f24d;
+}
+
+.rel-cand-btn.ko:hover:not(:disabled) {
+  border-color: #e05252;
+  color: #e05252;
+}
+
+.rel-cand-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}

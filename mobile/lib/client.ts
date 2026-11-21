@@ -59,3 +59,216 @@ export function absoluteUrl(path: string | null | undefined): string | null {
   if (path.startsWith("http://") || path.startsWith("https://")) return path;
   return `${API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
 }
+
+// ---------------------------------------------------------------- Phase 3 : perception
+
+export type PerceptionMesure = {
+  id: number;
+  capteur: string;
+  metrique: string;
+  valeur: number;
+  unite: string;
+  anomalie: boolean;
+  mesure_at: string;
+};
+
+export type PerceptionJob = {
+  id: string;
+  capteur: string;
+  intervalle_s: number;
+  active: boolean;
+  seuils: Record<string, number>;
+  dernier_run: string | null;
+};
+
+export type PerceptionJournal = {
+  mesures: PerceptionMesure[];
+  jobs: PerceptionJob[];
+};
+
+/** GET /perception — journal « activité récente » (mesures + jobs). */
+export async function getPerceptionJournal(
+  opts: { user_id?: string; limit?: number } = {},
+): Promise<PerceptionJournal> {
+  const q = `user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}&limit=${opts.limit ?? 50}`;
+  const res = await fetch(`${API_BASE}/perception?${q}`);
+  if (!res.ok) throw err(res, "journal indisponible");
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "journal indisponible");
+  return data.data as PerceptionJournal;
+}
+
+/** POST /perception/run — déclenchement manuel des jobs arrivés à échéance. */
+export async function runPerceptionNow(opts: { user_id?: string } = {}) {
+  const res = await fetch(`${API_BASE}/perception/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: opts.user_id ?? DEFAULT_USER_ID }),
+  });
+  if (!res.ok) throw err(res, "échec du relevé");
+  return res.json();
+}
+
+type SystemSnapshotReply = {
+  ok: boolean;
+  cpu_pct: number;
+  ram_pct: number;
+  ram_used_gib: number;
+  ram_total_gib: number;
+  swap_pct: number;
+  disk_pct: number;
+  disk_used_gib: number;
+  disk_total_gib: number;
+  load5: number;
+  uptime_h: number;
+  [k: string]: unknown;
+};
+
+/** GET /system — instantané CPU / RAM / disque de la machine backend. */
+export async function getSystem(): Promise<SystemSnapshotReply> {
+  const res = await fetch(`${API_BASE}/system`);
+  if (!res.ok) throw err(res, "mesures indisponibles");
+  const data = await res.json();
+  if (!data?.ok) throw new Error("mesures indisponibles");
+  return data as SystemSnapshotReply;
+}
+
+/** POST /perception — crée/met à jour le job du capteur machine. */
+export async function upsertMachineJob(
+  intervalle_s: number,
+  seuils: Record<string, number>,
+  opts: { user_id?: string } = {},
+) {
+  const res = await fetch(`${API_BASE}/perception`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      user_id: opts.user_id ?? DEFAULT_USER_ID,
+      capteur: "machine",
+      intervalle_s,
+      seuils,
+      active: true,
+    }),
+  });
+  if (!res.ok) throw err(res, "échec de l'enregistrement du job");
+  return res.json();
+}
+
+/** DELETE /perception/{job_id} — supprime un job capteur. */
+export async function deletePerceptionJob(
+  jobId: string,
+  opts: { user_id?: string } = {},
+) {
+  const q = `user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}`;
+  const res = await fetch(`${API_BASE}/perception/${encodeURIComponent(jobId)}?${q}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw err(res, "échec de la suppression du job");
+  return res.json();
+}
+
+// ---------------------------------------------------------------- Phases 1/2/2bis : mémoire
+
+export type Fact = {
+  id: string;
+  content: string;
+  tags: string[];
+  created_at?: string;
+  updated_at?: string;
+  conflit?: boolean;
+  source?: string | null;
+  confiance?: number | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+};
+
+export type RelationCandidate = {
+  id: string;
+  kind: "subset" | "instance" | "pair";
+  gauche: string;
+  rel: string;
+  droite: string;
+  statut: "pending" | "accepted" | "rejected";
+  fact_id: string | null;
+  source: string;
+  created_at?: string;
+  decided_at?: string | null;
+};
+
+/** GET /memory/facts — faits vivants (ou historique / conflits). */
+export async function listMemoryFacts(
+  opts: { user_id?: string; conflit?: boolean; include_expired?: boolean } = {},
+): Promise<Fact[]> {
+  const q = new URLSearchParams({ user_id: opts.user_id ?? DEFAULT_USER_ID });
+  if (opts.conflit !== undefined) q.set("conflit", String(opts.conflit));
+  if (opts.include_expired) q.set("include_expired", "1");
+  const res = await fetch(`${API_BASE}/memory/facts?${q.toString()}`);
+  if (!res.ok) throw err(res, "faits indisponibles");
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "faits indisponibles");
+  return data.data as Fact[];
+}
+
+/** POST /memory/facts — crée un fait daté (défaut valid_from=now). */
+export async function createMemoryFact(
+  content: string,
+  opts: { tags?: string[]; user_id?: string; source?: string } = {},
+) {
+  const res = await fetch(`${API_BASE}/memory/facts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      content,
+      tags: opts.tags ?? ["mobile"],
+      user_id: opts.user_id ?? DEFAULT_USER_ID,
+      source: opts.source ?? "user",
+    }),
+  });
+  if (!res.ok) throw err(res, "échec de la création du fait");
+  return res.json();
+}
+
+/** POST /memory/facts/resolve — tranche un conflit : le fait donné gagne. */
+export async function resolveFact(
+  factId: string,
+  opts: { user_id?: string } = {},
+) {
+  const res = await fetch(`${API_BASE}/memory/facts/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: opts.user_id ?? DEFAULT_USER_ID, fact_id: factId }),
+  });
+  if (!res.ok) throw err(res, "échec de la résolution");
+  return res.json();
+}
+
+type CandidatesReply = { ok: boolean; data?: RelationCandidate[]; error?: string };
+
+/** GET /memory/candidates — file de validation des relations proposées. */
+export async function listRelationCandidates(
+  statut: RelationCandidate["statut"] = "pending",
+  opts: { user_id?: string } = {},
+): Promise<RelationCandidate[]> {
+  const q = `user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}&statut=${statut}`;
+  const res = await fetch(`${API_BASE}/memory/candidates?${q}`);
+  if (!res.ok) throw err(res, "candidates indisponibles");
+  const data = (await res.json()) as CandidatesReply;
+  if (!data?.ok) throw new Error(data?.error ?? "candidates indisponibles");
+  return data.data ?? [];
+}
+
+/** POST /memory/candidates/{id}/accept|reject — valide ou rejette une candidate. */
+export async function decideRelationCandidate(
+  candidateId: string,
+  accept: boolean,
+  opts: { user_id?: string } = {},
+) {
+  const action = accept ? "accept" : "reject";
+  const res = await fetch(
+    `${API_BASE}/memory/candidates/${encodeURIComponent(candidateId)}/${action}`
+      + `?user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw err(res, "échec de la décision");
+  return res.json();
+}

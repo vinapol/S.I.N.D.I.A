@@ -1,0 +1,89 @@
+/* Phase 4 — file d'actions à valider dans le panneau Système distant. */
+
+.aq-loading,
+.aq-empty {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin: 0;
+}
+
+.aq-error {
+  color: var(--danger, #c96a5a);
+  font-size: 0.78rem;
+  margin: 0 0 0.4rem;
+}
+
+.aq-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+}
+
+.aq-action {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  background: color-mix(in srgb, var(--line) 14%, transparent);
+}
+
+.aq-action-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: baseline;
+  font-size: 0.78rem;
+}
+
+.aq-tool {
+  color: var(--ink);
+  font-weight: 600;
+  font-family: var(--mono, monospace);
+}
+
+.aq-args {
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aq-when {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.aq-action-btns {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.aq-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.75rem;
+  padding: 0.2rem 0.6rem;
+  cursor: pointer;
+}
+
+.aq-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.aq-btn-ok {
+  border-color: var(--accent, #c6f24d);
+  color: var(--accent, #c6f24d);
+}
+
+.aq-btn-no {
+  color: var(--danger, #c96a5a);
+  border-color: color-mix(in srgb, var(--danger, #c96a5a) 60%, transparent);
+}

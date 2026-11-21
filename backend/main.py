@@ -23,7 +23,9 @@ from memory.documents import (
     resolve_document_path,
     save_document,
 )
+from memory.conflicts import resolve_fact
 from memory.manage import delete_fact_row, list_facts, update_fact
+from memory.relations_candidates import decide_candidate, list_candidates
 from memory.relations_manage import (
     delete_decl,
     delete_instance,
@@ -42,10 +44,22 @@ from session.history import (
 )
 from session import store as session_store
 from tools.inference_tools import derive_graph
+from contextlib import asynccontextmanager
+from perception import engine as perception_engine
+from perception import scheduler as perception_scheduler
 from voice.tts import OUTPUT_DIR as TTS_OUTPUT_DIR, resolve_audio_path, speak
 from tools.registry import set_enabled, tool_catalog
 from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, mcp_servers
 from tools.sysmon import system_snapshot
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # Phase 3 : boucle perception (jobs capteurs, anomalie → mémoire)
+    perception_scheduler.start()
+    yield
+    perception_scheduler.stop()
+
 
 app = FastAPI(
     title="SINDIA",
@@ -54,6 +68,7 @@ app = FastAPI(
         "input → déterminisme → tools → mémoire"
     ),
     version="0.0.1",
+    lifespan=_lifespan,
 )
 
 _CORS_DEFAULT = [
@@ -368,8 +383,16 @@ def documents_delete(document_id: str, user_id: str = "moise"):
 
 
 @app.get("/memory/facts")
-def memory_facts_list(user_id: str = "moise", include_expired: bool = False):
-    return list_facts(user_id=user_id, include_expired=include_expired)
+def memory_facts_list(
+    user_id: str = "moise",
+    include_expired: bool = False,
+    conflit: bool | None = None,
+):
+    return list_facts(
+        user_id=user_id,
+        include_expired=include_expired,
+        conflit=conflit,
+    )
 
 
 @app.post("/memory/facts")
@@ -400,6 +423,35 @@ def memory_facts_update(fact_id: str, body: FactUpdate):
 @app.delete("/memory/facts/{fact_id}")
 def memory_facts_delete(fact_id: str, user_id: str = "moise"):
     return delete_fact_row(user_id=user_id, fact_id=fact_id)
+
+
+class FactResolve(BaseModel):
+    user_id: str = Field(default="moise")
+    fact_id: str
+
+
+@app.post("/memory/facts/resolve")
+def memory_facts_resolve(body: FactResolve):
+    """Tranche un conflit : le fait donné gagne, ses rivaux vivants sont rétractés."""
+    return resolve_fact(user_id=body.user_id, fact_id=body.fact_id)
+
+
+@app.get("/memory/candidates")
+def memory_candidates_list(user_id: str = "moise", statut: str = "pending"):
+    """File de validation : relations proposées par les faits (pending par défaut)."""
+    return list_candidates(user_id=user_id, statut=statut)
+
+
+@app.post("/memory/candidates/{candidate_id}/accept")
+def memory_candidates_accept(candidate_id: str, user_id: str = "moise"):
+    """Valide une candidate : écrit la relation dans le graphe."""
+    return decide_candidate(user_id=user_id, candidate_id=candidate_id, accept=True)
+
+
+@app.post("/memory/candidates/{candidate_id}/reject")
+def memory_candidates_reject(candidate_id: str, user_id: str = "moise"):
+    """Rejette une candidate : archivée, rien n'est écrit dans le graphe."""
+    return decide_candidate(user_id=user_id, candidate_id=candidate_id, accept=False)
 
 
 @app.get("/memory/relations")
@@ -464,4 +516,143 @@ def memory_pair_delete(
 ):
     return delete_pair(
         user_id=user_id, rel_name=rel_name, left_el=left_el, right_el=right_el
+    )
+
+
+# ---------------------------------------------------------------- perception
+
+class PerceptionJobCreate(BaseModel):
+    user_id: str = Field(default="moise")
+    capteur: str = "machine"
+    intervalle_s: int = Field(default=300, ge=10)
+    seuils: dict[str, float] = Field(default_factory=dict)
+    active: bool = True
+
+
+class PerceptionJobBaseRun(BaseModel):
+    user_id: str = Field(default="moise")
+
+
+@app.get("/perception")
+def perception_journal(user_id: str = "moise", limit: int = 50):
+    """Journal « activité récente » : mesures, anomalies, jobs."""
+    return perception_engine.journal(user_id=user_id, limit=limit)
+
+
+@app.post("/perception")
+def perception_job_upsert(body: PerceptionJobCreate):
+    """Crée/met à jour un job capteur (intervalle, seuils déclaratifs, actif)."""
+    return perception_engine.upsert_job(
+        user_id=body.user_id,
+        capteur=body.capteur,
+        intervalle_s=body.intervalle_s,
+        seuils=body.seuils,
+        active=body.active,
+    )
+
+
+@app.post("/perception/run")
+def perception_run(body: PerceptionJobBaseRun):
+    """Déclenchement manuel : exécute le(s) job(s) immédiatement."""
+    return {
+        "ok": True,
+        "data": perception_engine.tick(),
+    }
+
+
+@app.delete("/perception/{job_id}")
+def perception_job_delete(job_id: str, user_id: str = "moise"):
+    return perception_engine.delete_job(user_id=user_id, job_id=job_id)
+
+
+# ----------------------------------------------------------------- causalité
+
+from causality import engine as causality_engine  # noqa: E402
+
+
+class CausalRuleCreate(BaseModel):
+    user_id: str = Field(default="moise")
+    metrique: str
+    seuil: float
+    action_kind: str  # evenement | tool | predire
+    op: str = ">"
+    declencheur: str = "anomalie"
+    periodes: int = Field(default=1, ge=1)
+    evenement: str | None = None
+    tool_name: str | None = None
+    args_json: dict = Field(default_factory=dict)
+    prediction: str | None = None
+    delai_s: int = Field(default=0, ge=0)
+    verification: dict = Field(default_factory=dict)
+    anti_spam_s: int = Field(default=300, ge=0)
+    active: bool = True
+
+
+class ActionDecision(BaseModel):
+    user_id: str = Field(default="moise")
+    approuve: bool = False
+
+
+class ToolApproval(BaseModel):
+    user_id: str = Field(default="moise")
+    tool_name: str
+    approuve: bool = True
+
+
+@app.get("/causality")
+def causality_journal(user_id: str = "moise"):
+    """Journal causal : règles (confiance), prédictions, file d'actions."""
+    return causality_engine.journal(user_id=user_id)
+
+
+@app.get("/causality/actions")
+def causality_actions(user_id: str = "moise"):
+    return causality_engine.actions_en_attente(user_id=user_id)
+
+
+@app.post("/causality")
+def causality_rule_create(body: CausalRuleCreate):
+    """Crée une règle causale (si métrique op seuil → action)."""
+    return causality_engine.upsert_regle(
+        user_id=body.user_id,
+        metrique=body.metrique,
+        seuil=body.seuil,
+        action_kind=body.action_kind,
+        op=body.op,
+        declencheur=body.declencheur,
+        periodes=body.periodes,
+        evenement=body.evenement,
+        tool_name=body.tool_name,
+        args_json=body.args_json,
+        prediction=body.prediction,
+        delai_s=body.delai_s or None,
+        verification=body.verification or None,
+        anti_spam_s=body.anti_spam_s,
+        active=body.active,
+    )
+
+
+@app.delete("/causality/{regle_id}")
+def causality_rule_delete(regle_id: str, user_id: str = "moise"):
+    return causality_engine.supprimer_regle(user_id=user_id, regle_id=regle_id)
+
+
+@app.post("/causality/actions/{action_id}/confirm")
+def causality_action_confirm(action_id: str, body: ActionDecision):
+    return causality_engine.decider_action(
+        user_id=body.user_id, action_id=action_id, approuve=True,
+    )
+
+
+@app.post("/causality/actions/{action_id}/reject")
+def causality_action_reject(action_id: str, body: ActionDecision):
+    return causality_engine.decider_action(
+        user_id=body.user_id, action_id=action_id, approuve=False,
+    )
+
+
+@app.post("/causality/approvals")
+def causality_approval(body: ToolApproval):
+    return causality_engine.upsert_approbation(
+        user_id=body.user_id, tool_name=body.tool_name, approuve=body.approuve,
     )

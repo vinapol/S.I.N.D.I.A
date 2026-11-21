@@ -1,0 +1,244 @@
+"""Phase 2 — conflits et révision de croyances (déterministe, sans LLM).
+
+Une écriture qui contredit un fait vivant ne supprime rien : les deux faits
+coexistent, flaggés `conflit`. Le « gagnant » à la lecture = plus récent ×
+confiance de sa source. Trancher (`resolve_fact`) rétracte le perdant
+(valid_until = maintenant) et abaisse la confiance de sa source (−0.05).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from db import get_connection
+from input.parse_guard import singularize
+
+# Verbe au pluriel → forme singulière normalisée (signature stable)
+_VERB_PLURIEL = {
+    "mangent": "mange", "aiment": "aime", "habitent": "habite",
+    "boivent": "boit", "volent": "vole", "chassent": "chasse",
+    "courent": "court", "utilisent": "utilise", "contiennent": "contient",
+    "mesurent": "mesure", "fonctionnent": "fonctionne", "portent": "porte",
+}
+
+# Lexique fermé de verbes pleins reconnus (singulier) — hors copule
+_VERBES = frozenset(set(_VERB_PLURIEL.values()) | {"est", "sont"})
+
+_ARTICLE_RE = re.compile(r"^(?:les?|la|l'|un|une|des|de\s+la|du|de\s+l')\s+", re.I)
+
+_COPULE_RE = re.compile(
+    r"(?i)^(.+?)\s+(?:est|sont)\s+(?:(?:un|une|des|de\s+la|du|de\s+l')\s+)?(.+?)\s*[.!?]?\s*$"
+)
+
+_NEG_RE = re.compile(r"(?i)^(.+?)\s+ne\s+(\S+?)(?:\s+(.+?))?\s+pas\s*(.*)$")
+
+_OBJ_APRES_PAS_RE = re.compile(r"^(?:de\s+la|de\s+l'|du|des|de|le|la|les|l'|un|une)\s+", re.I)
+
+
+def _norm_objet_apres_pas(s: str) -> str:
+    return _norm_entity(_OBJ_APRES_PAS_RE.sub("", (s or "").strip()))
+
+_VERBE_RE = re.compile(
+    r"(?i)^(.+?)\s+(\S+?)\s+(?:(?:de\s+la|du|des|de|un|une|le|la|l')\s+)?(.+?)\s*[.!?]?\s*$"
+)
+
+
+def _norm_entity(s: str) -> str:
+    return singularize(_ARTICLE_RE.sub("", (s or "").strip()).lower().strip())
+
+
+def signature(content: str) -> dict | None:
+    """(sujet, verbe, objet, polarité) normalisé, ou None si non structuré."""
+    text = (content or "").strip().rstrip(".!? ")
+    # élision « n'est » → « ne est » pour passer dans le moule de la négation
+    text = re.sub(r"(?i)\bn['’](est|es)\b", r"ne \1", text)
+    if not text:
+        return None
+
+    # « X ≠ Y » : copule à polarité négative
+    if "≠" in text:
+        left, right = text.split("≠", 1)
+        return {"sujet": _norm_entity(left), "verbe": "est",
+                "objet": _norm_entity(right), "polarite": False}
+
+    # Négation explicite « X ne <verbe> pas (de) Y » / « X n'est pas Y »
+    m = _NEG_RE.match(text)
+    if m:
+        verbe = m.group(2).lower()
+        verbe = _VERB_PLURIEL.get(verbe, verbe)
+        if verbe == "sont":
+            verbe = "est"
+        objet = m.group(4) or m.group(3) or ""
+        return {"sujet": _norm_entity(m.group(1)),
+                "verbe": verbe,
+                "objet": _norm_objet_apres_pas(objet), "polarite": False}
+
+    # Copule positive « X est (un) Y »
+    m = _COPULE_RE.match(text)
+    if m:
+        return {"sujet": _norm_entity(m.group(1)), "verbe": "est",
+                "objet": _norm_entity(m.group(2)), "polarite": True}
+
+    # Verbe plein « X mange (du) Y » — lexique fermé pour éviter les faux positifs
+    m = _VERBE_RE.match(text)
+    if m:
+        verbe = m.group(2).lower()
+        verbe = _VERB_PLURIEL.get(verbe, verbe)
+        if verbe not in _VERBES:
+            return None
+        return {"sujet": _norm_entity(m.group(1)),
+                "verbe": verbe,
+                "objet": _norm_entity(m.group(3)), "polarite": True}
+    return None
+
+
+def _conflict_between(sig_a: dict | None, sig_b: dict | None) -> bool:
+    """Rivalité : polarité opposée sur le même triplet, ou même sujet+verbe
+    copule avec un objet différent (une entité n'incarne qu'une classe)."""
+    if not sig_a or not sig_b:
+        return False
+    if sig_a["sujet"] != sig_b["sujet"] or sig_a["verbe"] != sig_b["verbe"]:
+        return False
+    if sig_a["polarite"] != sig_b["polarite"]:
+        return True
+    if sig_a["verbe"] == "est" and sig_a["objet"] != sig_b["objet"]:
+        return True
+    return False
+
+
+def find_rivals(conn, user_id: str, content: str, exclude_id: str | None = None) -> list[dict]:
+    """Faits vivants rivaux du contenu donné (sans marquage)."""
+    sig = signature(content)
+    if sig is None:
+        return []
+    rows = conn.execute(
+        """
+        SELECT id, content, user_id, valid_from, valid_until, source, confiance
+        FROM facts
+        WHERE user_id = %s
+          AND valid_from <= CURRENT_TIMESTAMP
+          AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)
+        """,
+        (user_id,),
+    ).fetchall()
+    rivals = []
+    for row in rows or []:
+        if exclude_id and str(row["id"]) == str(exclude_id):
+            continue
+        if _conflict_between(sig, signature(row["content"])):
+            rivals.append(row)
+    return rivals
+
+
+def detect_and_mark(conn, user_id: str, content: str, fact_id: str) -> list[dict]:
+    """À l'écriture : marque conflit=TRUE sur le nouveau fait et ses rivaux.
+
+    Les deux coexistent — rien n'est supprimé. Retourne les rivaux détectés.
+    """
+    rivals = find_rivals(conn, user_id, content, exclude_id=fact_id)
+    if not rivals:
+        return []
+    ids = [str(r["id"]) for r in rivals] + [str(fact_id)]
+    conn.execute(
+        "UPDATE facts SET conflit = TRUE WHERE id = ANY(%s)",
+        (ids,),
+    )
+    return rivals
+
+
+def ensure_source(conn, source: str) -> None:
+    """Enregistre/rafraîchit la source (appelé à chaque écriture de fait)."""
+    conn.execute(
+        """
+        INSERT INTO sources (source, derniere_vue)
+        VALUES (%s, CURRENT_TIMESTAMP)
+        ON CONFLICT (source)
+        DO UPDATE SET derniere_vue = CURRENT_TIMESTAMP
+        """,
+        (source,),
+    )
+
+
+def filter_winners(rows: list[dict]) -> list[dict]:
+    """À la lecture : parmi les rivales, ne garde que le gagnant
+    (plus récent × confiance source). L'UI consulte toujours les perdantes
+    via /memory/facts (= la liste complète, badge conflit)."""
+    gagnants: list[dict] = []
+    for row in rows:
+        sig = signature(row.get("content") or "")
+        remplacé = False
+        for i, g in enumerate(gagnants):
+            if not _conflict_between(sig, signature(g.get("content") or "")):
+                continue
+            if _rank(row) > _rank(g):
+                gagnants[i] = row
+            remplacé = True
+            break
+        if not remplacé:
+            gagnants.append(row)
+    return gagnants
+
+
+def _rank(row: dict) -> float:
+    try:
+        conf = float(row.get("confiance", 1.0))
+    except (TypeError, ValueError):
+        conf = 1.0
+    maj = row.get("updated_at") or row.get("created_at")
+    if isinstance(maj, str):
+        try:
+            maj = datetime.fromisoformat(maj)
+        except ValueError:
+            maj = None
+    recence = maj.timestamp() if isinstance(maj, datetime) else 0.0
+    return conf * 1e9 + recence
+
+
+def resolve_fact(user_id: str, fact_id: str) -> dict:
+    """Tranche un conflit : le fait donné gagne, ses rivaux vivants sont
+    rétractés (valid_until = maintenant, conflit FALSE) et la confiance de
+    leur source baisse de 0.05 (bornée [0, 1])."""
+    conn = get_connection()
+    try:
+        winner = conn.execute(
+            "SELECT id, content, user_id, source FROM facts WHERE user_id = %s AND id = %s",
+            (user_id, fact_id),
+        ).fetchone()
+        if not winner:
+            return {"ok": False, "error": "fait introuvable"}
+        losers = find_rivals(conn, user_id, winner["content"], exclude_id=str(winner["id"]))
+        conn.execute(
+            "UPDATE facts SET conflit = FALSE WHERE id = ANY(%s)",
+            ([str(l["id"]) for l in losers] + [str(winner["id"])],),
+        )
+        for loser in losers:
+            conn.execute(
+                """
+                UPDATE facts SET valid_until = CURRENT_TIMESTAMP,
+                                updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (str(loser["id"]),),
+            )
+            conn.execute(
+                """
+                UPDATE sources
+                SET confiance = GREATEST(0.0, confiance - 0.05)
+                WHERE source = %s
+                """,
+                (loser["source"],),
+            )
+        conn.commit()
+        return {
+            "ok": True,
+            "data": {
+                "gagnant": str(winner["id"]),
+                "retractes": [str(loser["id"]) for loser in losers],
+            },
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()

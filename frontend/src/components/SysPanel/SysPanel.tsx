@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getSystem, type SystemSnapshot } from "../../api/system";
+import {
+  deletePerceptionJob,
+  getPerceptionJournal,
+  runPerceptionNow,
+  upsertMachineJob,
+  type PerceptionJournal,
+} from "../../api/perception";
 import { AnchoredPanel } from "../AnchoredPanel/AnchoredPanel";
+import { ActionQueue } from "../ActionQueue/ActionQueue";
 import "./SysPanel.css";
 
 /** Jauge horizontale (0-100 %). */
@@ -21,9 +29,23 @@ function Gauge({ label, pct, detail }: { label: string; pct: number; detail: str
   );
 }
 
+/** Heure locale courte (HH:MM:SS) depuis un ISO ou null. */
+function heure(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
 export function SysPanel() {
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
+  const [journal, setJournal] = useState<PerceptionJournal | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [formIntervalle, setFormIntervalle] = useState("5");
+  const [formSeuilRam, setFormSeuilRam] = useState("90");
+  const [formSeuilCpu, setFormSeuilCpu] = useState("95");
   const [error, setError] = useState("");
   const live = useRef(false);
 
@@ -42,13 +64,65 @@ export function SysPanel() {
         if (live.current) setError(e instanceof Error ? e.message : "échec");
       }
     }
+    async function pollJournal() {
+      if (!live.current) return;
+      try {
+        const j = await getPerceptionJournal();
+        if (live.current) setJournal(j);
+      } catch {
+        /* journal silencieux : section optionnelle */
+      }
+    }
     poll();
-    const id = setInterval(poll, 3000);
+    pollJournal();
+    const id = setInterval(() => { poll(); pollJournal(); }, 3000);
     return () => {
       live.current = false;
       clearInterval(id);
     };
   }, [open]);
+
+  async function onSubmitJob(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const seuils: Record<string, number> = {};
+      const cpu = Number(formSeuilCpu);
+      const ram = Number(formSeuilRam);
+      if (Number.isFinite(cpu)) seuils.cpu_pct = cpu;
+      if (Number.isFinite(ram)) seuils.ram_pct = ram;
+      await upsertMachineJob(Math.max(10, Number(formIntervalle) * 60 || 300), seuils);
+      setJournal(await getPerceptionJournal());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "échec");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRunNow() {
+    setBusy(true);
+    try {
+      await runPerceptionNow();
+      setJournal(await getPerceptionJournal());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "échec");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteJob(jobId: string) {
+    setBusy(true);
+    try {
+      await deletePerceptionJob(jobId);
+      setJournal(await getPerceptionJournal());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "échec");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <section className="sys-panel">
@@ -110,6 +184,88 @@ export function SysPanel() {
                     </li>
                   ))}
                 </ul>
+              </details>
+
+              <details className="sys-perception" open>
+                <summary>
+                  perception{journal?.jobs.length ? ` · ${journal.jobs.length} job(s)` : ""}
+                </summary>
+                {journal && journal.jobs.length > 0 ? (
+                  <ul className="sys-jobs">
+                    {journal.jobs.map((j) => (
+                      <li key={j.id} className="sys-job">
+                        <span className="sys-job-desc">
+                          {j.capteur} · toutes les {Math.round(j.intervalle_s / 60)} min
+                          · dernier relevé {heure(j.dernier_run)}
+                        </span>
+                        <button
+                          type="button"
+                          className="sys-btn"
+                          disabled={busy}
+                          onClick={() => onDeleteJob(j.id)}
+                        >
+                          supprimer
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="sys-job-empty">aucun job capteur configuré</p>
+                )}
+                <form className="sys-job-form" onSubmit={onSubmitJob}>
+                  <label>
+                    toutes les
+                    <input
+                      type="number" min={1} required
+                      value={formIntervalle}
+                      onChange={(e) => setFormIntervalle(e.target.value)}
+                    />
+                    min
+                  </label>
+                  <label>
+                    ram &gt;
+                    <input
+                      type="number" min={1} max={100} required
+                      value={formSeuilRam}
+                      onChange={(e) => setFormSeuilRam(e.target.value)}
+                    />
+                    %
+                  </label>
+                  <label>
+                    cpu &gt;
+                    <input
+                      type="number" min={1} max={100} required
+                      value={formSeuilCpu}
+                      onChange={(e) => setFormSeuilCpu(e.target.value)}
+                    />
+                    %
+                  </label>
+                  <button type="submit" className="sys-btn" disabled={busy}>
+                    enregistrer
+                  </button>
+                  <button type="button" className="sys-btn" disabled={busy} onClick={onRunNow}>
+                    relever maintenant
+                  </button>
+                </form>
+                {journal && journal.mesures.length > 0 ? (
+                  <ul className="sys-mesures">
+                    {journal.mesures.slice(0, 10).map((m) => (
+                      <li key={m.id} className={m.anomalie ? "sys-mesure hot" : "sys-mesure"}>
+                        <span>
+                          {heure(m.mesure_at)} · {m.metrique} = {m.valeur} {m.unite}
+                        </span>
+                        <span className="sys-mesure-flag">
+                          {m.anomalie ? "anomalie" : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </details>
+
+              <details className="sys-causalite">
+                <summary>actions à valider (règles causales)</summary>
+                <ActionQueue />
               </details>
             </div>
           ) : null}

@@ -25,45 +25,125 @@ Décisions figées avant écrire :
 **Critère fin :** « note que dauphin mange poisson hier » crée un fait daté,
 visible avec sa source ; un fait daté passé n'apparaît plus par défaut.
 
-## Phase 2 — Conflits et révision de croyances
-- Table sources (id, type, confiance 0-1, dernière vue).
-- À l'écriture : détection de contradiction (même entité/propriété opposé ou
-  négation explicite existante) → les deux faits coexistent, flag conflit.
-- Lecture : le « gagnant » = plus récent × confiance source ; l'inférence
-  (deduce, infer) se limite au gagnant, le conflit reste consultable.
-- UI Mémoire : badge conflit + « trancher » (choix manuel > auto).
-- `POST /memory/facts/resolve` ; trancher ajuste la confiance de la source.
-**Critère fin :** « les dauphins sont des poissons » après « poissons ≠ mammifères »
-ne casse rien : conflit listé, l'inférence utilise le gagnant, on peut trancher.
+## Phase 2 — Conflits et révision de croyances — FAIT (21/11/2026)
+Implémenté :
+- Migration 0002 + schema.sql : table `sources` (source, confiance 0-1,
+  dernière vue) et colonne `facts.conflit`.
+- `memory/conflicts.py` : signature déterministe (sujet, verbe, objet,
+  polarité) via lexique fermé + copule ; conflit si polarité opposée sur le
+  même triplet ou même copule avec objet différent ; `detect_and_mark` à
+  l'écriture (les deux coexistent), `filter_winners` à la lecture (recall),
+  `resolve_fact` pour trancher (perdant rétracté valid_until=now, confiance
+  de sa source −0.05 bornée [0,1]).
+- API : GET /memory/facts?conflit=true ; POST /memory/facts/resolve.
+- UI : badge « conflit » + bouton « Trancher » sur FactRow (FactRowView).
+- Tests : tests/test_conflits.py (18) ; suite complète 207 passed.
+**Critère fin :** vérifié en live — « les dauphins sont des mammifères »
+après « les dauphins sont des poissons » met les deux en conflit, l'inférence
+(recall) ne lit que le gagnant, le trancher rétracte le perdant et abaisse
+la confiance de sa source ; l'historique reste consultable.
 
-## Phase 3 — Perception (boucle capteurs)
-**Base :** /system, tools MCP, documents, web_read.
-- Scheduler : tâche asyncio lancée dans le lifespan de main.py (pas de nouvelle
-  dépendance) ; jobs configurables en table (intervalle, capteur, activé).
-- Capteur v1 « machine » : toutes les N min → mesuré brut dans table ` Mesures`
-  (TS), événement en mémoire UNIQUEMENT sur anomalie (seuils déclaratifs :
-  ram>90 %, disque>95 %, etc.).
-- Une erreur perendue/répétée → événement « anomalie X n répétée » → agenda.
-- parse_guard devient obligatoire ici : tout message en provenance
-  système = routage déterministe pré-LLM (latence 0, fiabilité 1).
-- UI : panneau Système distant → journal « activité récente » ; API
-  GET/POST/DELETE /perception (lister, configurer, déclencher manuellement).
-**Critère fin :** sans question posée, SINDIA sait « que sait-il de sa machine
-depuis une heure » et c'est écrit dans sa mémoire, daté, sans intervention.
+## Phase 2 bis — Auto-alimentation du graphe avec validation humaine — FAIT (21/11/2026)
+- Migration 0003 + schema.sql : table `relation_candidates`
+  (kind subset|instance|pair, gauche, rel, droite, statut, fact_id, source).
+- `memory/relations_candidates.py` : extraction déterministe des faits
+  positifs via la signature de Phase 2 (« les X sont Y » → subset,
+  « le X est un Y » → instance, « X mange Y » → pair) ; proposition en file
+  pending (doublons dédoublonnés) ; `decide_candidate` : accept → écrit via
+  le store existant (add_subset/add_instance/add_pair), reject → archivé.
+- API : GET /memory/candidates?statut, POST /memory/candidates/{id}/accept|reject.
+- UI : section « À valider » au-dessus du graphe de relations (badge nb en
+  attente, boutons Accepter/Rejeter).
+- Vérifié en live : « les zebras sont des equides » → candidate pending →
+  accept → subset zebra ⊆ equide écrit dans le graphe. (Faits de test supprimés.)
+- Règle respectée : les négations ne génèrent pas de candidats (elles passent
+  par assert_negative) ; aucune écriture graphe hors validation.
 
-## Phase 4 — Causalité (règles agenda, prédictions, vérification)
+## Phase 3 — Perception (boucle capteurs) — FAIT (21/11/2026)
+Implémenté :
+- Migration 0004 + schema.sql : tables `perception_jobs` (unique par
+  (user, capteur), intervalle_s ≥ 10, seuils JSONB, dernier_run) et
+  `mesures` (métrique, valeur, unité, flag anomalie, TTL 7 j via
+  PERCEPTION_TTL_JOURS) ; purge applicative à chaque relevé.
+- `perception/engine.py` : `anomalies_de` (pur, seuils par défaut
+  ram 90 / disk 95 / swap 90 / cpu 95), `enregistrer_mesures`,
+  `anomalie_nouvelle` (bord montant évalué AVANT l'insertion du tour —
+  anti-spam), `collect_machine` (mesure → journal → fait
+  « anomalie machine : {métrique} = {valeur} (seuil S) » via
+  `create_memory`, source `capteur:machine`, tags [perception, machine]),
+  `upsert_job` / `delete_job` / `job_est_du` / `tick` / `journal`.
+- `perception/scheduler.py` : boucle asyncio (tick 20 s, to_thread),
+  démarre/arrête dans le lifespan de main.py.
+- API : GET /perception (journal), POST /perception (upsert job),
+  POST /perception/run (tick manuel), DELETE /perception/{job_id}.
+- UI web : section « perception » du panneau Système distant — jobs
+  (intervalle, dernier relevé, suppression), formulaire machine
+  (intervalle + seuils ram/cpu), bouton « relever maintenant », 10
+  dernières mesures avec anomalies en surbrillance (proxy Vite /perception).
+- App mobile : migration Expo Router (tabs Chat / Système, `src/app/`,
+  plugin expo-router + typedRoutes, entry `expo-router/entry`) ;
+  onglet Chat repris de l'ancien App.tsx ; onglet Système = jauges
+  machine + journal perception, formulaires et relevé manuel ;
+  API client (`lib/client.ts`) : getSystem, /perception journal/run/upsert/delete.
+  tsc --noEmit et expo lint verts. npx expo start --clear conseillé au
+  premier lancement. Note : npm exige --legacy-peer-deps (react-dom 19.3.1
+  veut react ^19.3.1, projet sur 19.3.0).
+- Tests : tests/test_perception.py (9) ; suite complète 228 passed.
+- Vérifié en live : job machine seuil cpu 5 % → run → anomalie détectée +
+  fait capteur écrit et visible en mémoire ; tour suivant sans fait (bord
+  montant) ; nettoyage des données de test ensuite.
+- parse_guard (dette 1) : satisfaite par construction — les mesures
+  capteur n'empruntent jamais le parsing LLM (écriture directe
+  déterministe via create_memory).
+**Critère fin :** vérifié (voir ci-dessus) ; la boucle automatique tourne
+(schedule machine toutes les 5 min, défaut API si aucun job configuré).
+
+## Phase 4 — Causalité (règles agenda, prédictions, vérification) — FAIT (22/11/2026)
 **Base :** assert_rule, assert_tool_trigger (existant), phase 1 + 3.
-- assert_rule étendu : conditions temporelles (sur événement E, métrique P
-  pendant N périodes, après date D).
-- Table prédictions : (règle, contenu prédit, échéance, verdict NULL).
-- À chaque perception : évaluation de l'agenda → déclenche action (tool) ou
-  vérifie une prédiction échue → verdict, confiance règle ±≤ ±0,05/-0,15 borné.
-- Sécurité : tools à effet sortant (mail_send, mcp_call…) → require_confirmation
-  par défaut (UI : file d'actions à valider) ; auto-approval opt-in par tool.
-- Horloge injectable (Clock) pour tester sans sleep réel.
-**Critère fin :** une règle émise « si RAM > 90 % → créer événement » se
-déclenche seule en cas d'anomalie, et une prédiction fausse fait baisser
-la confiance de sa règle, visibles toutes deux dans le journal.
+Implémenté :
+- Migration 0005 + schema.sql : tables `causal_rules` (déclencheur perceptif
+  métrique/op/seuil/periodes, action evenement|tool|predire, confiance 0-1,
+  anti_spam_s, dernier_declenchement), `predictions` (contenu, échéance,
+  verification JSONB, verdict NULL → correcte|fausse|indeterminee),
+  `action_queue` (pending|executed|rejected|erreur) et `tool_approvals`
+  (auto-approval opt-in par tool, PK (user, tool)).
+- `causality/clock.py` : Horloge injectable (HorlogeReelle, HorlogeFigée
+  avançable pour les tests sans sleep).
+- `causality/engine.py` : upsert_regle (validation déterministe des args via
+  TOOL_SPECS), list/supprimer, `declenchee` (logique pure : métrique op seuil
+  sur le relevé courant + N dernières mesures toutes en anomalie), evaluer
+  (règles satisfaites → action ; prédictions échues → verdict ; anti-spam
+  anti_spam_s), `_appliquer` (evenement → fait mémoire source
+  « inference:regle » ; tool auto-safe → exécution immédiate, sinon file ;
+  predire → prédiction avec échéance now + delai_s), verdicts → confiance
+  +0,05 / −0,15 borné [0,1] (indéterminée : pas de changement),
+  decider_action (confirm → exécution ; reject), approvals, journal.
+- Hook : `perception/engine.tick()` évalue l'agenda causal après chaque
+  collecte (import paresseux, défensif : une panne du module n'arrête pas
+  la perception). Le déclencheur « N périodes » lit les mesures flaguées
+  anomalie (bord montant de Phase 3).
+- assert_rule étendu : avec metrique + seuil + action (predire | evenement |
+  tool_action) → règle causale ; sinon règle d'ensemble legacy inchangée.
+  TOOL_SPECS mis à jour (opt : metrique, op, seuil, periodes, evenement,
+  tool_action, predire, delai_min).
+- API : GET /causality (journal : règles + prédictions + actions),
+  GET /causality/actions (file pending), POST /causality (nouvelle règle),
+  DELETE /causality/{id}, POST /causality/actions/{id}/confirm|reject,
+  POST /causality/approvals (opt-in par tool).
+- Front : section « actions à valider (règles causales) » du panneau Système
+  distant — composant ActionQueue (poll 5 s, confirmer/rejeter) ;
+  proxy Vite /causality.
+- Tests : tests/test_causalite.py (28, FakeConn de séquence + HorlogeFigée,
+  sans DB ni LLM) ; suite déterministe 150 passed. Le hook tick est testé
+  (test_tick_branche_causalite).
+- Vérifié en live (données de test nettoyées ensuite) :
+  « ram_pct > 50 % → créer événement » : job capteur seuil ram 50 → tick →
+  anomalie → fait « TEST E2E » écrit, source inference:regle, visible dans
+  le journal causal. Prédiction « la RAM redescend sous 40 » émise à
+  l'anomalie, jugée fausse à l'échéance (RAM restée à 88), confiance de la
+  règle 0,5 → 0,35. Fix de dernier moment : l'échéance est bien
+  now + delai_s (loupe initiale : prédiction née déjà échue).
+**Critère fin :** vérifié en live (voir ci-dessus).
 
 ## Phase 5 — Stockage graphe (Neo4j) — après la boucle qui tourne
 - relations_store vers Neo4j en gardant l'abstraction core/relations_* intacte
@@ -79,7 +159,9 @@ la confiance de sa règle, visibles toutes deux dans le journal.
 - Panneau « Journal » front : perceptions, prédictions, verdicts, actions.
 
 ## Transverses et non-goals
-- parse_guard (dette 1) : prendre à Phase 3 au plus tard.
+- parse_guard (dette 1) : FAIT (21/11/2026) — satisfaite par construction
+  en Phase 3 (capteurs → écriture directe, zéro LLM) ; rappel : la dette 3
+  (refacto tools) FAIT le 21/11/2026.
 - Refacto tools (dette 3) : FAIT (21/11/2026) — `TOOL_SPECS` déclaratif dans
   core/sets.py (req/opt/int/bool/alias), `prepare_args` et `REQUEST_TYPES`
   dérivés ; route_task vérifie les alias. 189 tests verts.

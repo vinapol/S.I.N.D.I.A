@@ -1,0 +1,169 @@
+"""Auto-alimentation du graphe de relations — file de validation (Phase 2+).
+
+Les faits écrits en mémoire (Phase 1) sont découpés en relations candidates
+déterministes (subset / instance / pair, réutilisation de la signature de
+Phase 2). Rien n'entre dans le graphe sans validation humaine :
+pending → accept (écrit dans relation_*) ou reject.
+"""
+
+from __future__ import annotations
+
+import re
+
+from core.relations_ops import add_pair
+from core.relations_store import add_instance, add_subset
+from db import get_connection
+from memory.conflicts import signature
+
+# « les X sont des Y » → subset ; « le/un X est un Y » → instance
+_PLURIEL_RE = re.compile(r"(?i)^les\s+")
+
+
+def extract_candidates(content: str) -> list[dict]:
+    """Relations candidates d'un fait : [{kind, gauche, rel, droite}].
+
+    Déterministe : réutilise la signature (sujet, verbe, objet, polarité).
+    Seules les assertions positives produisent des candidats.
+    """
+    text = (content or "").strip()
+    sig = signature(text)
+    if sig is None or not sig["polarite"]:
+        return []
+    est_pluriel = bool(_PLURIEL_RE.match(text))
+    if sig["verbe"] == "est":
+        kind = "subset" if est_pluriel else "instance"
+        return [{"kind": kind, "gauche": sig["sujet"], "rel": "", "droite": sig["objet"]}]
+    return [
+        {
+            "kind": "pair",
+            "gauche": sig["sujet"],
+            "rel": sig["verbe"],
+            "droite": sig["objet"],
+        }
+    ]
+
+
+def propose_candidates(
+    conn, user_id: str, fact_id: str, content: str, source: str = "user"
+) -> list[dict]:
+    """Insère les candidates d'un fait (best-effort, droits sur la même conn).
+
+    Doublons exacts (pending ou déjà acceptés) ignorés via ON CONFLICT.
+    """
+    out: list[dict] = []
+    for cand in extract_candidates(content):
+        try:
+            row = conn.execute(
+                """
+                INSERT INTO relation_candidates
+                    (user_id, kind, gauche, rel, droite, fact_id, source)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id, kind, gauche, rel, droite, statut)
+                DO NOTHING
+                RETURNING id
+                """,
+                (
+                    user_id,
+                    cand["kind"],
+                    cand["gauche"],
+                    cand["rel"],
+                    cand["droite"],
+                    fact_id,
+                    source,
+                ),
+            ).fetchone()
+            if row:
+                out.append({**cand, "id": str(row["id"])})
+        except Exception:
+            continue
+    return out
+
+
+def list_candidates(
+    user_id: str, statut: str = "pending", limit: int = 100
+) -> dict:
+    if statut not in ("pending", "accepted", "rejected"):
+        return {"ok": False, "error": "statut invalide"}
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, kind, gauche, rel, droite, statut,
+                   fact_id, source, created_at, decided_at
+            FROM relation_candidates WHERE user_id = %s AND statut = %s
+            ORDER BY created_at DESC LIMIT %s
+            """,
+            (user_id, statut, limit),
+        ).fetchall()
+        data = []
+        for r in rows or []:
+            r = dict(r)
+            r["id"] = str(r["id"])
+            r["fact_id"] = str(r["fact_id"]) if r.get("fact_id") else None
+            for key in ("created_at", "decided_at"):
+                if r.get(key) is not None and hasattr(r[key], "isoformat"):
+                    r[key] = r[key].isoformat()
+            data.append(r)
+        return {"ok": True, "data": data}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
+    """Grève : accept → écrit la relation dans le graphe ; reject → archive."""
+    conn = get_connection()
+    try:
+        cand = conn.execute(
+            """
+            SELECT id, user_id, kind, gauche, rel, droite, statut
+            FROM relation_candidates
+            WHERE user_id = %s AND id = %s
+            """,
+            (user_id, candidate_id),
+        ).fetchone()
+        if not cand:
+            return {"ok": False, "error": "candidate introuvable"}
+        if cand["statut"] != "pending":
+            return {"ok": False, "error": f"déjà tranchée ({cand['statut']})"}
+        conn.execute(
+            """
+            UPDATE relation_candidates
+            SET statut = %s, decided_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            ("accepted" if accept else "rejected", candidate_id),
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+    if not accept:
+        return {"ok": True, "data": {"id": candidate_id, "statut": "rejected"}}
+
+    # Écriture dans le graphe via le store existant (sa propre connexion)
+    if cand["kind"] == "subset":
+        res = add_subset(user_id, cand["gauche"], cand["droite"])
+    elif cand["kind"] == "instance":
+        res = add_instance(user_id, cand["gauche"], cand["droite"])
+    else:
+        res = add_pair(user_id, cand["rel"], cand["gauche"], cand["droite"])
+    if not res.get("ok"):
+        # La candidate reste collée : pas de relation écrite
+        conn2 = get_connection()
+        try:
+            conn2.execute(
+                "UPDATE relation_candidates SET statut = 'pending', decided_at = NULL WHERE id = %s",
+                (candidate_id,),
+            )
+            conn2.commit()
+        except Exception:
+            pass
+        finally:
+            conn2.close()
+        return {**res, "candidate_id": candidate_id}
+    return {"ok": True, "data": {"id": candidate_id, "statut": "accepted", "relation": res}}

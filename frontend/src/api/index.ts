@@ -3,5 +3,8 @@ export * from "./sessions";
 export * from "./documents";
 export * from "./upload";
 export * from "./memory";
+export * from "./candidates";
 export * from "./relations";
 export * from "./relationsDelete";
+export * from "./perception";
+export * from "./causalite";

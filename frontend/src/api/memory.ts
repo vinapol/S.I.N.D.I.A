@@ -7,8 +7,18 @@ export type {
   SubsetRel,
 } from "./memoryTypes";
 
-export async function listFacts(userId = "moise") {
-  const res = await fetch(`/memory/facts?user_id=${encodeURIComponent(userId)}`);
+export type FactsFilter = {
+  /** true → ne montrer que les faits en conflit ; false/undefined → tous. */
+  conflit?: boolean;
+  /** true → inclure les faits rétractés / expirés (historique). */
+  include_expired?: boolean;
+};
+
+export async function listFacts(userId = "moise", filter: FactsFilter = {}) {
+  const q = new URLSearchParams({ user_id: userId });
+  if (filter.conflit !== undefined) q.set("conflit", String(filter.conflit));
+  if (filter.include_expired) q.set("include_expired", "1");
+  const res = await fetch(`/memory/facts?${q.toString()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json() as Promise<{
     ok: boolean;
@@ -43,6 +53,16 @@ export async function deleteFact(id: string, userId = "moise") {
   const q = `user_id=${encodeURIComponent(userId)}`;
   const res = await fetch(`/memory/facts/${encodeURIComponent(id)}?${q}`, {
     method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function resolveFact(id: string, userId = "moise") {
+  const res = await fetch("/memory/facts/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: userId, fact_id: id }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

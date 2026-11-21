@@ -4,6 +4,11 @@ export type Fact = {
   tags: string[];
   created_at?: string;
   updated_at?: string;
+  conflit?: boolean;
+  source?: string;
+  confiance?: number;
+  valid_from?: string;
+  valid_until?: string | null;
 };
 
 export type SubsetRel = { child: string; parent: string };

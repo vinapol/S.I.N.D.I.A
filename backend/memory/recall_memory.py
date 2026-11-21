@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from db import get_connection
+from memory.conflicts import filter_winners
 from memory.qdrant_store import search_facts
 
 
@@ -14,7 +15,12 @@ def _sql_recall(
     query: str | None,
 ) -> list[dict]:
     conn = get_connection()
-    sql = "SELECT id, content, tags, created_at, user_id FROM facts WHERE user_id = %s"
+    sql = (
+        "SELECT id, content, tags, created_at, updated_at, user_id, "
+        "source, confiance FROM facts WHERE user_id = %s "
+        "AND valid_from <= CURRENT_TIMESTAMP "
+        "AND (valid_until IS NULL OR valid_until > CURRENT_TIMESTAMP)"
+    )
     params: list = [user_id]
     if tags:
         sql += " AND tags && %s"
@@ -88,13 +94,14 @@ def recall_memory(
                     by_id[hid] = h
 
             merged = _rerank(list(by_id.values()), query)
+            merged = filter_winners(merged)
             if merged:
                 return {"ok": True, "data": merged, "mode": "rag"}
         except Exception as e:
             rag_error = str(e)
 
     try:
-        rows = _sql_recall(user_id, tags, query)
+        rows = filter_winners(_sql_recall(user_id, tags, query))
         out: dict = {"ok": True, "data": rows, "mode": "sql"}
         if rag_error:
             out["rag_warning"] = rag_error

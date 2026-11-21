@@ -9,9 +9,10 @@ type Props = {
   busy?: boolean;
   onSave: (id: string, content: string) => void;
   onDelete: (id: string) => void;
+  onResolve: (id: string) => void;
 };
 
-export function FactRow({ fact, busy, onSave, onDelete }: Props) {
+export function FactRow({ fact, busy, onSave, onDelete, onResolve }: Props) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(fact.content);
 
@@ -41,6 +42,7 @@ export function FactRow({ fact, busy, onSave, onDelete }: Props) {
       onDelete={() => {
         if (confirm("Supprimer ce fait ?")) onDelete(fact.id);
       }}
+      onResolve={() => onResolve(fact.id)}
     />
   );
 }

@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 
 from db import get_connection
+from memory.conflicts import detect_and_mark, ensure_source
 from memory.qdrant_store import upsert_fact
+from memory.relations_candidates import propose_candidates
 
 
 def create_memory(
@@ -28,6 +30,19 @@ def create_memory(
             """,
             (content, tags, user_id, source, float(confiance), valid_from, valid_until),
         ).fetchone()
+        # Phase 2 : source tracée + détection de conflit (les deux coexistent)
+        ensure_source(conn, source)
+        try:
+            rivals = detect_and_mark(conn, user_id, content, str(result["id"]))
+        except Exception:
+            rivals = []
+        # Auto-alimentation : relations candidates en file de validation
+        try:
+            candidats = propose_candidates(
+                conn, user_id, str(result["id"]), content, source
+            )
+        except Exception:
+            candidats = []
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -48,6 +63,13 @@ def create_memory(
             "ok": True,
             "data": result,
             "rag_warning": str(e),
+            "conflits": [str(r["id"]) for r in rivals],
+            "candidats": [c["id"] for c in candidats],
         }
 
-    return {"ok": True, "data": result}
+    out = {"ok": True, "data": result}
+    if rivals:
+        out["conflits"] = [str(r["id"]) for r in rivals]
+    if candidats:
+        out["candidats"] = [c["id"] for c in candidats]
+    return out

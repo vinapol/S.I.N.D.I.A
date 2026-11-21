@@ -21,6 +21,8 @@ export default defineConfig({
       "/tools": { target: backendUrl, changeOrigin: true },
       "/mcp": { target: backendUrl, changeOrigin: true },
       "/system": { target: backendUrl, changeOrigin: true },
+      "/perception": { target: backendUrl, changeOrigin: true },
+      "/causality": { target: backendUrl, changeOrigin: true },
       "/tts": { target: backendUrl, changeOrigin: true },
       "/sessions": { target: backendUrl, changeOrigin: true },
       "/memory": { target: backendUrl, changeOrigin: true },

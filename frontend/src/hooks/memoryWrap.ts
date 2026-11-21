@@ -5,6 +5,8 @@ export function wrapMemoryActions(run: (fn: () => Promise<unknown>) => Promise<v
     (...a: T) => run(() => fn(...a));
   return {
     addFact: w(A.addFact), saveFact: w(A.saveFact), removeFact: w(A.removeFact),
+    resolveFact: w(A.resolveFact),
+    acceptCandidate: w(A.acceptCandidate), rejectCandidate: w(A.rejectCandidate),
     addSubset: w(A.addSubset), removeSubset: w(A.removeSubset),
     addInstance: w(A.addInstance), removeInstance: w(A.removeInstance),
     addSetOp: w(A.addSetOp), removeSetOp: w(A.removeSetOp),
