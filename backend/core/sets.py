@@ -12,6 +12,8 @@ INTENTS = frozenset(
         "DEDUCE_PAIR",
         "ASSERT_RULE",
         "ASSERT_NEGATIVE",
+        "TRANCHER",
+        "JOURNAL_CAUSAL",
         "QUANT_QUERY",
         "COMPUTE_ARITH",
         "ASSERT_TOOL_TRIGGER",
@@ -50,6 +52,8 @@ TOOLS = frozenset(
         "deduce_pair",
         "assert_rule",
         "assert_negative",
+        "resolve_conflict",
+        "journal_causal",
         "quant_query",
         "compute_arith",
         "assert_tool_trigger",
@@ -111,6 +115,8 @@ ROUTE = {
     "MCP_LIST": "mcp_list",
     "MCP_CALL": "mcp_call",
     "SYSTEM_STATS": "system_stats",
+    "TRANCHER": "resolve_conflict",
+    "JOURNAL_CAUSAL": "journal_causal",
 }
 
 # Déclaration UNIQUE du contrat kwargs des tools (dette 3) : une entrée par tool.
@@ -135,6 +141,8 @@ TOOL_SPECS: dict[str, dict] = {
                 "evenement", "tool_action", "predire", "delai_min"),
     },
     "assert_negative": {"req": ("user_id", "kind", "left_el", "right_el")},
+    "resolve_conflict": {"req": ("user_id", "content"), "opt": ("mode",)},
+    "journal_causal": {"req": ("user_id",)},
     "quant_query": {"req": ("user_id", "mode", "set_name"), "opt": ("superset",)},
     "compute_arith": {"req": ("expression",)},
     "assert_tool_trigger": {"req": ("user_id", "condition", "tool_name")},

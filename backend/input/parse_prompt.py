@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -88,6 +88,9 @@ Règles d'intent :
     kind=not_subset quand on nie une inclusion entre deux catégories (« les X ne sont pas des Y »).
   → left_el (le sujet singulier, ex. pingouin) et right_el (le prédicat/category singulier, ex. vole).
   Seulement si la négation est EXPLICITE (« ne ... pas », « jamais ») ; une simple absence ≠ négation.
+- TRANCHER : trancher un conflit de croyances déjà discuté (« garde les oiseaux »,
+  « c'est vrai, … », « c'est faux, … », « je corrige : … »)
+  → content = le message complet recopié tel quel.
 - QUANT_QUERY : question quantifiée sur UN ensemble
   (« combien de X … ? » → mode=count ; « y a-t-il des X ? » → mode=exists ;
    « tous les X sont-ils Y ? / tous les X ...ent-ils Y ? » → mode=forall avec superset=Y).

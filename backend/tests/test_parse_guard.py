@@ -7,7 +7,7 @@ from input.parse_guard import correct_intent, singularize
 
 def test_singularize():
     assert singularize("chats") == "chat"
-    assert singularize("mammifères") == "mammifère"
+    assert singularize("mammifères") == "mammifere"  # sans accent
     assert singularize("souris") == "souris"  # ...is conservé
 
 
@@ -27,9 +27,10 @@ def test_instance_guard():
         "ASSERT_INSTANCE",
         {"element": "chat", "set_name": "chat", "parent": "Félix"},
     )
-    assert intent == "ASSERT_INSTANCE"
-    assert p["element"] == "Félix"
-    assert p["set_name"] == "chat"
+    # copule énoncée au chat → mémoire (conflit + candidates), pas de graphe direct
+    assert intent == "REMEMBER"
+    assert p["content"] == "Félix est un chat"
+    assert p.get("element") is None and p.get("set_name") is None
 
 
 def test_subset_and_deduce_guards():
@@ -38,13 +39,13 @@ def test_subset_and_deduce_guards():
         "ASSERT_SUBSET",
         {"child": "chats", "parent": "mammifères"},
     )
-    assert p1["child"] == "chat" and p1["parent"] == "mammifère"
+    assert p1["content"] == "les chats sont des mammifères"
     _, p2 = correct_intent(
         "est-ce que Félix est un mammifère ?",
         "DEDUCE",
         {"element": "Félix", "set_name": "mammifère"},
     )
-    assert p2["element"] == "Félix" and p2["set_name"] == "mammifère"
+    assert p2["element"] == "Felix" and p2["set_name"] == "mammifere"
 
 
 def test_question_routes_to_deduce():
@@ -101,3 +102,31 @@ def test_drive_sheets_guards():
     assert i == "SHEETS_APPEND" and o["values"] == [["dupont", "35"]]
     i, o = _run("liste les fichiers du dossier Documents", "LIST_FILES")
     assert i == "LIST_FILES"
+
+
+def test_question_subset_plurielle():
+    """« est-ce que les X sont des Y ? » → DEDUCE, jamais une assertion."""
+    i, p = correct_intent(
+        "est-ce que les gribouis sont des Mammifères ?", "ASSERT_SUBSET", {}
+    )
+    assert i == "DEDUCE"
+    assert p["element"] == "gribouis" and p["set_name"] == "Mammifere"
+    assert p.get("child") is None and p.get("parent") is None
+    # copule énoncée → mémoire (Phase 2) : conflit + candidates, pas une
+    # écriture graphe directe
+    i2, p2 = correct_intent("les penguins sont des mammifères", "ASSERT_SUBSET", {})
+    assert i2 == "REMEMBER" and p2["content"] == "les penguins sont des mammifères"
+    assert p2.get("child") is None and p2.get("parent") is None
+
+
+def test_pourquoi_route_journal_causal():
+    """« pourquoi tu me parles de X ? » → JOURNAL_CAUSAL (chaîne exposée)."""
+    # sans filtre d'intent entrant : le garde-fou écrase même un intent
+    # mal classé par le LLM (cas réel : fallback « précisez votre requête »)
+    for depart in ("CHITCHAT", "RECALL", "DEDUCE", "QUANT_QUERY"):
+        i, p = correct_intent("pourquoi tu me parles de charge CPU ?", depart, {})
+        assert i == "JOURNAL_CAUSAL"
+        assert p.get("content") is None and p.get("query") is None
+    # un « pourquoi » sans mention du bot reste ce qu'il était
+    i, _ = correct_intent("pourquoi les pingouins ont-ils des ailes ?", "CHITCHAT", {})
+    assert i == "CHITCHAT"

@@ -66,3 +66,45 @@ def test_ops_and_error_paths(monkeypatch):
     monkeypatch.setattr(it, "get_graph", boom)
     d = it.derive_graph("moise")
     assert not d["ok"]
+
+
+def test_deduce_membership_inclusion(monkeypatch):
+    """« les X sont des Y ? » quand X est un ensemble : la clôture subset répond."""
+    g = {
+        "subsets": {("gribouis", "felin"), ("felin", "mammifere")},
+        "instances": set(),
+        "set_ops": set(),
+        "decls": set(),
+        "pairs": set(),
+    }
+    monkeypatch.setattr(it, "get_graph", lambda uid: g)
+    d = it.deduce_membership("moise", "gribouis", "Mammifère")
+    assert d["ok"] and d["belongs"] is True
+    # pas entaillé : gribouï ⊆ félin ne donne pas gribouï ⊆ chien
+    d2 = it.deduce_membership("moise", "gribouis", "chien")
+    assert d2["belongs"] is False
+
+
+def test_deduce_membership_negation_subset(monkeypatch):
+    g = {
+        "subsets": {("a", "b")},
+        "instances": set(),
+        "set_ops": set(),
+        "decls": set(),
+        "pairs": set(),
+        "negatives": {("not_subset", "a", "c")},
+    }
+    monkeypatch.setattr(it, "get_graph", lambda uid: g)
+    d = it.deduce_membership("moise", "a", "c")
+    assert d["ok"] and d["belongs"] is False and d["negated"] is True
+
+
+def test_norm_sans_accent_ni_majuscule():
+    """é/è/ê → e, casse oubliée : « équidé » == « equide » == « Equidé »."""
+    from core.relations_store import norm_symbol
+
+    assert norm_symbol("Équidés") == norm_symbol("equide") == norm_symbol("équidé")
+    assert norm_symbol("Herissons") == norm_symbol("hérissons")
+    import input.parse_guard as pg
+
+    assert pg.singularize("Équidés") == "Equide"  # casse préservée pour l'affiche

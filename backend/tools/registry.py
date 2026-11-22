@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from memory.create_memory import create_memory
+from memory.conflicts import resolve_conflict
 from memory.recall_memory import recall_memory
 from tools.document_tools import (
     list_documents_tool,
@@ -41,6 +42,15 @@ from tools.sysmon import system_snapshot as _system_snapshot
 def system_stats(user_id: str = "") -> dict:
     """État de la machine — wrapper : dispatch injecte user_id (non utilisé)."""
     return _system_snapshot()
+
+
+def journal_causal(user_id: str = "") -> dict:
+    """Journal causal — règles (confiance), prédictions (verdict), actions."""
+    from causality.engine import journal as _causal_journal
+
+    return _causal_journal(user_id=user_id or "moise")
+
+
 from tools.inference_tools import (
     assert_instance,
     assert_negative,
@@ -71,6 +81,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "assert_pair": assert_pair,
     "assert_rule": assert_rule,
     "assert_negative": assert_negative,
+    "resolve_conflict": resolve_conflict,
     "quant_query": quant_query,
     "compute_arith": compute_arith,
     "assert_tool_trigger": assert_tool_trigger,
@@ -96,6 +107,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "mcp_list": mcp_list,
     "mcp_call": mcp_call,
     "system_stats": system_stats,
+    "journal_causal": journal_causal,
 }
 
 
@@ -119,6 +131,7 @@ TOOL_META: dict[str, str] = {
     "assert_pair": "Ajouter une paire (a, b) à une relation",
     "assert_rule": "Règle si/alors (tous les X sont Y, sauf Z)",
     "assert_negative": "Négation explicite (x ∉ A, A ⊄ B)",
+    "resolve_conflict": "Trancher un conflit de mémoire depuis la conversation (« garde X » / « c'est faux, X »)",
     "quant_query": "Quantificateurs ∃ / ∀ / cardinal sur un ensemble",
     "compute_arith": "Calcul arithmétique sûr (+ − × ÷ % **)",
     "assert_tool_trigger": "Lier un sujet à un outil (« quand je parle de X, cherche sur le web »)",
@@ -144,6 +157,7 @@ TOOL_META: dict[str, str] = {
     "mcp_list": "Lister les serveurs MCP configurés et leurs outils",
     "mcp_call": "Exécuter un outil d'un serveur MCP",
     "system_stats": "État de la machine (CPU, RAM, disque, charge)",
+    "journal_causal": "Journal causal — règles, prédictions (verdict), actions en attente",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")

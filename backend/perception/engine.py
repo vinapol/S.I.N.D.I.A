@@ -29,6 +29,11 @@ _METRIQUES = (
 
 TTL_JOURS = int(os.getenv("PERCEPTION_TTL_JOURS", "7"))
 
+# Les faits capteur portent sur le programme (la machine backend), pas sur
+# l'utilisateur : écrits dans un espace système pour ne jamais polluer le
+# recall personnel (« qu'as-tu retenu de moi ? ») ni la mémoire de Moïse.
+SYSTEM_USER_ID = os.getenv("PERCEPTION_SYSTEM_USER_ID", "sindia-system")
+
 
 def anomalies_de(snapshot: dict, seuils: dict | None = None) -> list[dict]:
     """Logique pure : liste des métriques au-dessus de leur seuil déclaratif."""
@@ -142,7 +147,7 @@ def collect_machine(
             rep = create_memory(
                 content=f"anomalie machine : {detail}",
                 tags=["perception", "machine"],
-                user_id=user_id,
+                user_id=SYSTEM_USER_ID,
                 source=f"capteur:{capteur}",
             )
             if rep.get("ok"):

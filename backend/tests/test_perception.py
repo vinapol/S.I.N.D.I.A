@@ -123,6 +123,9 @@ def test_collect_machine_anomalie_ecrit_un_fait_capteur(capteur_env):
     assert rep["anomalies"][0]["metrique"] == "ram_pct"
     assert len(faits) == 1
     assert faits[0]["source"] == "capteur:machine"
+    # faits système : jamais dans l'espace de l'utilisateur (recall personnel)
+    assert faits[0]["user_id"] == engine.SYSTEM_USER_ID
+    assert faits[0]["user_id"] != "moise"
     assert "ram_pct" in faits[0]["content"]
     assert "perception" in faits[0]["tags"]
 

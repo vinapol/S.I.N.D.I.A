@@ -13,12 +13,13 @@ Tous les symboles passent par norm_symbol (casefold).
 from __future__ import annotations
 
 from db import get_connection
+from core.infer_symbols import sans_accents
 from graph.store import vers_neo4j
 
 
 def norm_symbol(s: str) -> str:
-    """Strip + casefold + singulier FR naïf (chats→chat, oiseaux→oiseau)."""
-    t = s.strip().casefold()
+    """Strip + casefold + sans accent + singulier FR naïf (chats→chat, équidés→equide)."""
+    t = sans_accents(s).strip().casefold()
     if len(t) > 4 and t.endswith("eaux"):
         return t[:-1]
     if len(t) > 4 and t.endswith("aux"):

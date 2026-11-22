@@ -88,9 +88,9 @@ def test_guard_tous_verbe_ent():
     i, p = correct_intent("tous les oiseaux volent", "CHITCHAT", {})
     assert i == "ASSERT_RULE" and p["condition"] == "oiseau", (i, p)
 
-    # inclusion classique sans exception : reste un ⊆
+    # inclusion classique sans exception : copule au chat → mémoire Phase 2
     i, _ = correct_intent("tous les chats sont des mammifères", "ASSERT_SUBSET", {})
-    assert i == "ASSERT_SUBSET"
+    assert i == "REMEMBER"
 
 
 def test_assert_rule_and_deduce_via_rules():

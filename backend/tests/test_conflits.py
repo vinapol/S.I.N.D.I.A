@@ -83,7 +83,7 @@ def test_signature_verbe_plein():
 def test_signature_differend_explicite():
     sig = signature("poisson ≠ mammifère")
     assert sig["polarite"] is False
-    assert sig["sujet"] == "poisson" and sig["objet"] == "mammifère"
+    assert sig["sujet"] == "poisson" and sig["objet"] == "mammifere"
 
 
 def test_signature_none_sur_texte_non_structure():

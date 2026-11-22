@@ -1,8 +1,10 @@
 """Reformulation des résultats tools.
 
-Deux voies :
+Trois voies :
 - tools « données » (listes, ajouts, erreurs) → narration 100 % déterministe
   (template généré en code : aucune invention possible, zéro latence LLM) ;
+- tools d'assertion (assert_*, create_memory) → confirmation template, sans
+  LLM : le prior du modèle ne doit jamais corriger une croyance utilisateur ;
 - le reste → LLM (qwen2.5:7b), dont la sortie passe un VÉRIFICATEUR en code pur
   qui compare les chiffres cités au JSON du résultat (le 2e agent sans GPU).
 """
@@ -139,7 +141,120 @@ def _template_reply(task: str, result: dict[str, Any]) -> str | None:
             f"({result.get('ram_used_gib')}/{result.get('ram_total_gib')} Gio), "
             f"disque {result.get('disk_pct')} %, charge(5 min) {result.get('load5')}."
         )
+    if task == "resolve_conflict":
+        gagnant = str(result.get("gagnant") or "").strip()
+        retire = [str(r).strip() for r in (result.get("retire") or []) if str(r).strip()]
+        base = f"Tranché — « {gagnant} » reste en mémoire"
+        if retire:
+            virgules = " ; ".join(f"« {x} »" for x in retire)
+            base += f", {virgules} rétracté{'s' if len(retire) > 1 else ''}"
+        return base + "."
+    if task == "journal_causal":
+        d = result.get("data") or {}
+        if not isinstance(d, dict):
+            return None
+        regles = d.get("regles") or []
+        preds = d.get("predictions") or []
+        actions = d.get("actions") or []
+        if not regles and not preds and not actions:
+            return (
+                "Journal causal vide : aucune règle, prédiction ni action "
+                "en attente."
+            )
+        parts = []
+        for r in regles[:5]:
+            cond = f"{r.get('metrique')} {r.get('op')} {r.get('seuil')}"
+            if r.get("action_kind") == "predire":
+                act = f"prédire « {r.get('prediction')} »"
+            elif r.get("action_kind") == "tool":
+                act = f"lancer l'outil {r.get('tool_name')}"
+            else:
+                act = f"événement « {r.get('evenement')} »"
+            etat = "active" if r.get("active") else "inactive"
+            parts.append(
+                f"si {cond} → {act} ({etat}, confiance {r.get('confiance')})"
+            )
+        for p in preds[:3]:
+            verdict = str(p.get("verdict") or "en attente de vérification")
+            parts.append(f"prédiction « {p.get('contenu')} » — {verdict}")
+        if actions:
+            n_act = len(actions)
+            parts.append(
+                f"{n_act} action{'s' if n_act > 1 else ''} en attente d'approbation"
+            )
+        return "Chaîne causale : " + "; ".join(parts) + "."
     return None
+
+
+_OP_FR = {
+    "union": "la réunion de",
+    "intersection": "l'intersection de",
+    "difference": "la différence entre",
+    "product": "le produit de",
+}
+
+
+def _assert_reply(task: str, result: dict[str, Any]) -> str:
+    """Narration déterministe des tools d'assertion.
+
+    Une assertion est stockée par défaut dans le graphe d'utilisateur — jamais
+    arbitée par le prior du LLM : c'est le conflit (Phase 2) qui tranche.
+    """
+    known = bool(result.get("already_known"))
+    deja = "Je le savais déjà —" if known else "C'est noté —"
+
+    if task == "assert_subset":
+        base = f"{deja} {result.get('child')} est classé dans {result.get('parent')}."
+    elif task == "assert_instance":
+        base = f"{deja} {result.get('element')} fait partie de {result.get('set_name')}."
+    elif task == "assert_set_op":
+        op = _OP_FR.get(result.get("op"), result.get("op", "?"))
+        base = f"{deja} {result.get('result')} est {op} {result.get('left')} et {result.get('right')}."
+    elif task == "assert_relation":
+        base = f"{deja} la relation {result.get('name')} va de {result.get('domain')} vers {result.get('codomain')}."
+    elif task == "assert_pair":
+        base = f"{deja} {result.get('left_el')} et {result.get('right_el')} sont liés par {result.get('rel_name')}."
+    elif task == "assert_negative":
+        kind = result.get("kind")
+        base = (
+            f"{deja} {result.get('left_el')} ne fait pas partie de {result.get('right_el')}."
+            if kind == "not_instance"
+            else f"{deja} {result.get('left_el')} n'est pas classé dans {result.get('right_el')}."
+        )
+    elif task == "assert_rule":
+        if result.get("condition"):
+            sauf = f", sauf {result['exception']}" if result.get("exception") else ""
+            base = f"{deja} tout ce qui est {result.get('condition')} est {result.get('conclusion')}{sauf}."
+        else:
+            base = "Règle enregistrée — elle s'appliquera automatiquement."
+    elif task == "assert_tool_trigger":
+        base = f"{deja} quand on parle de {result.get('condition')}, j'utiliserai l'outil {result.get('tool_name')}."
+    elif task == "create_memory":
+        data = result.get("data") or {}
+        content = str(data.get("content") or "").strip()
+        base = f"C'est noté : « {content} »."
+        if result.get("conflits"):
+            base += " Il entre en conflit avec un fait antérieur — il est en attente de tranchage."
+    else:
+        return "C'est noté."
+    return base
+
+
+# Tools d'assertion : l'écriture est confirmée par template, jamais par le LLM
+# (le prior du modèle corrige sinon l'utilisateur au lieu de stocker).
+ASSERT_TOOLS = frozenset(
+    {
+        "assert_subset",
+        "assert_instance",
+        "assert_set_op",
+        "assert_relation",
+        "assert_pair",
+        "assert_negative",
+        "assert_rule",
+        "assert_tool_trigger",
+        "create_memory",
+    }
+)
 
 
 _NUMBER_RE = re.compile(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?")
@@ -155,6 +270,8 @@ TEMPLATE_TOOLS = {
     "list_documents",
     "mcp_list",
     "system_stats",
+    "resolve_conflict",
+    "journal_causal",
 }
 
 
@@ -212,6 +329,11 @@ def narrate(
         t = _template_reply(task, result)
         if t is not None:
             return t
+
+    # Tools d'assertion : confirmation template (jamais de voie LLM — le prior
+    # du modèle « corrigerait » l'utilisateur au lieu de confirmer l'écriture)
+    if task in ASSERT_TOOLS:
+        return _assert_reply(task, result)
 
     client, model = client_for("chitchat")
     payload = {

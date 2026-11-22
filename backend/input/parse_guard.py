@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from core.infer_symbols import sans_accents
 from input.dates_fr import extract_date, strip_date_expr
 
 _REMEMBER_RE = re.compile(
@@ -22,6 +23,10 @@ _SUBSET_RE = re.compile(
 )
 _DEDUCE_RE = re.compile(
     r"(?i)^\s*est[- ]ce\s+que\s+(.+?)\s+est\s+(?:un|une|des)?\s*(.+?)\s*\??\s*$"
+)
+# Question d'inclusion plurielle : « est-ce que les X sont des Y ? »
+_QUESTION_SUBSET_RE = re.compile(
+    r"(?i)^\s*est[- ]ce\s+que\s+les\s+(.+?)\s+sont\s+(?:des|de\s+la|du)\s+(.+?)\s*\?\s*$"
 )
 # Question d'appartenance sans « est-ce que » : « le canari est un oiseau ou pas ? »
 _QUESTION_DEDUCE_RE = re.compile(
@@ -118,7 +123,9 @@ _SHEET_READ_VERB_RE = re.compile(r"(?i)\b(lis|lire|ouvre|affiche|montre|consulte
 
 
 def singularize(s: str) -> str:
-    t = (s or "").strip()
+    """Sans accent + strip + singulier FR naïf (casse préservée, casse basse
+    appliquée plus tard par norm_symbol côté graphe)."""
+    t = sans_accents(s).strip()
     if len(t) > 4 and t.endswith("eaux"):
         return t[:-1]
     if len(t) > 4 and t.endswith("aux"):
@@ -140,18 +147,45 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
     out = dict(payload)
     msg = message or ""
 
+    # Négation hallucinée : le parseur a la main lourde sous charge — une
+    # ASSERT_*_NÉGATIVE sans marque de négation repasse par le chemin copule.
+    if intent == "ASSERT_NEGATIVE" and not re.search(
+        r"(?i)\b(ne|pas|jamais|≠|aucun|ni)\b", out.get("content") or msg
+    ):
+        if _SUBSET_RE.match(msg):
+            intent = "ASSERT_SUBSET"
+        elif _INSTANCE_RE.match(msg):
+            intent = "ASSERT_INSTANCE"
+        else:
+            intent = "CHITCHAT"
+        for k in ("kind", "left_el", "right_el"):
+            out[k] = None
+
     if (
         msg.rstrip().endswith("?")
         and intent in {"CHITCHAT", "ASSERT_INSTANCE", "ASSERT_SUBSET"}
     ):
-        m = _QUESTION_DEDUCE_RE.match(msg.strip())
-        if m and not m.group(1).lower().startswith(_INTERROGATIVES):
-            out["element"] = _strip_deduce_noise(m.group(1))
-            out["set_name"] = _strip_deduce_noise(m.group(2))
+        # Question plurielle (« est-ce que les X sont des Y ? ») : inclusion
+        # d'ensembles, jamais une assertion (item interrogatif ≠ croyance).
+        m_sub = _QUESTION_SUBSET_RE.match(msg.strip())
+        if m_sub:
+            out["element"] = singularize(_strip_deduce_noise(m_sub.group(1)))
+            out["set_name"] = singularize(_strip_deduce_noise(m_sub.group(2)))
             if out["element"] and out["set_name"]:
                 intent = "DEDUCE"
                 out["query"] = None
                 out["content"] = None
+                out["child"] = None
+                out["parent"] = None
+        elif intent != "DEDUCE":
+            m = _QUESTION_DEDUCE_RE.match(msg.strip())
+            if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+                out["element"] = _strip_deduce_noise(m.group(1))
+                out["set_name"] = _strip_deduce_noise(m.group(2))
+                if out["element"] and out["set_name"]:
+                    intent = "DEDUCE"
+                    out["query"] = None
+                    out["content"] = None
 
     if _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
         intent = "REMEMBER"
@@ -208,6 +242,55 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         "READ_LOCAL_FILE", "LIST_FILES",
     }:
         intent, out = _catch_drive_sheets(msg, intent, out)
+
+    # Copule énoncée au chat → MÉMOIRE (Phase 2/2bis), jamais une écriture
+    # graphe directe : c'est la détection de conflit (badge + Trancher) et la
+    # file « À valider » (auto-alimentation) qui décident de la croyance.
+    # Les ASSERT_* restent les outils déterministes (API, chaînes, fill).
+    if intent in {"ASSERT_SUBSET", "ASSERT_INSTANCE"} and not msg.rstrip().endswith("?"):
+        intent = "REMEMBER"
+        out["content"] = msg
+        out["query"] = None
+        for k in ("child", "parent", "element", "set_name"):
+            out[k] = None
+
+    # Tranchage conversationnel d'un conflit (Phase 2) : « garde les oiseaux »,
+    # « c'est vrai, ... », « c'est faux, ... », « je corrige : ... ». Ancré en
+    # tête de message pour éviter les faux positifs ; les « retiens que » /
+    # « note que » restent de la mémoire ordinaire.
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL"} and not _REMEMBER_RE.search(msg):
+        if re.match(
+            r"(?i)^\s*(?:garde[sz]?\b|gardons\b|on\s+retient\b|"
+            r"c['’]est\s+vrai\b|je\s+confirme\b)",
+            msg,
+        ):
+            mode = "garde"
+        elif re.match(
+            r"(?i)^\s*(?:c['’]est\s+(?:faux|pas\s+vrai)|pas\s+vrai\b|"
+            r"je\s+corrige\b|[ée]vid?amment\s+non\b|r[ée]tract\w+|annul\w+)",
+            msg,
+        ):
+            mode = "retire"
+        else:
+            mode = None
+        if mode:
+            intent = "TRANCHER"
+            out["content"] = msg
+            out["query"] = None
+            out["mode"] = mode
+
+    # « pourquoi tu me parles de X ? » → journal causal : la chaîne
+    # causes/règles/prédictions est la seule vraie réponse (Phase 4).
+    # Sans filtre d'intent : le fallback LLM (« précisez votre requête »)
+    # sortait quand le classifieur ratait CHITCHAT/RECALL — le pattern
+    # explicite (^pourquoi + verbe parler) est assez précis pour
+    # écraser n'importe quel intent entrant.
+    if re.match(
+        r"(?i)^\s*pourquoi\b", msg
+    ) and re.search(r"(?i)\b(parles?|parlez|mentionnes?|dis|parle[sz]?)\b", msg):
+        intent = "JOURNAL_CAUSAL"
+        for k in ("content", "query", "child", "parent", "element", "set_name"):
+            out[k] = None
 
     out = _force_set_symbols(msg, intent, out)
     return intent, out

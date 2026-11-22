@@ -1,5 +1,7 @@
 """Symboles canoniques pour paires et opérations d'ensembles."""
 
+import unicodedata
+
 OPS = frozenset({"union", "intersection", "difference", "product"})
 
 OP_GLYPH = {
@@ -8,6 +10,19 @@ OP_GLYPH = {
     "difference": "∖",
     "product": "×",
 }
+
+
+def sans_accents(s: str) -> str:
+    """NFD + suppression des diacritiques : équidé → equide, Éqidés → Eqides.
+
+    Un symbole canonique ne porte jamais d'accent : sans ça, « équide »
+    et « equide » seraient deux ensembles distincts du graphe.
+    """
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFD", s or "")
+        if not unicodedata.combining(c)
+    )
 
 
 def pair_symbol(a: str, b: str) -> str:

@@ -109,4 +109,5 @@ def test_guard_trigger_agenda():
 
 def test_guard_trigger_pas_de_phrase_flag():
     i, _ = correct_intent("les chats sont des mammifères", "ASSERT_SUBSET", {})
-    assert i == "ASSERT_SUBSET"
+    # copule au chat → mémoire Phase 2 (conflit + candidates), pas du graphe direct
+    assert i == "REMEMBER"

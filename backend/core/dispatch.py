@@ -50,7 +50,8 @@ _BROAD_RECALL = re.compile(r"(?i)\b(souviens|rappelle[- ]?moi|de quoi|mémoire)\
 
 
 def _relevant_rows(rows: list, query: str) -> list:
-    """Faits mémoire partageant au moins un token avec la requête."""
+    """Faits mémoire partageant au moins un token avec la requête, ou déjà
+    scorés sémantiquement par le RAG (recall_memory pré-filtre à 0.4)."""
     tokens = {
         t for t in re.split(r"\W+", (query or "").casefold()) if len(t) > 2
     }
@@ -59,6 +60,12 @@ def _relevant_rows(rows: list, query: str) -> list:
     out = []
     for r in rows:
         if isinstance(r, dict):
+            try:
+                if float(r.get("score") or 0.0) >= 0.4:
+                    out.append(r)
+                    continue
+            except ValueError:
+                pass
             words = set(re.split(r"\W+", (r.get("content") or "").casefold()))
             if tokens & words:
                 out.append(r)
@@ -110,9 +117,9 @@ def _already_known(task: str, args: dict) -> bool | None:
     if not d.get("ok"):
         return None
     if task == "assert_instance":
-        known = {tuple(r) for r in d.get("instances") or []}
+        known = {tuple(map(norm_symbol, r)) for r in d.get("instances") or []}
     else:
-        known = {tuple(r) for r in d.get("subsets") or []}
+        known = {tuple(map(norm_symbol, r)) for r in d.get("subsets") or []}
     return (element, target) in known
 
 
@@ -256,7 +263,7 @@ def _graph_context(user_id: str, message: str) -> list[dict]:
         return []
 
     def relevant(row) -> bool:
-        return any(s in tokens for s in row)
+        return any(norm_symbol(s) in tokens for s in row)
 
     lines = [
         {"content": f"{el} est un(e) {s} (vérifié par le graphe)"}

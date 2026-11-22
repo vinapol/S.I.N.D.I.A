@@ -108,7 +108,7 @@ def test_already_known_skips_write(fake_env):
     )
     assert out["already_known"] is True
     assert out["ok"] is True
-    assert out["element"] == "félix"
+    assert out["element"] == "felix"  # symboles normalisés (sans accents)
     assert fake_env == []  # aucun tool exécuté
 
 
@@ -119,7 +119,7 @@ def test_already_known_subset(fake_env):
         "les chats sont des mammifères",
     )
     assert out["already_known"] is True
-    assert (out["child"], out["parent"]) == ("chat", "mammifère")
+    assert (out["child"], out["parent"]) == ("chat", "mammifere")
     assert fake_env == []
 
 

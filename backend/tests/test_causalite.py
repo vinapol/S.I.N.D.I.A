@@ -243,6 +243,27 @@ def test_evaluer_declenche_evenement(monkeypatch):
     assert faits[0]["source"] == "inference:regle"
 
 
+def test_evaluer_evenement_deduplique(monkeypatch):
+    """Le fait événement déjà actif n'est pas réécrit : updated_at touché."""
+    monkeypatch.setattr(
+        "memory.create_memory.create_memory",
+        lambda **kw: pytest.fail("fait identique actif : pas de réécriture"),
+    )
+    c = SequenceConn([
+        [regle()],                # SELECT causal_rules
+        [{"anomalie": True}],     # SELECT dernières mesures
+        [{"id": "f-1"}],          # SELECT fait identique encore actif
+        None,                     # UPDATE facts (touch updated_at)
+        None,                     # UPDATE causal_rules
+        [],                       # SELECT predictions
+    ])
+    monkeypatch.setattr(engine, "get_connection", lambda: c)
+    out = engine.evaluer("moise", [{"metrique": "ram_pct", "valeur": 95}],
+                         clock=HorlogeFigee(NOW))
+    d = out["declenchements"][0]
+    assert d["action"] == "evenement" and d["ok"] and d["deduplique"]
+
+
 def test_evaluer_laisse_tranche_si_pas_d_anomalie(monkeypatch):
     monkeypatch.setattr("memory.create_memory.create_memory",
                         lambda **kw: pytest.fail("ne doit pas être appelé"))

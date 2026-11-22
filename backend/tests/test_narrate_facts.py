@@ -102,3 +102,98 @@ def test_chitchat_non_verifie(monkeypatch):
     )
     out = n.narrate("on se voit à quelle heure ?", task=None, result=DRIVE_OK)
     assert out == libre
+
+
+def test_assert_tools_sans_llm(monkeypatch):
+    """Une assertion est confirmée par template : le LLM ne vote jamais."""
+
+    def boom(*a, **k):
+        raise AssertionError("client LLM appelé pour un tool d'assertion")
+
+    monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
+    out = n.narrate(
+        "les penguins sont des mammifères",
+        task="assert_subset",
+        result={"ok": True, "relation": "subset", "child": "penguin", "parent": "mammifère"},
+    )
+    assert "penguin" in out and "mammifère" in out
+    assert "oiseau" not in out and "pas" not in out
+
+
+def test_assert_deja_connu(monkeypatch):
+    out = n.narrate(
+        "les penguins sont des mammifères",
+        task="assert_subset",
+        result={"ok": True, "child": "penguin", "parent": "mammifère", "already_known": True},
+    )
+    assert "déjà" in out
+
+
+def test_create_memory_template(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("client LLM appelé pour create_memory")
+
+    monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
+    out = n.narrate(
+        "note que j'ai démenagé à Lyon",
+        task="create_memory",
+        result={"ok": True, "data": {"content": "habite à Lyon", "id": "f1"}, "conflits": []},
+    )
+    assert "habite à Lyon" in out
+    assert "conflit" not in out
+
+    out2 = n.narrate(
+        "note un truc",
+        task="create_memory",
+        result={"ok": True, "data": {"content": "x", "id": "f2"}, "conflits": ["f1"]},
+    )
+    assert "conflit" in out2
+
+
+def test_resolve_conflict_template(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("client LLM appelé pour un tranchage")
+
+    monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
+    out = n.narrate(
+        "garde les oiseaux",
+        task="resolve_conflict",
+        result={
+            "ok": True,
+            "mode": "garde",
+            "gagnant": "les penguins sont des oiseaux",
+            "retire": ["les penguins sont des mammifères"],
+        },
+    )
+    assert out.startswith("Tranché")
+    assert "oiseaux" in out and "mammifères" in out and "rétracté" in out
+
+
+def test_template_journal_causal():
+    """Le journal causal est narré en template, sans LLM."""
+    from input.narrate import _template_reply
+
+    out = _template_reply(
+        "journal_causal",
+        {
+            "data": {
+                "regles": [{
+                    "metrique": "cpu_pct", "op": ">", "seuil": 5,
+                    "action_kind": "evenement",
+                    "evenement": "charge detectee sur le serveur",
+                    "active": True, "confiance": 0.85,
+                }],
+                "predictions": [{
+                    "contenu": "la ram repassera sous 1 %",
+                    "verdict": "FAUSSE",
+                }],
+                "actions": [],
+            }
+        },
+    )
+    assert out and out.startswith("Chaîne causale :")
+    assert "cpu_pct > 5" in out and "confiance 0.85" in out
+    assert "FAUSSE" in out
+    assert _template_reply("journal_causal", {"data": {}}).startswith(
+        "Journal causal vide"
+    )

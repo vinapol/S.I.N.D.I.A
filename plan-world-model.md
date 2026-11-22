@@ -4,6 +4,29 @@ Cible : noyau vérifiable — état symbolique + perception + langage + mains.
 Ordre retenu : temps → sources/conflits → perception → causalité → stockage graphe.
 Discuté et validé par Moïse le 21/11/2026. Exécution en cours.
 
+## Vision — où on en est réellement (22/11/2026)
+Pour l'instant on ne construit que les FONDEMENTS, pas encore un world model :
+faits datés et audités, révision de croyances, déduction symbolique prouvée,
+boucle perception/causalité avec verdicts. C'est le squelette sur lequel un
+vrai world model peut pousser, mais il faudra du temps pour l'améliorer.
+
+La marche suivante, après Phases 6-7, n'est PAS plus de règles écrites à la
+main : c'est que les règles viennent des mesures — apprendre les transitions
+observées (fréquences, durées, « cpu monte ~10 min après tel job »), les
+proposer comme candidates causales et les faire accepter par l'humain, sur le
+même schéma que les candidates de relations (Phase 2bis) étendu à la
+causalité. Un world model apprend la dynamique ; les Phases actuelles bâtissent
+l'état interne vérifiable qui la rendra auditable. Rester patient et incrémental :
+rien de ce qui précède ne sera jeté, chaque couche est réutilisable telle quelle.
+
+Pour mémo, l'échelle actuelle du déterminisme conversationnel : 35 intents
+pattern-matching codés (MEMBER, REMEMBER, RECALL, ASSERT_*, DEDUCE, TRANCHER,
+JOURNAL_CAUSAL, outils fichiers/web/agenda/mail…) routés de façon déterministe
+dans `parse_guard` + `dispatch` — pas de LLM dans le chemin ; tout le reste
+part au LLM. C'est voulu à ce stade : le routage explicite garantit des chemins
+testables et audités ; l'élargissement se fera en ajoutant des intents
+pattern-matching (Phase 6), pas en remplaçant le LLM.
+
 ## Phase 0 — Sémantique commune (½ session, avant tout code)
 Décisions figées avant écrire :
 - Fait = assertion universelle (pas de date de mort par défaut).
@@ -38,6 +61,10 @@ Implémenté :
 - API : GET /memory/facts?conflit=true ; POST /memory/facts/resolve.
 - UI : badge « conflit » + bouton « Trancher » sur FactRow (FactRowView).
 - Tests : tests/test_conflits.py (18) ; suite complète 207 passed.
+- Tranchage conversationnel (22/11) : « garde X » / « c'est vrai, X » /
+  « c'est faux, X » / « je corrige : X » → intent TRANCHER → tool
+  `resolve_conflict` (100 % déterministe : repérage par mots communs, puis
+  `resolve_fact`). Le badge/bouton de l'onglet Mémoire reste disponible.
 **Critère fin :** vérifié en live — « les dauphins sont des mammifères »
 après « les dauphins sont des poissons » met les deux en conflit, l'inférence
 (recall) ne lit que le gagnant, le trancher rétracte le perdant et abaisse
@@ -58,6 +85,10 @@ la confiance de sa source ; l'historique reste consultable.
   accept → subset zebra ⊆ equide écrit dans le graphe. (Faits de test supprimés.)
 - Règle respectée : les négations ne génèrent pas de candidats (elles passent
   par assert_negative) ; aucune écriture graphe hors validation.
+- Précision (22/11) : au chat, une copule énoncée (« les X sont des Y »,
+  « le X est un Y ») passe par la MÉMOIRE (conflit + candidates) — jamais par
+  une écriture graphe directe. Les tools assert_* restent les écrits
+  déterministes réservés à l'API, aux chaînes et au fill_relations.
 
 ## Phase 3 — Perception (boucle capteurs) — FAIT (21/11/2026)
 Implémenté :
@@ -145,6 +176,13 @@ Implémenté :
   now + delai_s (loupe initiale : prédiction née déjà échue).
 **Critère fin :** vérifié en live (voir ci-dessus).
 
+- Critère fin Phase 4 : vérifié en live ; parité mobile FAIT (22/11/2026) —
+  onglet « Causalité » du drawer (app/src/app/causalite.tsx) : file d'actions
+  « À valider » (typing + rejeter, poll 5 s, pull-to-refresh) + journal
+  règles (confiance) et prédictions (verdict) ; client.ts : getCausalJournal,
+  getPendingActions, decideAction ; composants ActionRow/RuleRow/PredictionRow
+  (un dossier + .styles.ts chacun). tsc + expo lint verts.
+
 ## Phase 5 — Stockage graphe (Neo4j) — FAIT (22/11/2026), bascule en attente de décision
 Implémenté :
 - Neo4j 6.4.1 : container réparé (mot de passe ≥ 8 car. : `neo4j/sindia2026`,
@@ -183,11 +221,35 @@ causales natives. À trancher avec Moïse (« nous aviserons après »).
 
 ## Phase 6 — Boucle exposée (langage + UI)
 - Narration : « j'ai observé…, j'avais prédit…, vérifié/contraires », traces.
+  Traces horaires à rendre matures (remarque 22/11/2026) : la narration des
+  observations doit porter l'horodatage (« il y a 10 min », « à 17h48 ») et
+  signaler l'absence de fait dans la plage demandée (« ce matin » sans fait
+  matinal) au lieu de répondre avec des faits hors plage.
 - Outils question : « qu'as-tu observé depuis hier ? », « pourquoi X ? »
   (chaîne causal consultable faits → règles → perception).
 - Panneau « Journal » front : perceptions, prédictions, verdicts, actions.
 
 ## Transverses et non-goals
+- Normalisation canonique des symboles (22/11/2026) : toute écriture/lecture
+  dans les tables relation_* passe par `norm_symbol` (core/relations_store.py)
+  — sans accents (unicodedata NFD), en minuscules, avec pluriel naïf réduit
+  (oiseaux→oiseau, equides→equide…). « équidé », « Equide » et « equide » sont
+  le même symbole ; les questions déductives sont singularisées au même titre.
+  Les textes libres (mémoire, conversations) gardent leurs accents : seuls les
+  symboles du graphe sont canonisés. Migration 0006_normalisation.sql rejouable.
+- Horodatage relations (22/11/2026) : `created_at` (migration 0007) sur les
+  8 tables relation_* — trace l'acquisition, au niveau column DEFAULT donc
+  zéro changement dans les stores. Les relations restent hors `facts` : la
+  mémoire est la source des textes libres, le graphe est une source séparée
+  déjà exposée au recall via `_graph_context` (source=graphe) — dupliquer
+  créerait deux porteurs de vérité à concilier.
+- Anti-pollution mémoire (22/11/2026) : un règle `evenement` ne duplique plus
+  le fait tant qu'il reste actif — causality/engine rafraîchit `updated_at`
+  (`deduplique: true`) au lieu de réécrire ; mêmes contenus rétractés en base.
+- Cloisonnement faits capteur (22/11/2026) : les faits « anomalie machine »
+  sont écrits sous `user_id=sindia-system` (env PERCEPTION_SYSTEM_USER_ID) —
+  jamais dans la mémoire de l'utilisateur ; le recall personnel ne voit plus
+  les anomalies (elles restent dans le journal `mesures` + onglet Système).
 - parse_guard (dette 1) : FAIT (21/11/2026) — satisfaite par construction
   en Phase 3 (capteurs → écriture directe, zéro LLM) ; rappel : la dette 3
   (refacto tools) FAIT le 21/11/2026.

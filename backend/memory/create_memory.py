@@ -17,6 +17,12 @@ def create_memory(
     valid_from: datetime | None = None,
     valid_until: datetime | None = None,
 ) -> dict:
+    if confiance is None:
+        confiance = 1.0
+    if not source:
+        source = "user"
+    if tags is None:
+        tags = []
     if not 0.0 <= float(confiance) <= 1.0:
         return {"ok": False, "error": "confiance doit être entre 0.0 et 1.0"}
     conn = get_connection()

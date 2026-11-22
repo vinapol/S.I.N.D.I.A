@@ -272,3 +272,93 @@ export async function decideRelationCandidate(
   if (!res.ok) throw err(res, "échec de la décision");
   return res.json();
 }
+
+// ---------------------------------------------------------------- Phase 4 : causalité
+
+export type CausalRegle = {
+  id: string;
+  declencheur: string;
+  metrique: string;
+  op: string;
+  seuil: number;
+  periodes: number;
+  action_kind: "evenement" | "tool" | "predire";
+  evenement: string | null;
+  tool_name: string | null;
+  prediction: string | null;
+  delai_s: number | null;
+  confiance: number;
+  active: boolean;
+  dernier_declenchement: string | null;
+  created_at: string;
+};
+
+export type CausalPrediction = {
+  id: string;
+  rule_id: string;
+  contenu: string;
+  echeance: string;
+  verdict: "correcte" | "fausse" | "indeterminee" | null;
+  verifie_at: string | null;
+  created_at: string;
+};
+
+export type CausalAction = {
+  id: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  statut: "pending" | "executed" | "rejected" | "erreur";
+  erreur: string | null;
+  rule_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+};
+
+export type CausalJournal = {
+  regles: CausalRegle[];
+  predictions: CausalPrediction[];
+  actions: CausalAction[];
+};
+
+/** GET /causality — journal : règles (confiance), prédictions, actions récentes. */
+export async function getCausalJournal(
+  opts: { user_id?: string } = {},
+): Promise<CausalJournal> {
+  const q = `user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}`;
+  const res = await fetch(`${API_BASE}/causality?${q}`);
+  if (!res.ok) throw err(res, "journal causal indisponible");
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "journal causal indisponible");
+  return data.data as CausalJournal;
+}
+
+/** GET /causality/actions — actions à effet sortant en attente de validation. */
+export async function getPendingActions(
+  opts: { user_id?: string } = {},
+): Promise<CausalAction[]> {
+  const q = `user_id=${encodeURIComponent(opts.user_id ?? DEFAULT_USER_ID)}`;
+  const res = await fetch(`${API_BASE}/causality/actions?${q}`);
+  if (!res.ok) throw err(res, "file d'actions indisponible");
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "file d'actions indisponible");
+  return data.data as CausalAction[];
+}
+
+/** POST /causality/actions/{id}/confirm|reject — tranche une action en file. */
+export async function decideAction(
+  actionId: string,
+  approuve: boolean,
+  opts: { user_id?: string } = {},
+) {
+  const action = approuve ? "confirm" : "reject";
+  const res = await fetch(
+    `${API_BASE}/causality/actions/${encodeURIComponent(actionId)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: opts.user_id ?? DEFAULT_USER_ID, approuve }),
+    },
+  );
+  if (!res.ok) throw err(res, "échec de la décision");
+  return res.json();
+}

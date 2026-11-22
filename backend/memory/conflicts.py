@@ -235,6 +235,8 @@ def resolve_fact(user_id: str, fact_id: str) -> dict:
             "data": {
                 "gagnant": str(winner["id"]),
                 "retractes": [str(loser["id"]) for loser in losers],
+                "gagnant_content": winner["content"],
+                "retractes_contents": [loser["content"] for loser in losers],
             },
         }
     except Exception as e:
@@ -242,3 +244,89 @@ def resolve_fact(user_id: str, fact_id: str) -> dict:
         return {"ok": False, "error": str(e)}
     finally:
         conn.close()
+
+
+# --- Tranchage conversationnel (le chat remplace le bouton de l'onglet Mémoire) ---
+
+_TRANCHE_STOP = frozenset(
+    {
+        "garde", "gardons", "retiens", "retient", "on", "que", "je", "corrige",
+        "c", "est", "ce", "vrai", "faux", "pas", "le", "la", "les", "un",
+        "une", "des", "en", "fait", "supprime", "annule", "invalide",
+    }
+)
+
+
+def _tranche_tokens(text: str) -> set[str]:
+    return {
+        singularize(w)
+        for w in re.findall(r"[a-zà-ÿ']+", (text or "").lower())
+        if singularize(w) not in _TRANCHE_STOP and len(w) > 1
+    }
+
+
+def conflits_en_attente(user_id: str) -> list[dict]:
+    """Faits vivants marqués en conflit (tranchage à faire)."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, content FROM facts
+            WHERE user_id = %s
+              AND conflit = TRUE
+              AND valid_until IS NULL
+            ORDER BY created_at DESC
+            """,
+            (user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows or []]
+
+
+def resolve_conflict(user_id: str, content: str, mode: str | None = None) -> dict:
+    """Tranche le conflit depuis une phrase du chat — 100 % déterministe.
+
+    Le fait qui partage le plus de mots avec `content` est repéré.
+    mode « garde » (défaut) : ce fait gagne. mode « retire » : il perd,
+    son rival vivant gagne. Lance ensuite resolve_fact (rétraction + pénalité).
+    """
+    m = (mode or "garde").strip().casefold()
+    if m not in {"garde", "retire"}:
+        return {"ok": False, "error": "mode ∈ {garde, retire}"}
+
+    facts = conflits_en_attente(user_id)
+    if len(facts) < 2:
+        return {
+            "ok": False,
+            "error": "aucun conflit en attente de tranchage",
+        }
+
+    mots = _tranche_tokens(content)
+    scored = [(len(mots & _tranche_tokens(f["content"])), f) for f in facts]
+    scored.sort(key=lambda t: t[0], reverse=True)
+    best_score, repere = scored[0]
+    if best_score == 0:
+        noms = " / ".join(f"« {f['content']} »" for f in facts[:4])
+        return {
+            "ok": False,
+            "error": f"dis lequel garder : {noms}",
+        }
+
+    if m == "garde":
+        gagnant = repere
+    else:
+        gagnant = scored[1][1]
+
+    res = resolve_fact(user_id, str(gagnant["id"]))
+    if not res.get("ok"):
+        return res
+    data = {k: v for k, v in (res.get("data") or {}).items()
+            if not k.endswith("_contents")}
+    return {
+        "ok": True,
+        "mode": m,
+        "gagnant": (res.get("data") or {}).get("gagnant_content"),
+        "retire": (res.get("data") or {}).get("retractes_contents") or [],
+        "data": data,
+    }

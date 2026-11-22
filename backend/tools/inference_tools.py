@@ -262,13 +262,18 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
         g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
         g.get("rules"), g.get("negatives"),
     )
-    hit = (element, set_name) in derived["instances"]
-    negated = (element, set_name) in derived.get("neg_instances", set())
+    # « les X sont des Y ? » : X peut être un ENSEMBLE (inclusion) et pas un
+    # élément — la clôture des subsets répond alors à la question.
+    sub_hit = element != set_name and (element, set_name) in derived["subsets"]
+    hit = sub_hit or (element, set_name) in derived["instances"]
+    negated = ((element, set_name) in derived.get("neg_instances", set())) or (
+        (element, set_name) in derived.get("neg_subsets", set())
+    )
     base = infer_all(
         g["subsets"], g["instances"], g["set_ops"], g["decls"], g["pairs"],
         None, g.get("negatives"),
     )
-    base_hit = (element, set_name) in base["instances"]
+    base_hit = sub_hit or (element, set_name) in base["instances"]
     return {
         "ok": True,
         "element": element,

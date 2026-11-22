@@ -272,8 +272,28 @@ def _appliquer(conn, user_id: str, regle: dict, clock: Horloge | None, now: date
     if kind == "evenement":
         from memory.create_memory import create_memory
 
+        contenu = str(regle["evenement"])
+        # anti-pollution mémoire : le même événement ne s'accumule pas
+        # tant qu'il reste actif — on rafraîchit updated_at seulement.
+        deja = conn.execute(
+            """
+            SELECT id FROM facts
+            WHERE user_id = %s AND content = %s AND source = %s
+              AND valid_until IS NULL
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (user_id, contenu, "inference:regle"),
+        ).fetchone()
+        if deja:
+            conn.execute(
+                "UPDATE facts SET updated_at = now() WHERE id = %s",
+                (deja["id"],),
+            )
+            return {"action": "evenement", "ok": True, "deduplique": True,
+                    "erreur": None}
+
         rep = create_memory(
-            content=str(regle["evenement"]),
+            content=contenu,
             tags=["causalite", "regle"],
             user_id=user_id,
             source="inference:regle",

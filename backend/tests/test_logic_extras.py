@@ -92,8 +92,9 @@ def test_guard_negation_est_pas_un():
 
 def test_guard_negation_pas_deduction_excuse():
     # sans négation : rien ne doit basculer en ASSERT_NEGATIVE
+    # (copule au chat → mémoire Phase 2, conflit + candidates)
     i, _ = correct_intent("les chats sont des mammifères", "ASSERT_SUBSET", {})
-    assert i == "ASSERT_SUBSET"
+    assert i == "REMEMBER"
 
 
 def test_guard_count():
