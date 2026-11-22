@@ -33,6 +33,7 @@ from memory.relations_manage import (
     delete_set_op,
     delete_subset,
     list_relations,
+    rename_symbol,
 )
 from session.history import (
     append_turn,
@@ -516,6 +517,20 @@ def memory_pair_delete(
 ):
     return delete_pair(
         user_id=user_id, rel_name=rel_name, left_el=left_el, right_el=right_el
+    )
+
+
+class SymbolRename(BaseModel):
+    user_id: str = Field(default="moise")
+    ancien: str
+    nouveau: str
+
+
+@app.patch("/memory/relations/symbol")
+def memory_symbol_rename(body: SymbolRename):
+    """Renomme un symbole partout (correction d'orthographe, UI Phase 6)."""
+    return rename_symbol(
+        user_id=body.user_id, ancien=body.ancien, nouveau=body.nouveau
     )
 
 

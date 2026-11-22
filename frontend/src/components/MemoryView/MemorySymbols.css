@@ -1,0 +1,163 @@
+/* Onglet « Éléments » de la view Relations (Phase 6) : symboles du graphe,
+ * renommage (faute d'orthographe), changement de type des relations. */
+
+.mem-sym-search {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.85rem;
+  padding: 0.45rem 0.7rem;
+  width: min(100%, 26rem);
+  margin-bottom: 0.7rem;
+}
+
+.mem-sym-erreur {
+  color: var(--danger, #ff7a59);
+  font-size: 0.8rem;
+  margin: 0 0 0.5rem;
+}
+
+.mem-sym-vide {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.mem-sym-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  max-width: 32rem;
+}
+
+.mem-sym-item {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.85rem;
+  padding: 0.4rem 0.7rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mem-sym-item:hover {
+  border-color: var(--accent, #c6f24d);
+}
+
+.mem-sym-nom {
+  font-family: var(--mono, monospace);
+  overflow-wrap: anywhere;
+}
+
+.mem-sym-count {
+  color: var(--muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.mem-sym-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  max-width: 36rem;
+}
+
+.mem-sym-back {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  padding: 0;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.mem-sym-rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.mem-sym-input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono, monospace);
+  font-size: 0.8rem;
+  padding: 0.25rem 0.5rem;
+}
+
+.mem-sym-btn {
+  border: 1px solid var(--accent, #c6f24d);
+  color: var(--accent, #c6f24d);
+  background: transparent;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+}
+
+.mem-sym-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mem-sym-subtitle {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin: 0.2rem 0 0;
+  font-weight: 600;
+}
+
+.mem-sym-rels {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+}
+
+.mem-sym-rel {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 8px;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.mem-sym-rel-kind {
+  color: var(--accent, #c6f24d);
+  font-family: var(--mono, monospace);
+}
+
+.mem-sym-rel-txt {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mem-sym-rel-select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  padding: 0.15rem 0.3rem;
+  max-width: 11rem;
+}

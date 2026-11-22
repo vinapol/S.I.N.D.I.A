@@ -42,3 +42,19 @@ export async function deletePair(
   });
   return deleteUrl(`/memory/relations/pair?${q}`);
 }
+
+// Renomme un symbole partout dans le graphe de relations (correction de
+// faute d'orthographe, onglet « Éléments » de la view Relations).
+export async function renameSymbol(
+  ancien: string, nouveau: string, userId = "moise",
+) {
+  const res = await fetch("/memory/relations/symbol", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: userId, ancien, nouveau }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "renommage refusé");
+  return data;
+}

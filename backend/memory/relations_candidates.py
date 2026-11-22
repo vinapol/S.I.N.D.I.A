@@ -13,10 +13,14 @@ import re
 from core.relations_ops import add_pair
 from core.relations_store import add_instance, add_subset
 from db import get_connection
+from input.parse_guard import spatial_pair
 from memory.conflicts import signature
 
 # « les X sont des Y » → subset ; « le/un X est un Y » → instance
 _PLURIEL_RE = re.compile(r"(?i)^les\s+")
+# Localisation spatiale et négations : spatial_pair du parse_guard — partagé
+# avec le fast_path et correct_intent, pas de divergence possible. « à » seul
+# est écarté : ambigu (« ce livre est à moi », « à 500 km »).
 
 
 def extract_candidates(content: str) -> list[dict]:
@@ -26,6 +30,21 @@ def extract_candidates(content: str) -> list[dict]:
     Seules les assertions positives produisent des candidats.
     """
     text = (content or "").strip()
+    if text.rstrip().endswith("?"):
+        # Une question n'écrit pas une croyance : jamais de candidate.
+        return []
+    # Localisation spatiale d'abord : sans elle, « lyon est en france »
+    # produisait une fausse candidate instance (droite = « en france »).
+    spat = spatial_pair(text)
+    if spat:
+        return [
+            {
+                "kind": "pair",
+                "gauche": spat[0],
+                "rel": "situé_dans",
+                "droite": spat[1],
+            }
+        ]
     sig = signature(text)
     if sig is None or not sig["polarite"]:
         return []

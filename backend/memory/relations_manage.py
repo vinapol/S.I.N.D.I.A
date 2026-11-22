@@ -189,3 +189,69 @@ def _delete(sql: str, params: tuple, meta: dict) -> dict:
         return {"ok": False, "error": str(e)}
     finally:
         conn.close()
+
+
+## --- Renommage d'un symbole (correction d'orthographe, UI Phase 6) ---
+
+# (table, colonnes symboles) — le graphe des relations vit dans 8 tables.
+_REL_SYMBOL_COLS = [
+    ("relation_subsets", ("child", "parent")),
+    ("relation_instances", ("element", "set_name")),
+    ("relation_set_ops", ("result", "left_set", "right_set")),
+    ("relation_decls", ("name", "domain", "codomain")),
+    ("relation_pairs", ("rel_name", "left_el", "right_el")),
+]
+
+
+def rename_symbol(user_id: str, ancien: str, nouveau: str) -> dict:
+    """Renomme un symbole partout où il apparaît (correction de faute).
+
+    Déterministe, sans LLM : `nouveau` passe par norm_symbol comme toute
+    écriture du graphe. Retourne les remplacements par table. Rien n'est
+    supprimé — une collision unique (nouveau = un autre symbole existant)
+    invalide et annule tout : l'utilisateur décide d'un autre nom.
+    """
+    if vers_neo4j():
+        return {
+            "ok": False,
+            "error": "bascule Neo4j active : renommage non supporté ici",
+        }
+    ancien = norm_symbol(ancien)
+    nouveau = norm_symbol(nouveau)
+    if not ancien or not nouveau:
+        return {"ok": False, "error": "symbole vide"}
+    if ancien == nouveau:
+        return {"ok": False, "error": "anciennes et nouvelles écritures identiques"}
+
+    conn = get_connection()
+    try:
+        changements: dict[str, int] = {}
+        for table, cols in _REL_SYMBOL_COLS:
+            for col in cols:
+                try:
+                    cur = conn.execute(
+                        f"UPDATE {table} SET {col} = %s "
+                        f"WHERE user_id = %s AND {col} = %s",
+                        (nouveau, user_id, ancien),
+                    )
+                except Exception:
+                    # collision d'unicité dédiée à cette colonne → abandonné
+                    conn.rollback()
+                    return {
+                        "ok": False,
+                        "error": f"« {nouveau} » entre en collision avec "
+                        f"un symbole existant ({table}.{col})",
+                    }
+                if cur.rowcount:
+                    changements[f"{table}.{col}"] = cur.rowcount
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+    total = sum(changements.values())
+    if not total:
+        return {"ok": False, "error": f"« {ancien} » absent du graphe"}
+    return {"ok": True, "data": {"ancien": ancien, "nouveau": nouveau, "changements": changements}}

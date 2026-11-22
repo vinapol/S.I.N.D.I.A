@@ -21,6 +21,20 @@ _INSTANCE_RE = re.compile(
 _SUBSET_RE = re.compile(
     r"(?i)^\s*les\s+(.+?)\s+sont\s+(?:des|de\s+la|du)\s+(.+?)\s*\.?\s*$"
 )
+# Localisation spatiale : « X est en Y », « X se trouve en Y », « X est situé
+# dans Y » → relation nommée (pair situé_dans), PAS une instance ni un subset
+# (subset relie deux ensembles ; « lyon ∈ franca » ferait de franca un sac
+# d'éléments hétérogènes). « à » seul écarté (ambigu : « ce livre est à moi »,
+# « à 500 km »). Les négations n'y entrent pas.
+SPATIAL_RE = re.compile(
+    r"(?i)^(?:les\s+|la\s+|le\s+|l['’])?(.+?)\s+"
+    r"(?:est\s+situ[ée]e?|sont\s+situ[ée]s?|est\s+plac[ée]e?|se\s+trouve(?:nt)?|"
+    r"se\s+situe(?:nt)?|est|sont)\s+"
+    r"(?:sur\s+(?:la|le|les|l['’])?|en|au|aux|dans(?:\s+(?:la|le|les|l['’]))?)"
+    r"\s+(.+?)\s*[.,!?]?\s*$"
+)
+# Linguistique : ces mots marquent une négation → pas de candidate positive.
+_NEGATION_RE = re.compile(r"(?i)\b(ne|pas|jamais|plus|aucun|aucune|ni)\b")
 _DEDUCE_RE = re.compile(
     r"(?i)^\s*est[- ]ce\s+que\s+(.+?)\s+est\s+(?:un|une|des)?\s*(.+?)\s*\??\s*$"
 )
@@ -144,6 +158,30 @@ def _strip_deduce_noise(term: str) -> str:
     return t.strip(" ?.")
 
 
+def spatial_pair(msg: str) -> tuple[str, str] | None:
+    """(gauche, droite) d'une localisation spatiale, sans négation, sinon None.
+
+    Partagé par le fast_path, correct_intent et l'extraction de candidates —
+    les trois chemins ne peuvent pas diverger sur un même message.
+    """
+    text = (msg or "").strip()
+    if _REMEMBER_RE.search(text):
+        return None
+    # « est-ce que … ? » : préfixe retiré, sinon le sujet devient « est-ce que lyon »
+    text = re.sub(r"(?i)^est[- ]ce\s+qu[e'’]?\s*", "", text)
+    # « où / qui / quand … » : interrogatif en tête, pas un sujet symbolique
+    if text.lower().startswith(_INTERROGATIVES):
+        return None
+    m = SPATIAL_RE.match(text)
+    if not m or _NEGATION_RE.search(text):
+        return None
+    left = singularize((m.group(1) or "").strip(" ,."))
+    right = singularize((m.group(2) or "").strip(" ,."))
+    if left and right:
+        return left, right
+    return None
+
+
 def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]:
     out = dict(payload)
     msg = message or ""
@@ -164,29 +202,39 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
 
     if (
         msg.rstrip().endswith("?")
-        and intent in {"CHITCHAT", "ASSERT_INSTANCE", "ASSERT_SUBSET"}
+        and intent in {"CHITCHAT", "ASSERT_INSTANCE", "ASSERT_SUBSET", "DEDUCE"}
     ):
-        # Question plurielle (« est-ce que les X sont des Y ? ») : inclusion
-        # d'ensembles, jamais une assertion (item interrogatif ≠ croyance).
-        m_sub = _QUESTION_SUBSET_RE.match(msg.strip())
-        if m_sub:
-            out["element"] = singularize(_strip_deduce_noise(m_sub.group(1)))
-            out["set_name"] = singularize(_strip_deduce_noise(m_sub.group(2)))
-            if out["element"] and out["set_name"]:
-                intent = "DEDUCE"
-                out["query"] = None
-                out["content"] = None
-                out["child"] = None
-                out["parent"] = None
-        elif intent != "DEDUCE":
-            m = _QUESTION_DEDUCE_RE.match(msg.strip())
-            if m and not m.group(1).lower().startswith(_INTERROGATIVES):
-                out["element"] = _strip_deduce_noise(m.group(1))
-                out["set_name"] = _strip_deduce_noise(m.group(2))
+        # Question spatiale (« lyon est en france ? ») : relation nommée,
+        # jamais une appartenance d'ensemble (set_name « en france » est faux).
+        spat = spatial_pair(msg)
+        if spat:
+            intent = "DEDUCE_PAIR"
+            out["rel_name"] = "situé_dans"
+            out["left_el"], out["right_el"] = spat
+            for k in ("query", "content", "element", "set_name", "child", "parent"):
+                out[k] = None
+        else:
+            # Question plurielle (« est-ce que les X sont des Y ? ») : inclusion
+            # d'ensembles, jamais une assertion (item interrogatif ≠ croyance).
+            m_sub = _QUESTION_SUBSET_RE.match(msg.strip())
+            if m_sub:
+                out["element"] = singularize(_strip_deduce_noise(m_sub.group(1)))
+                out["set_name"] = singularize(_strip_deduce_noise(m_sub.group(2)))
                 if out["element"] and out["set_name"]:
                     intent = "DEDUCE"
                     out["query"] = None
                     out["content"] = None
+                    out["child"] = None
+                    out["parent"] = None
+            elif intent != "DEDUCE":
+                m = _QUESTION_DEDUCE_RE.match(msg.strip())
+                if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+                    out["element"] = _strip_deduce_noise(m.group(1))
+                    out["set_name"] = _strip_deduce_noise(m.group(2))
+                    if out["element"] and out["set_name"]:
+                        intent = "DEDUCE"
+                        out["query"] = None
+                        out["content"] = None
 
     if _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
         intent = "REMEMBER"
@@ -248,6 +296,11 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
     # graphe directe : c'est la détection de conflit (badge + Trancher) et la
     # file « À valider » (auto-alimentation) qui décident de la croyance.
     # Les ASSERT_* restent les outils déterministes (API, chaînes, fill).
+    # Localisation spatiale énoncée : pareil (« lyon est en france »).
+    if intent == "CHITCHAT" and not msg.rstrip().endswith("?") and spatial_pair(msg):
+        intent = "REMEMBER"
+        out["content"] = msg
+        out["query"] = None
     if intent in {"ASSERT_SUBSET", "ASSERT_INSTANCE"} and not msg.rstrip().endswith("?"):
         intent = "REMEMBER"
         out["content"] = msg
@@ -572,6 +625,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
 
     # Question de déduction (plurielle ou « est un »), jamais une croyance.
     if msg.rstrip().endswith("?"):
+        spat = spatial_pair(msg.strip())
+        if spat:
+            return "DEDUCE_PAIR", _nulled(
+                rel_name="situé_dans", left_el=spat[0], right_el=spat[1]
+            )
         m = _QUESTION_SUBSET_RE.match(msg.strip())
         if m:
             element = singularize(_strip_deduce_noise(m.group(1)))
@@ -612,8 +670,10 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         return intent, out
 
     # Copules énoncées (Phase 2) → mémoire, jamais le graphe direct.
+    # Localisation spatiale : pareil — le fait va en mémoire, la candidate
+    # pair « situé_dans » est extraite côté mémoire (file À valider).
     if not msg.rstrip().endswith("?"):
-        if _SUBSET_RE.match(msg):
+        if _SUBSET_RE.match(msg) or spatial_pair(msg):
             return "REMEMBER", _nulled(content=msg)
         if _INSTANCE_RE.match(msg):
             return "REMEMBER", _nulled(content=msg)

@@ -45,7 +45,7 @@
 | Couche | Rôle | Notes |
 |--------|------|--------|
 | **Input** | LLM (langage) + vision (environnement) | Perception / compréhension, pas décision métier seule |
-| **Déterminisme** | Ensembles + relations (∈, ⊆) | Routage tools **et** déductions (ex. transitivité) — pas de matching textuel |
+| **Déterminisme** | Ensembles + relations (∈, ⊆, R(a,b)) | Routage tools **et** déductions (ex. transitivité) — pas de matching textuel |
 | **Tools** | Modèles spécialisés + Python/C++ | Exécution concrète (code, calcul, analyse image…) |
 | **Mémoire** | SQL · RAG · médias · Neo4j | Court terme structuré + long terme relationnel |
 | **Présence** | Avatar 3D + synthèse vocale | Interface produit (créée à part) |
@@ -197,7 +197,9 @@ Le transport HTTP/SSE n'est pas supporté (serveurs locaux uniquement) et le ser
 ## Statut
 
 🧭 MVP chat : parse (fast-path déterministe pré-LLM + LLM) → déterminisme →
-mémoire datée + graphe relationnel + chitchat (persona + historique).
+mémoire datée + graphe relationnel (ensembles, catégorisations et relations
+nommées — ex. « lyon est en france » → pair `situé_dans(lyon, france)`,
+validation humaine dans « À valider ») + chitchat (persona + historique).
 Perception/causalité : jobs capteurs, règles causales, prédictions avec
 verdicts (journal `GET /causality`). Protocole de validation
 [`protocol-tests-capacites.md`](protocol-tests-capacites.md) : 5/5 pass

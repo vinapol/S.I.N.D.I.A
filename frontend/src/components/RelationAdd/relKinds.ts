@@ -25,3 +25,25 @@ export const SET_OPS = new Set<RelKind>([
   "difference",
   "product",
 ]);
+
+// Miroir de norm_symbol (backend) pour comparer des noms de relations :
+// sans accents, minuscules, pluriel naïf (situe_dans → situe_dan…).
+export function normSymbolFr(s: string): string {
+  const t = s
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .trim()
+    .toLowerCase();
+  if (t.length > 4 && t.endsWith("eaux")) return t.slice(0, -1);
+  if (t.length > 4 && t.endsWith("aux")) return t.slice(0, -3) + "al";
+  if (
+    t.length > 3 &&
+    t.endsWith("s") &&
+    !t.endsWith("us") &&
+    !t.endsWith("is") &&
+    !t.endsWith("ss") &&
+    !t.endsWith("ois")
+  )
+    return t.slice(0, -1);
+  return t;
+}

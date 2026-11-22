@@ -219,7 +219,7 @@ faite — Postgres tient jusqu'à ~400 nœuds, Neo4j gagne nettement sur la
 fermeture ∈ au-delà (~25× à n=400) et permet requêtes de chemins + chaînes
 causales natives. À trancher avec Moïse (« nous aviserons après »).
 
-## Phase 6 — Boucle exposée (langage + UI)
+## Phase 6 — Boucle exposée (langage + UI) — FAIT (23/11/2026)
 - Chemin déterministe pré-LLM : FAIT (23/11/2026) — `fast_path` dans
   input/parse_guard.py, branché dans `parse()` : messages reconnus à 100 %
   par pattern (copules, questions déductives, note que, tranchage,
@@ -255,8 +255,88 @@ causales natives. À trancher avec Moïse (« nous aviserons après »).
   indéterminée), + FORMULAIRE de création de règle (métrique/op/seuil →
   événement, prédiction ± vérification déterministe, ou lancement d'outil) —
   plus besoin de curl. Poll 10 s, tsc OK, POST/DELETE /causality testés.
+- Onglet « Éléments » dans la view Relations (23/11/2026) : liste des
+  symboles du graphe (5 tables), recherche sans accents, clic → correction
+  d'orthographe PAR PARTOUT (endpoint PATCH /memory/relations/symbol,
+  `rename_symbol` — norm_symbol comme toute écriture, collision d'unicité =
+  tout annulé, déterministe sans LLM) + liste des relations du symbole avec
+  changement de type (subset ↔ instance ↔ pair, create-puis-delete pour ne
+  rien perdre). +4 tests (tests/test_relations_rename.py), suite 255.
+  Pairs par nom de relation (23/11/2026) : choisir un symbole qui est un NOM
+  de relation liste chaque pair qui l'utilise (plus de « 0 relations » pour un
+  ensemble au sens R ⊆ A × B). Formulaire « (a,b) ∈ R » avec R en SELECT des
+  relations existantes seulement (decls + rel déjà écrits, miroir FR de
+  norm_symbol) — plus de nom libre ; si aucune relation n'existe, message
+  « déclare d'abord R ⊆ A × B ».
+- Modélisation spatiale (23/11/2026) : FAIT — « lyon est en france » n'est NI
+  un subset NI une instance : c'est une relation nommée (pair)
+  `situé_dans(lyon, france)` ; la catégorisation (« lyon est une ville ») reste
+  une instance. Extraction déterministe `spatial_pair` (input/parse_guard.py)
+  partagée par les trois chemins : fast_path (pré-LLM), correct_intent
+  (post-LLM) et `extract_candidates` (memory/relations_candidates.py — corrige
+  la fausse candidate instance `lyon ⊆ "en france"`). Assertion → fait mémoire
+  + candidate pair pending (À valider) ; question (« lyon est en france ? »)
+  → DEDUCE_PAIR, réponse template sans LLM (« Oui — lyon se trouve dans
+  france. » / « Je ne peux pas déduire de localisation de … »). « à » seul
+  écarté (ambigu) ; négations et « où/qui … » écartés ; norm_symbol avale le
+  « s » final → rel stockée « situe_dan ». +10 tests (tests/test_spatial_pair.py),
+  suite 265. Live : candidate pending → accept → « Oui — lyon se trouve dans
+  france. » (0,4 s, fast path), refus hors graphe pour lyon/allemagne.
+## Feuille de route (proposée 23/11/2026 par Vibe, à valider par Moïse)
 
-## Transverses et non-goals
+### Phase 7 — Candidates causales apprises des mesures (~1-2 sessions)
+Le world model apprend la dynamique : mêmes règles de Phase 2bis appliquées
+à la causalité. TOUT en déterministe, le LLM hors du chemin.
+- `causality/learn.py` : watcher déterministe sur `mesures` — fenêtres
+  glissantes (antécédent → conséquent), support minimal (N occurrences),
+  corrélation simple entre métriques et délais moyens (cpu_pct > X pendant Y s
+  → ram_pct …). Sortie : candidates causales `pending` (table dérivée, même
+  schéma que relation_candidates).
+- API : GET /causality/candidates + POST …/accept|reject (comme relations).
+- Accept → écriture de la règle via le store (confiance initiale basse, ex.
+  0,30) — elle reprend le cycle verdict de Phase 4 qui l'affinera.
+- UI : section « candidates à valider » dans CausalJournal (même dropping que
+  RelationsCandidates).
+- Kill switch : min_support, min_confiance, anti-spam par signature.
+- **Critère fin :** une corrélation récurrente (provoquée ou réelle) se propose
+  en pending, acceptée → règle active, un verdict FAUSSE fait baisser sa
+  confiance ; rejetée → plus jamais re-proposée à l'identique.
+
+### Phase 8 — Temps propre et événements (~1 session)
+Le squelette temporel qui manque pour des verdicts fiables et testables.
+- Clock injectable (env/argument) : NOW substituable — les tests temporels
+  deviennent déterministes (plus de NOW=now() réel).
+- Événements vs faits : table `events` séparée (observation ponctuelle datée)
+  ou colonnage explicite ; le recall personnel et `sindia-system` restent
+  cloisonnés comme aujourd'hui.
+- TTL des mesures/agrégation : explosion de `mesures` sous control (rollup
+  par fenêtre après N jours).
+- **Critère fin :** un test temporel joue un scénario « il y a 2 h » sans
+  monkeypatch de datetime ; `mesures` plafonnée.
+
+### Phase 9 — Sources externes auditées (~1-2 sessions)
+- Ingestion documents/web → faits avec source doc/web + extraction de
+  candidates relations (fill_relations existe déjà) ; confiance par type de
+  source sources.confiance réutilisable.
+- Décision Neo4j (Phase 5 bascule en attente) : activer ou abandonner — pas
+  indefinite.
+- **Critère fin :** un document lu ajoute des faits sourcés + candidates ; le
+  tranchage dégrade la confiance de la source, pas l'humain.
+
+### Phase 10 — Consolidation (« sommeil ») (~1 session)
+- Job périodique : déduplication, merge des symboles proches (norm_symbol
+  déjà là), généralisations proposées (X ⊆ Y vu N fois → candidate), règles
+  jamais vérifiées → confiance qui s'érode lentement.
+- Toujours humain-in-the-loop : rien n'est détruit sans validation.
+- **Critère fin :** une nuit de mesures ne gonfle plus la base ; la mémoire
+  devient plus propre, pas plus grosse.
+
+### Avant tout cela
+- COMMIT : tout ce lot (Phases 6 incluses, 265 tests, spatial, UI relations)
+  est non commité — un seul commit propre sur demande de Moïse.
+- Scénario 6 du protocole (boucle Phase 6 en UI, tête-à-tête avec le Journal).
+
+
 - Normalisation canonique des symboles (22/11/2026) : toute écriture/lecture
   dans les tables relation_* passe par `norm_symbol` (core/relations_store.py)
   — sans accents (unicodedata NFD), en minuscules, avec pluriel naïf réduit

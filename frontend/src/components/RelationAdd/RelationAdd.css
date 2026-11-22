@@ -24,6 +24,13 @@
   width: auto;
 }
 
+.rel-add-err {
+  grid-column: 1 / -1;
+  margin: 0.15rem 0 0;
+  color: #e07a5f;
+  font-size: 0.85rem;
+}
+
 @media (max-width: 720px) {
   .rel-add {
     grid-template-columns: 1fr;

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { useMemory } from "../../hooks/useMemory";
 import { MemoryGraph3D } from "./MemoryGraph3D";
+import { MemorySymbols } from "./MemorySymbols";
 import { RelationAdd } from "../RelationAdd/RelationAdd";
 import { RelationList } from "../RelationList/RelationList";
 import { RelationsCandidates } from "./RelationsCandidates";
@@ -8,8 +9,21 @@ import "./MemoryRelationsToggle.css";
 
 type Mem = ReturnType<typeof useMemory>;
 
+// Relations « existantes » pour le choix de R d'un pair : noms déclarés
+// (relation_decls) + rel déjà utilisés par des pairs écrits.
+function nomsRelations(mem: Mem): string[] {
+  const noms = new Set<string>();
+  for (const d of mem.decls) {
+    if (d.name) noms.add(d.name);
+  }
+  for (const r of mem.pairs) {
+    if (r.rel_name) noms.add(r.rel_name);
+  }
+  return [...noms];
+}
+
 export function MemoryRelations({ mem }: { mem: Mem }) {
-  const [view, setView] = useState<"list" | "graph3d">("graph3d");
+  const [view, setView] = useState<"graph3d" | "list" | "symbols">("graph3d");
 
   return (
     <section className="mem-section">
@@ -30,13 +44,23 @@ export function MemoryRelations({ mem }: { mem: Mem }) {
         >
           Liste
         </button>
+        <button
+          type="button"
+          className={view === "symbols" ? "is-on" : ""}
+          onClick={() => setView("symbols")}
+        >
+          Éléments
+        </button>
       </div>
       {view === "graph3d" ? (
         <MemoryGraph3D mem={mem} />
+      ) : view === "symbols" ? (
+        <MemorySymbols mem={mem} />
       ) : (
         <>
           <RelationAdd
             busy={mem.busy}
+            relationNames={nomsRelations(mem)}
             onSubset={(c, p) => void mem.addSubset(c, p)}
             onInstance={(e, s) => void mem.addInstance(e, s)}
             onSetOp={(r, op, l, ri) => void mem.addSetOp(r, op, l, ri)}

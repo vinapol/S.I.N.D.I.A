@@ -79,6 +79,24 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
     n = 5
     more = f" et {count - n} autres" if count > n else ""
 
+    if task == "deduce_pair":
+        left = result.get("left_el") or "?"
+        right = result.get("right_el") or "?"
+        # norm_symbol avale le "s" final → « situe_dan » ; verbe français en face
+        rel = result.get("rel_name") or "?"
+        if result.get("belongs"):
+            verbe = (
+                "se trouve dans" if rel == "situe_dan" else f"est en relation « {rel} » avec"
+            )
+            return f"Oui — {left} {verbe} {right}."
+        if result.get("negated"):
+            if rel == "situe_dan":
+                return f"Non — {left} ne se trouve pas dans {right}."
+            return f"Non — {left} n'est pas en relation « {rel} » avec {right}."
+        if rel == "situe_dan":
+            return f"Je ne peux pas déduire de localisation de {left} vers {right}."
+        return f"Je ne peux pas déduire de relation « {rel} » entre {left} et {right}."
+
     if task == "drive_list":
         if not data:
             return "Drive : aucun fichier pour cette recherche."
@@ -404,6 +422,7 @@ TEMPLATE_TOOLS = {
     "resolve_conflict",
     "journal_causal",
     "recall_memory",
+    "deduce_pair",
 }
 
 
