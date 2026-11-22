@@ -80,8 +80,9 @@ LLM — les mots sont inventés, donc le seul support est le graphe).
 
 ## Scénario 4 — Perception et causalité (Phases 3/4)
 
-Préparation — pas de formulaire « règle » dans l'UI (arrive en Phase 6),
-on crée jobs et règles par l'API :
+Préparation — NB: depuis le 23/11/2026 un FORMULAIRE de règle existe dans
+l'UI (panneau Système distant → « journal causal » → « nouvelle règle »),
+les curl restent valables (« règle causale : si cpu > 5 % → événement tracé ») :
 
 ```bash
 # job machine très court + seuil bas pour PROVOQUER une anomalie

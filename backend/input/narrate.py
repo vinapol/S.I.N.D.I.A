@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 
 from input.models import client_for
@@ -68,7 +69,7 @@ def _sanitize(result: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _template_reply(task: str, result: dict[str, Any]) -> str | None:
+def _template_reply(task: str, result: dict[str, Any], question: str | None = None) -> str | None:
     """Narration exacte générée en code pour les tools de données.
 
     Retourne None quand le tool n'a pas de template (→ voie LLM vérifiée).
@@ -141,7 +142,12 @@ def _template_reply(task: str, result: dict[str, Any]) -> str | None:
             f"({result.get('ram_used_gib')}/{result.get('ram_total_gib')} Gio), "
             f"disque {result.get('disk_pct')} %, charge(5 min) {result.get('load5')}."
         )
+    if task == "recall_memory":
+        return _recall_reply(question, result)
     if task == "resolve_conflict":
+        corrige = str(result.get("enregistre") or "").strip()
+        if corrige:
+            return f"Enregistré : « {corrige} »."  # correction sans conflit
         gagnant = str(result.get("gagnant") or "").strip()
         retire = [str(r).strip() for r in (result.get("retire") or []) if str(r).strip()]
         base = f"Tranché — « {gagnant} » reste en mémoire"
@@ -259,6 +265,131 @@ ASSERT_TOOLS = frozenset(
 
 _NUMBER_RE = re.compile(r"\d+(?:[ ,]\d{3})*(?:\.\d+)?")
 
+# Plages temporelles FR pour la narration des observations (Phase 6).
+# Ordre de match : « depuis X » d'abord, puis les ancrés (avant-hier > hier).
+_PLAGE_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (
+        re.compile(r"(?i)\bdepuis\s+(avant[- ]hier|hier|ce\s+matin|aujourd['’]hui)\b"),
+        "depuis",
+    ),
+    (re.compile(r"(?i)\bavant[- ]hier\b"), "avant-hier"),
+    (re.compile(r"(?i)\bce\s+matin\b"), "ce matin"),
+    (re.compile(r"(?i)\baujourd['’]hui\b"), "aujourd'hui"),
+    (re.compile(r"(?i)\bhier\b"), "hier"),
+]
+
+
+def _plage(question: str | None, now: datetime) -> tuple[datetime, datetime | None, str] | None:
+    """Plage temporelle demandée par l'utilisateur → (début, fin, libellé).
+
+    (début, None,…) = ouvert à droite (jusqu'à maintenant). None si aucune
+    expression reconnue (« récemment » reste time-neutre).
+    """
+    if not question:
+        return None
+    jour0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def _ancre(expr: str) -> tuple[datetime, datetime | None]:
+        e = re.sub(r"(?i)^depuis\s+", "", expr)
+        if e == "ce matin":
+            # la matinée se termine à midi : passé midi, demandé « ce matin »
+            # doit remonter les évènements matinaux, pas les derniers en cours
+            fin = jour0 + timedelta(hours=12)
+            return jour0, (fin if fin > now else None)
+        if e == "hier":
+            return jour0 - timedelta(days=1), jour0
+        if e == "avant-hier":
+            return jour0 - timedelta(days=2), jour0 - timedelta(days=1)
+        return jour0, None  # aujourd'hui / depuis aujourd'hui
+
+    for pattern, kind in _PLAGE_PATTERNS:
+        m = pattern.search(question)
+        if not m:
+            continue
+        if kind == "depuis":
+            expr = f"depuis {m.group(1)}"
+            debut, _ = _ancre(expr)
+            return debut, None, expr
+        if kind == "ce matin":
+            # passé midi, « ce matin » = la matinée (fin borne à 12 h) ;
+            # avant midi, la plage reste ouverte jusqu'à maintenant
+            fin12 = jour0 + timedelta(hours=12)
+            return jour0, (fin12 if now > fin12 else None), "ce matin"
+        debut, fin = _ancre(kind)
+        return debut, fin, kind
+    return None
+
+
+def _as_naive(v: Any) -> datetime | None:
+    if isinstance(v, datetime):
+        return v.replace(tzinfo=None) if v.tzinfo else v
+    if isinstance(v, str):
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return d.replace(tzinfo=None) if d.tzinfo else d
+    return None
+
+
+def _fait_dt(row: dict) -> datetime | None:
+    """Horodatage le plus frais d'un fait (updated_at > created_at)."""
+    return (
+        _as_naive(row.get("updated_at"))
+        or _as_naive(row.get("created_at"))
+        or _as_naive(row.get("valid_from"))
+    )
+
+
+def _rel_time(dt: datetime, now: datetime) -> str:
+    """« il y a 10 min », « à 17h48 », « hier à 17h48 », « le 20/11 à 09h12 »."""
+    minutes = int((now - dt).total_seconds() // 60)
+    heure = dt.strftime("%Hh%M")
+    if dt.date() == now.date():
+        if minutes < 1:
+            return "à l'instant"
+        if minutes < 60:
+            return f"il y a {minutes} min"
+        return f"à {heure}"
+    if dt.date() == (now - timedelta(days=1)).date():
+        return f"hier à {heure}"
+    return f"le {dt.strftime('%d/%m à %Hh%M')}"
+
+
+def _recall_reply(question: str | None, result: dict[str, Any]) -> str:
+    """Narration déterministe du recall : horodatée, plage explicite (Phase 6).
+
+    Quand l'utilisateur demande une plage (« ce matin », « hier »…), seuls les
+    faits de la plage sont cités ; plage vide → dit-le, au lieu de répondre
+    avec des faits hors plage.
+    """
+    rows = [dict(r) for r in (result.get("data") or []) if isinstance(r, dict)]
+    now = datetime.now()
+    plage = _plage(question, now)
+    if plage is not None:
+        debut, fin, label = plage
+        rows = [
+            r
+            for r in rows
+            if (
+                (dt := _fait_dt(r)) is not None
+                and dt >= debut
+                and (fin is None or dt < fin)
+            )
+        ]
+        if not rows:
+            return f"Rien {label}."
+    elif not rows:
+        return "Mémoire vide : rien d'enregistré."
+    rows.sort(key=lambda r: _fait_dt(r) or datetime.min, reverse=True)
+    items = []
+    for r in rows[:5]:
+        dt = _fait_dt(r)
+        moment = _rel_time(dt, now) if dt else "date inconnue"
+        items.append(f"{r.get('content')} — {moment}")
+    more = f" et {len(rows) - 5} autres" if len(rows) > 5 else ""
+    return f"Mémoire ({len(rows)}) : " + "; ".join(items) + f"{more}."
+
 # Tools dont la sortie « données » est narrée sans LLM (templates exacts)
 TEMPLATE_TOOLS = {
     "drive_list",
@@ -272,6 +403,7 @@ TEMPLATE_TOOLS = {
     "system_stats",
     "resolve_conflict",
     "journal_causal",
+    "recall_memory",
 }
 
 
@@ -286,9 +418,9 @@ def _allowed_numbers(result: dict[str, Any]) -> set[str]:
     return allowed
 
 
-def _fact_fallback(task: str | None, result: dict[str, Any]) -> str:
+def _fact_fallback(task: str | None, result: dict[str, Any], question: str | None = None) -> str:
     """Repli déterministe quand la narration LLM a cité un chiffre inventé."""
-    t = _template_reply(task or "", result) if task in TEMPLATE_TOOLS else None
+    t = _template_reply(task or "", result, question) if task in TEMPLATE_TOOLS else None
     if t:
         return t
     data = result.get("data") or []
@@ -298,7 +430,7 @@ def _fact_fallback(task: str | None, result: dict[str, Any]) -> str:
     return "Synthèse non fiable — consulte le résultat brut."
 
 
-def _verify_facts(narration: str, task: str | None, result: dict[str, Any]) -> str:
+def _verify_facts(narration: str, task: str | None, result: dict[str, Any], question: str | None = None) -> str:
     """Vérificateur en code pur (le « 2e agent » sans GPU).
 
     Compare chaque nombre cité par la narration au JSON du résultat.
@@ -309,7 +441,7 @@ def _verify_facts(narration: str, task: str | None, result: dict[str, Any]) -> s
         num = m.group(0).strip()
         norm = num.replace(" ", "").replace(",", "")
         if num not in allowed and norm not in allowed:
-            return _fact_fallback(task, result)
+            return _fact_fallback(task, result, question)
     return narration
 
 
@@ -326,7 +458,7 @@ def narrate(
 
     # Tools de données : narration template, déterministe
     if task in TEMPLATE_TOOLS:
-        t = _template_reply(task, result)
+        t = _template_reply(task, result, user_message)
         if t is not None:
             return t
 
@@ -359,7 +491,7 @@ def narrate(
         text = (r.choices[0].message.content or "").strip() or "…"
         if task is None:
             return text
-        return _verify_facts(text, task, result)
+        return _verify_facts(text, task, result, user_message)
     except Exception as e:
         # Dernier recours minimal (pas une phrase marketing)
         return str(result.get("error") or e)

@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 
 from core.sets import INTENTS
 from input.models import client_for, get_llm_client
-from input.parse_guard import correct_intent
+from input.parse_guard import correct_intent, fast_path
 from input.parse_prompt import SYSTEM_PROMPT
 
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
@@ -78,7 +78,17 @@ def _normalize_payload(intent: str, payload: dict) -> dict:
 def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
     """
     Texte user → { ok, intent, payload } ou { ok: False, error }.
+
+    Phase 6 : chemin déterministe pré-LLM. Les messages reconnus à 100 %
+    par pattern (fast_path) ne passent JAMAIS par le LLM — la latence ne
+    dépend plus de l'inférence locale. Filtre muet → LLM comme avant.
     """
+    fp = fast_path(message)
+    if fp is not None:
+        intent, payload = fp
+        payload["user_id"] = user_id
+        return {"ok": True, "intent": intent, "payload": payload, "fast_path": True}
+
     client, model = client_for("parse")
 
     try:

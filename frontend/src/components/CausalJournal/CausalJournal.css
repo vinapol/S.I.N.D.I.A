@@ -1,0 +1,171 @@
+/* Phase 6 — journal causal dans le panneau Système distant. */
+
+.cj-error,
+.cj-loading,
+.cj-empty,
+.cj-count {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin: 0 0 0.4rem;
+}
+
+.cj-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+
+.cj-rule,
+.cj-pred {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  border: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  background: color-mix(in srgb, var(--line) 14%, transparent);
+  font-size: 0.78rem;
+}
+
+.cj-rule.off {
+  opacity: 0.55;
+}
+
+.cj-rule-cond {
+  color: var(--ink);
+  font-family: var(--mono, monospace);
+  font-size: 0.75rem;
+}
+
+.cj-rule-act {
+  color: var(--ink);
+}
+
+.cj-rule-meta,
+.cj-pred-meta {
+  color: var(--muted);
+  font-size: 0.72rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.cj-pred-txt {
+  color: var(--ink);
+}
+
+.verdict {
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.verdict.ok {
+  color: var(--accent, #c6f24d);
+  border-color: color-mix(in srgb, var(--accent, #c6f24d) 60%, transparent);
+}
+
+.verdict.ko {
+  color: var(--danger, #ff7a59);
+  border-color: color-mix(in srgb, var(--danger, #ff7a59) 60%, transparent);
+}
+
+.verdict.indec,
+.verdict.attente {
+  color: var(--muted);
+}
+
+.cj-more {
+  color: var(--muted);
+  font-size: 0.72rem;
+  list-style: none;
+}
+
+/* --- formulaire de règle --- */
+
+.cj-form-toggle summary {
+  color: var(--muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+  margin-bottom: 0.4rem;
+}
+
+.cj-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+.cj-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.cj-in {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.78rem;
+  padding: 0.2rem 0.4rem;
+  max-width: 7.5rem;
+}
+
+.cj-in.txt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cj-in.txt.wide {
+  flex: 1;
+  max-width: none;
+}
+
+.cj-in.num {
+  width: 4.5rem;
+}
+
+.cj-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.cj-btn {
+  border: 1px solid var(--accent, #c6f24d);
+  color: var(--accent, #c6f24d);
+  background: transparent;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.6rem;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.cj-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cj-btn-del {
+  border: none;
+  background: none;
+  color: var(--danger, #ff7a59);
+  font-size: 0.72rem;
+  padding: 0;
+  cursor: pointer;
+  align-self: flex-end;
+}
+
+.cj-btn-del:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

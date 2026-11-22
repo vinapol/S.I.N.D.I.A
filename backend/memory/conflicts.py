@@ -229,6 +229,19 @@ def resolve_fact(user_id: str, fact_id: str) -> dict:
                 """,
                 (loser["source"],),
             )
+            # Le perdant rétracté ne doit plus rien proposer en « À valider » :
+            # ses candidates pending sont rejetées (dette b, best-effort).
+            try:
+                conn.execute(
+                    """
+                    UPDATE relation_candidates
+                    SET statut = 'rejected', decided_at = CURRENT_TIMESTAMP
+                    WHERE fact_id = %s AND statut = 'pending'
+                    """,
+                    (str(loser["id"]),),
+                )
+            except Exception:
+                pass
         conn.commit()
         return {
             "ok": True,
@@ -284,12 +297,33 @@ def conflits_en_attente(user_id: str) -> list[dict]:
     return [dict(r) for r in rows or []]
 
 
+_PAS_VRAI_RE = re.compile(
+    r"(?i)^\s*(?:je\s+corrige\b\s*:?\s*|c['’]est\s+(?:faux|pas\s+vrai)\s*:?,?\s*|"
+    r"pas\s+vrai\s*,?\s*|[ée]vid?amment\s+non\s*:?,?\s*)"
+)
+
+
+def _corrige_sans_prefixe(content: str) -> str:
+    """Corps d'une correction : « je corrige : j'habite à Toulouse » →
+    « j'habite à Toulouse » (le préfixe n'est pas un fait)."""
+    corrige = _PAS_VRAI_RE.sub("", (content or "").strip()).strip(" :,.! ")
+    # « annule X » / « rétracte X » n'affirment rien → rien à enregistrer
+    if re.match(r"(?i)^\s*(annul\w*|r[ée]tract\w*)\b", (content or "").strip()):
+        return ""
+    return corrige
+
+
 def resolve_conflict(user_id: str, content: str, mode: str | None = None) -> dict:
     """Tranche le conflit depuis une phrase du chat — 100 % déterministe.
 
     Le fait qui partage le plus de mots avec `content` est repéré.
     mode « garde » (défaut) : ce fait gagne. mode « retire » : il perd,
     son rival vivant gagne. Lance ensuite resolve_fact (rétraction + pénalité).
+
+    Sans conflit en attente : une CORRECTION explicitée (« je corrige : … »,
+    « c'est faux, … ») est quand même enregistrée comme fait (dette a) — la
+    détection de conflit s'en chargera si elle en contredit un. « garde X »
+    sans conflit n'affirme rien : message d'attente conservé.
     """
     m = (mode or "garde").strip().casefold()
     if m not in {"garde", "retire"}:
@@ -297,10 +331,23 @@ def resolve_conflict(user_id: str, content: str, mode: str | None = None) -> dic
 
     facts = conflits_en_attente(user_id)
     if len(facts) < 2:
-        return {
-            "ok": False,
-            "error": "aucun conflit en attente de tranchage",
-        }
+        if m != "retire":
+            return {
+                "ok": False,
+                "error": "aucun conflit en attente de tranchage",
+            }
+        corrige = _corrige_sans_prefixe(content)
+        if not corrige:
+            return {
+                "ok": False,
+                "error": "aucun conflit en attente de tranchage",
+            }
+        from memory.create_memory import create_memory  # import tardif (cycle)
+
+        res = create_memory(corrige, tags=["correction"], user_id=user_id)
+        if res.get("ok"):
+            return {"ok": True, "enregistre": corrige, "data": res.get("data")}
+        return res
 
     mots = _tranche_tokens(content)
     scored = [(len(mots & _tranche_tokens(f["content"])), f) for f in facts]

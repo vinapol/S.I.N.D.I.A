@@ -220,14 +220,41 @@ fermeture ∈ au-delà (~25× à n=400) et permet requêtes de chemins + chaîne
 causales natives. À trancher avec Moïse (« nous aviserons après »).
 
 ## Phase 6 — Boucle exposée (langage + UI)
-- Narration : « j'ai observé…, j'avais prédit…, vérifié/contraires », traces.
-  Traces horaires à rendre matures (remarque 22/11/2026) : la narration des
-  observations doit porter l'horodatage (« il y a 10 min », « à 17h48 ») et
-  signaler l'absence de fait dans la plage demandée (« ce matin » sans fait
-  matinal) au lieu de répondre avec des faits hors plage.
+- Chemin déterministe pré-LLM : FAIT (23/11/2026) — `fast_path` dans
+  input/parse_guard.py, branché dans `parse()` : messages reconnus à 100 %
+  par pattern (copules, questions déductives, note que, tranchage,
+  pourquoi+parler, quantificateurs, calcul, déclencheurs) → (intent, payload)
+  sans AUCUN appel LLM ; filtre muet → LLM comme avant. Regex partagées avec
+  le garde post-LLM (aucune divergence possible). Mesuré : 0,01-0,64 ms côté
+  parse ; /chat « pourquoi tu me parles de charge CPU ? » = 0,155 s bout-en-bout.
+  +10 tests (tests/test_fast_path.py) — parité sémantique avec correct_intent.
+- Narration horodatée du recall : FAIT (23/11/2026) — `recall_memory` narré en
+  template sans LLM (`_recall_reply` dans input/narrate.py) : plage demandée
+  (« ce matin », « hier », « depuis X », « aujourd'hui ») filtrée côté code,
+  plage vide → « Rien ce matin. » (au lieu de répondre avec des faits hors
+  plage), items horodatés (« il y a 10 min », « hier à 09h12 », « le 20/11 à »).
+  « ce matin » = borne 12 h après midi, ouvert avant. +15 tests
+  (tests/test_narrate_recall.py). Recalage live (23/11) : les hits RAG
+  Qdrant ne portent aucun horodatage → backfill SQL (`_backfill_horodatage`)
+  dans recall_memory, qui égrène aussi les fantômes Qdrant de faits rétractés
+  (avant : « charge detectee » ×8 à « date inconnue » après tranchage) ;
+  dispatch : questions à plage = recall flou (`_recall_broad`).
+- Dettes de tranchage closes (23/11/2026) : (a) « je corrige : … » /
+  « c'est faux, … » SANS conflit en attente → enregistre quand même l'énoncé
+  nettoyé comme fait (narration « Enregistré : … » ; « garde X » et
+  « annule/rétracte X » n'affirment rien, conservés en échec d'attente) ;
+  (b) `resolve_fact` rejette désormais les candidates pending du perdant
+  dans « À valider » (plus de candidate orpheline après tranchage).
 - Outils question : « qu'as-tu observé depuis hier ? », « pourquoi X ? »
-  (chaîne causal consultable faits → règles → perception).
-- Panneau « Journal » front : perceptions, prédictions, verdicts, actions.
+  (chaîne causal consultable faits → règles → perception). Le dispatch traite
+  les questions à plage comme recall flou (`_recall_broad`, filtration par
+  plage à la narration, pas par tokens de query). +2 tests.
+- Panneau « Journal » front : FAIT (23/11/2026) — `CausalJournal` dans le
+  panneau Système distant : règles (déclencheur → action, confiance %,
+  suppression), prédictions (échéance, verdict coloré correcte/fausse/
+  indéterminée), + FORMULAIRE de création de règle (métrique/op/seuil →
+  événement, prédiction ± vérification déterministe, ou lancement d'outil) —
+  plus besoin de curl. Poll 10 s, tsc OK, POST/DELETE /causality testés.
 
 ## Transverses et non-goals
 - Normalisation canonique des symboles (22/11/2026) : toute écriture/lecture

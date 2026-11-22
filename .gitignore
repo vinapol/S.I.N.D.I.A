@@ -39,3 +39,15 @@ backend/credentials.json
 
 # MCP : config locale (chemins/exécutables propres à la machine)
 backend/mcp_servers.json
+
+# Mobile (Expo/React Native)
+mobile/.expo/
+mobile/.dart_tool/
+mobile/build/
+mobile/node_modules/
+
+# Front (Vite)
+frontend/node_modules/
+
+# Artifacts de session / scratchpad
+unified_harness_scratchpad:*.py

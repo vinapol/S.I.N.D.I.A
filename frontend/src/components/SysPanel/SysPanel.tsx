@@ -9,6 +9,7 @@ import {
 } from "../../api/perception";
 import { AnchoredPanel } from "../AnchoredPanel/AnchoredPanel";
 import { ActionQueue } from "../ActionQueue/ActionQueue";
+import { CausalJournal } from "../CausalJournal/CausalJournal";
 import "./SysPanel.css";
 
 /** Jauge horizontale (0-100 %). */
@@ -261,6 +262,11 @@ export function SysPanel() {
                     ))}
                   </ul>
                 ) : null}
+              </details>
+
+              <details className="sys-causalite">
+                <summary>journal causal (règles et prédictions)</summary>
+                <CausalJournal />
               </details>
 
               <details className="sys-causalite">

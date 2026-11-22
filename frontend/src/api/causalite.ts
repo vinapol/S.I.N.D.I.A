@@ -79,3 +79,45 @@ export async function decideAction(
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+
+export type Verification = {
+  type: string;
+  metrique: string;
+  seuil: number;
+};
+
+export type RegleInput = {
+  metrique: string;
+  seuil: number;
+  op: string;
+  action_kind: "evenement" | "tool" | "predire";
+  evenement?: string | null;
+  tool_name?: string | null;
+  prediction?: string | null;
+  delai_s?: number | null;
+  verification?: Verification | null;
+  anti_spam_s?: number;
+};
+
+export async function createRegle(regle: RegleInput, userId = "moise") {
+  const res = await fetch("/causality", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: userId, ...regle }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "création refusée");
+  return data;
+}
+
+export async function supprimerRegle(regleId: string, userId = "moise") {
+  const res = await fetch(
+    `/causality/${encodeURIComponent(regleId)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "suppression refusée");
+  return data;
+}

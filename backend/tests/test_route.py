@@ -37,3 +37,25 @@ def test_assert_set_op_ok():
         },
     )
     assert r["ok"] and r["task"] == "assert_set_op"
+
+
+# ------------------------------------------------- recall à plages (Phase 6)
+
+def test_recall_broad_demande_explicite():
+    from core.dispatch import _recall_broad
+
+    assert _recall_broad("qu'as-tu retenu de moi ?") is False  # ciblée, comme avant
+    assert _recall_broad("souviens-toi de ma maison") is True
+    assert _recall_broad("rappelle-moi tout") is True
+
+
+def test_recall_broad_plage_temporelle():
+    from core.dispatch import _recall_broad
+
+    # « ce matin » / « hier » / « depuis X » : pas de pré-filtrage par tokens,
+    # la narration filtre par plage
+    assert _recall_broad("qu'as-tu retenu ce matin ?") is True
+    assert _recall_broad("qu'as-tu observé hier ?") is True
+    assert _recall_broad("depuis avant-hier, quoi de neuf ?") is True
+    assert _recall_broad("où j'habite ?") is False
+    assert _recall_broad(None) is False

@@ -123,6 +123,26 @@ Deux jobs dans `backend/determinism/` :
 
 Le LLM ne doit **pas** être contourné par des `if "rappelle" in text` dans cette couche.
 
+### Chemin déterministe pré-LLM (Phase 6)
+
+`backend/input/parse_guard.py` expose `fast_path(message)` : les messages
+reconnaissables à 100 % par pattern ancré (copules « les X sont des Y »,
+questions déductives, « note que… », tranchage « garde / c'est faux »,
+« pourquoi tu me parles de X ? », quantificateurs, calcul pur, déclencheurs)
+produisent directement `(intent, payload)` **sans aucun appel LLM** — la
+latence des questions codées ne dépend plus de l'inférence locale.
+
+Contrat : si le filtre ne reconnaît rien, le parse LLM a la main comme avant
+(`fast_path` → `None`). Les regex du fast-path réutilisent exactement celles
+du garde-fou post-LLM (`correct_intent`), donc les deux chemins ne peuvent
+pas diverger sur un même message.
+
+```bash
+cd backend && PYTHONPATH=. python -c "
+from input.parse import parse
+print(parse('pourquoi tu me parles de charge CPU ?', user_id='moise'))"
+```
+
 ```bash
 cd backend
 source ../.venv/bin/activate
@@ -130,6 +150,16 @@ PYTHONPATH=. python -m determinism.infer    # démo Platon
 ```
 
 Détails : [`backend/determinism/README.md`](backend/determinism/README.md)
+
+### Narration horodatée du recall (Phase 6)
+
+Le recall mémoire est narré en template (`_recall_reply`,
+`backend/input/narrate.py`) — jamais par le LLM : plage temporelle demandée
+(« ce matin », « hier », « depuis X ») filtrée en code, réponse « Rien ce
+matin. » si la plage est vide (plus de faits hors-plage sortis par le LLM),
+items horodatés (« il y a 10 min », « hier à 09h12 »). Le classement final des
+règles et prédictions causales est visible dans le panneau Système distant →
+« journal causal » (composant `CausalJournal`).
 
 ### Suite (tools & modèles)
 
@@ -166,7 +196,13 @@ Le transport HTTP/SSE n'est pas supporté (serveurs locaux uniquement) et le ser
 
 ## Statut
 
-🧭 MVP chat : parse → déterminisme → mémoire + chitchat (persona + historique).  
+🧭 MVP chat : parse (fast-path déterministe pré-LLM + LLM) → déterminisme →
+mémoire datée + graphe relationnel + chitchat (persona + historique).
+Perception/causalité : jobs capteurs, règles causales, prédictions avec
+verdicts (journal `GET /causality`). Protocole de validation
+[`protocol-tests-capacites.md`](protocol-tests-capacites.md) : 5/5 pass
+(22/11/2026). Feuille de route : [`plan-world-model.md`](plan-world-model.md)
+(Phases 1-5 faites, Phase 6 « boucle exposée » en cours, vision en tête de plan).
 Extensible via `tools/registry.py` + `input/models.py`.
 
 ## Infra (`docker-compose.yml` dédié)

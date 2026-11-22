@@ -136,8 +136,9 @@ def singularize(s: str) -> str:
 
 
 def _strip_deduce_noise(term: str) -> str:
-    """élément/set_name d'une question : retire article et « ou pas »."""
+    """élément/set_name d'une question : retire article, « est-ce qu' » et « ou pas »."""
     t = (term or "").strip()
+    t = re.sub(r"(?i)^est[- ]ce\s+qu[e'’]?\s*", "", t)
     t = re.sub(r"(?i)^(?:les|des|un|une|le|la|l')\s+", "", t)
     t = re.sub(r"(?i)\s+ou\s+pas\s*$", "", t)
     return t.strip(" ?.")
@@ -497,3 +498,124 @@ def _force_set_symbols(msg: str, intent: str, out: dict) -> dict:
             out["element"] = singularize(m.group(1))
             out["set_name"] = singularize(m.group(2))
     return out
+
+
+_FAST_NULL_FIELDS = ("content", "query", "child", "parent", "element", "set_name")
+
+# Recall personnel à forme ancrée (question 1 du protocole S4, memo personnel).
+_FAST_RECALL_RE = re.compile(
+    r"(?i)^(?:\s*"
+    r"qu['’]as[- ]tu\s+(?:retenu|observ\w+|fait|appris)\b|"
+    r"qu['’]est[- ]ce\s+que\s+tu\s+(?:as\s+(?:retenu|observ\w+|fait|appris)|sais)\b|"
+    r"où\s+(?:est[- ]ce\s+que\s+)?j['’]?\s*habite\b"
+    r")"
+)
+
+
+def _nulled(**keep) -> dict:
+    """Payload affranchi : champs de parsing LLM annulés, sauf ceux fournis."""
+    out = {k: None for k in _FAST_NULL_FIELDS}
+    out.update(keep)
+    return out
+
+
+def fast_path(message: str) -> tuple[str, dict] | None:
+    """Chemin déterministe PRÉ-LLM (Phase 6).
+
+    Reconnaît les messages reconnables à 100 % par pattern (ancrés, haute
+    précision) et construit le (intent, payload) complet sans appeler le LLM :
+    la latence des questions codées ne dépend plus de l'inférence locale.
+    Retour None = rien de sûr → le parse LLM prend la main comme avant.
+    Les regex reappliquent EXACTEMENT celles de correct_intent : les deux
+    chemins ne peuvent pas diverger sur un même message.
+    """
+    msg = message or ""
+    if not msg.strip():
+        return None
+
+    # « pourquoi tu me parles de X ? » → JOURNAL_CAUSAL
+    if re.match(r"(?i)^\s*pourquoi\b", msg) and re.search(
+        r"(?i)\b(parles?|parlez|mentionnes?|dis|parle[sz]?)\b", msg
+    ):
+        return "JOURNAL_CAUSAL", _nulled()
+
+    # Tranchage conversationnel (garde/retire) — « note que » reste mémoire.
+    if not _REMEMBER_RE.search(msg):
+        if re.match(
+            r"(?i)^\s*(?:garde[sz]?\b|gardons\b|on\s+retient\b|"
+            r"c['’]est\s+vrai\b|je\s+confirme\b)",
+            msg,
+        ):
+            return "TRANCHER", _nulled(content=msg, query=None, mode="garde")
+        if re.match(
+            r"(?i)^\s*(?:c['’]est\s+(?:faux|pas\s+vrai)|pas\s+vrai\b|"
+            r"je\s+corrige\b|[ée]vid?amment\s+non\b|r[ée]tract\w+|annul\w+)",
+            msg,
+        ):
+            return "TRANCHER", _nulled(content=msg, query=None, mode="retire")
+
+    # « note que… » / « retiens que… » → REMEMBER (+ date FR relative)
+    if _REMEMBER_RE.search(msg):
+        parts = _REMEMBER_RE.split(msg.strip(), maxsplit=1)
+        content = (parts[-1] if parts else msg).strip() or msg
+        out = _nulled(content=content, query=None)
+        iso_date, expr = extract_date(content)
+        if iso_date:
+            out["valid_from"] = iso_date
+            out["content"] = strip_date_expr(content, expr)
+        return "REMEMBER", out
+
+    # Recall personnel à forme ancrée (« qu'as-tu retenu de moi ? »,
+    # « où est-ce que j habite ? ») → RECALL requête = message entier.
+    if _FAST_RECALL_RE.match(msg):
+        return "RECALL", _nulled(query=msg)
+
+    # Question de déduction (plurielle ou « est un »), jamais une croyance.
+    if msg.rstrip().endswith("?"):
+        m = _QUESTION_SUBSET_RE.match(msg.strip())
+        if m:
+            element = singularize(_strip_deduce_noise(m.group(1)))
+            set_name = singularize(_strip_deduce_noise(m.group(2)))
+            if element and set_name:
+                return "DEDUCE", _nulled(element=element, set_name=set_name)
+        m = _QUESTION_DEDUCE_RE.match(msg.strip())
+        if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+            element = _strip_deduce_noise(m.group(1))
+            set_name = _strip_deduce_noise(m.group(2))
+            if element and set_name:
+                return "DEDUCE", _nulled(element=element, set_name=set_name)
+
+    # Négations explicites (les X ne sont pas des Y, X n'est pas un Y…)
+    intent, out = _catch_negative(msg, "CHITCHAT", _nulled())
+    if intent == "ASSERT_NEGATIVE":
+        return intent, out
+
+    # Règles à extraction complète (« tous les X sont Y sauf Z », « tous les
+    # X <verbe> Y ») ; le « si … alors » sans extraction reste au LLM.
+    intent, out = _catch_rule(msg, "CHITCHAT", _nulled())
+    if intent == "ASSERT_RULE" and out.get("condition") and out.get("conclusion"):
+        return intent, out
+
+    # Quantificateurs (combien de / existe-t-il / tous les X sont-ils Y)
+    intent, out = _catch_quant(msg, "CHITCHAT", _nulled())
+    if intent == "QUANT_QUERY":
+        return intent, out
+
+    # Calcul numérique pur
+    intent, out = _catch_arith(msg, "CHITCHAT", _nulled())
+    if intent == "COMPUTE_ARITH":
+        return intent, out
+
+    # Déclencheurs d'outils appris (« quand je parle de X, cherche… »)
+    intent, out = _catch_trigger(msg, "CHITCHAT", _nulled())
+    if intent == "ASSERT_TOOL_TRIGGER":
+        return intent, out
+
+    # Copules énoncées (Phase 2) → mémoire, jamais le graphe direct.
+    if not msg.rstrip().endswith("?"):
+        if _SUBSET_RE.match(msg):
+            return "REMEMBER", _nulled(content=msg)
+        if _INSTANCE_RE.match(msg):
+            return "REMEMBER", _nulled(content=msg)
+
+    return None

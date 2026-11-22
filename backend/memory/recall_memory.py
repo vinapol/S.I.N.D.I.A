@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from db import get_connection
 from memory.conflicts import filter_winners
@@ -58,6 +59,38 @@ def _rerank(rows: list[dict], query: str) -> list[dict]:
     return sorted(rows, key=key, reverse=True)
 
 
+def _backfill_horodatage(rows: list[dict]) -> None:
+    """Complète created_at/updated_at/source/confiance des faits venus du RAG
+    depuis la base SQL (autoritative) — in-place, best-effort. Les faits
+    rétractés en SQL (« fantômes » Qdrant jamais purgés) sont élagués."""
+    ids = [r.get("id") for r in rows if r.get("id")]
+    if not ids:
+        return
+    conn = get_connection()
+    try:
+        ts = conn.execute(
+            """
+            SELECT id, created_at, updated_at, source, confiance, valid_until
+            FROM facts WHERE id = ANY(%s)
+            """,
+            (ids,),
+        ).fetchall()
+    finally:
+        conn.close()
+    ts_by_id = {str(t["id"]): t for t in ts or []}
+    for r in list(rows):
+        t = ts_by_id.get(str(r.get("id")))
+        if t is None or (
+            t["valid_until"] is not None and t["valid_until"] <= datetime.now()
+        ):
+            # rétracté/expiré (ou disparu de SQL) → pas vivant, on ne le garde pas
+            rows.remove(r)
+            continue
+        for k in ("created_at", "updated_at", "source", "confiance"):
+            if not r.get(k):
+                r[k] = t[k]
+
+
 def recall_memory(
     user_id: str,
     tags: list[str] | None = None,
@@ -93,7 +126,16 @@ def recall_memory(
                     h["source"] = "sql"
                     by_id[hid] = h
 
-            merged = _rerank(list(by_id.values()), query)
+            # Le payload Qdrant ne porte pas d'horodatage : sans backfill,
+            # les faits RAG sortent « date inconnue » et la narration à plage
+            # (Phase 6) ne peut pas les classer. La base SQL est autoritative.
+            fusion = list(by_id.values())
+            try:
+                _backfill_horodatage(fusion)
+            except Exception:
+                pass
+
+            merged = _rerank(list(fusion), query)
             merged = filter_winners(merged)
             if merged:
                 return {"ok": True, "data": merged, "mode": "rag"}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime
 from typing import Any
 
 from core.plan_next import plan_next
@@ -13,7 +14,7 @@ from core.relations_store import get_graph, get_tool_triggers, norm_symbol
 from core.route_task import route_task
 from core.tool_triggers import AUTO_SAFE_TOOLS, auto_args_for, deduce_tools
 from input.chitchat import chitchat
-from input.narrate import narrate
+from input.narrate import _plage, narrate
 from memory.recall_memory import recall_memory
 from tools.inference_tools import derive_graph
 from tools.registry import get_tool, is_enabled
@@ -47,6 +48,21 @@ _PERSONAL_RECALL = re.compile(
 
 # Recall « flou » : l'utilisateur veut tout ce qui existe, pas une recherche ciblée.
 _BROAD_RECALL = re.compile(r"(?i)\b(souviens|rappelle[- ]?moi|de quoi|mémoire)\b")
+
+
+def _recall_broad(user_message: str | None) -> bool:
+    """Recall flou : tout ramener, la filtration fine se fait ensuite.
+
+    Deux cas : demande explicite (« souviens-tu », « mémoire ») OU question
+    à plage temporelle (« ce matin », « hier », « depuis … ») — pour celles-ci
+    la filtration pertinent/temporel se fait à la narration (Phase 6),
+    pré-filtrer ici par tokens de query viderait la plage.
+    """
+    if not user_message:
+        return False
+    if _BROAD_RECALL.search(user_message):
+        return True
+    return _plage(user_message, datetime.now()) is not None
 
 
 def _relevant_rows(rows: list, query: str) -> list:
@@ -421,7 +437,7 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
 
     if task == "recall_memory" and result.get("ok"):
         query = call_args.get("query") or user_message
-        broad = bool(_BROAD_RECALL.search(user_message or ""))
+        broad = _recall_broad(user_message)
         if not broad and call_args.get("query"):
             # requête ciblée : les hits (RAG inclus) doivent coller aux termes ;
             # sinon on ne garde rien de la mémoire (le graphe prend le relais)
