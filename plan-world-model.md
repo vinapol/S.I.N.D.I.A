@@ -145,12 +145,41 @@ Implémenté :
   now + delai_s (loupe initiale : prédiction née déjà échue).
 **Critère fin :** vérifié en live (voir ci-dessus).
 
-## Phase 5 — Stockage graphe (Neo4j) — après la boucle qui tourne
-- relations_store vers Neo4j en gardant l'abstraction core/relations_* intacte
-  (le déterminisme ne connaît jamais Neo4j, déjà posé comme contrainte).
-- Transitivités longues (≥ 3 hops) et chaînes causales = requêtes Cypher ;
-  infer.py redevient un cache.
-- Benchmark A/B Postgres vs Neo4j sur la suite de dérives avant de basculer.
+## Phase 5 — Stockage graphe (Neo4j) — FAIT (22/11/2026), bascule en attente de décision
+Implémenté :
+- Neo4j 6.4.1 : container réparé (mot de passe ≥ 8 car. : `neo4j/sindia2026`,
+  corrigé dans docker-compose.yml + README), driver `neo4j` ajouté aux
+  requirements + .env (`RELATIONS_BACKEND=postgres|neo4j` par défaut postgres,
+  NEO4J_URI/USER/PASSWORD).
+- `graph/neo4j_store.py` : miroir complet de l'abstraction relations (add_*/get_*/
+  list/delete), modèle `(:Symbole {user_id, nom})` + arêtes SUBSET/INSTANCE/
+  PAIR{rel}, SetOp/Decl/Negatif/Trigger, règles = arêtes REGLE. Requêtes Cypher
+  longues : `chemins_transitifs` (SUBSET|INSTANCE*), `chaines_causales`
+  (REGLE*1..), `membres_derivees` (fermeture ∈ en Cypher), `nettoyer_user`.
+- Branchement par env : chaque point d'entrée de persistance
+  (relations_store, relations_ops, relations_graph, relations_manage) commence
+  par `if vers_neo4j(): …neo4j_store…` sinon code Postgres inchangé. La couche
+  déterministe (infer.py et al.) ne connaît jamais Neo4j — abstraction intacte.
+- **Bench A/B** (`bench_relations.py [N]`) : même graphe écrit des deux côtés,
+  comparaison fermeture ∈ + transitifs ≥ 3 hops (assert cohérence PG == Neo4j ;
+  purge bench préalable pour éviter les résidus de runs tués). Résultats :
+  - n=120 : écriture 1,41 s vs 0,70 s ; fermeture ∈ 0,08 s vs 0,09 s.
+  - n=400 : écriture 4,36 s vs 2,18 s ; fermeture ∈ **2,81 s vs 0,11 s (~25×)** ;
+    transitifs ≥ 3 hops 0,00 s (BFS couples) vs 0,66 s (Cypher chemins réels).
+- Fix au passage : `core/infer_close.py` — `close_subsets`/`close_instances`
+  re-scalaient toute la fermeture à chaque passe (O³ implicite : >60 s en
+  non-terminaison apparente sur chaîne 121) ; réécrites en BFS par nœud,
+  sémantique identique, 15 tests d'inférence verts.
+- Tests : tests/test_graph_neo4j.py (7, intégration Neo4j live, skip si
+  container absent : parité écriture/lecture, deletes, idempotence MERGE,
+  chemins 3 hops, chaînes causales, fermeture Cypher == fermeture Python).
+  Suite déterministe : 197 passed (hors fichiers dépendance externe :
+  parse_smoke/google_tools/mcp/tts/read_page).
+- Vérifié en live : A/B cohérent sur les trois tailles (n=30/120/400).
+**En attente de décision :** bascule `RELATIONS_BACKEND=neo4j` par défaut non
+faite — Postgres tient jusqu'à ~400 nœuds, Neo4j gagne nettement sur la
+fermeture ∈ au-delà (~25× à n=400) et permet requêtes de chemins + chaînes
+causales natives. À trancher avec Moïse (« nous aviserons après »).
 
 ## Phase 6 — Boucle exposée (langage + UI)
 - Narration : « j'ai observé…, j'avais prédit…, vérifié/contraires », traces.

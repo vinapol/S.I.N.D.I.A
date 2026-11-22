@@ -13,6 +13,7 @@ Tous les symboles passent par norm_symbol (casefold).
 from __future__ import annotations
 
 from db import get_connection
+from graph.store import vers_neo4j
 
 
 def norm_symbol(s: str) -> str:
@@ -29,6 +30,10 @@ def norm_symbol(s: str) -> str:
 
 
 def add_subset(user_id: str, child: str, parent: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_subset as _neo
+        return _neo(user_id, child, parent)
+
     """child ⊆ parent"""
     child, parent = norm_symbol(child), norm_symbol(parent)
     if not child or not parent:
@@ -59,6 +64,10 @@ def add_subset(user_id: str, child: str, parent: str) -> dict:
 
 
 def add_instance(user_id: str, element: str, set_name: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_instance as _neo
+        return _neo(user_id, element, set_name)
+
     """element ∈ set_name"""
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
@@ -92,6 +101,10 @@ def add_instance(user_id: str, element: str, set_name: str) -> dict:
 def add_rule(
     user_id: str, condition: str, conclusion: str, exception: str = ""
 ) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_rule as _neo
+        return _neo(user_id, condition, conclusion, exception)
+
     """Règle si/alors : x ∈ condition ⇒ x ∈ conclusion (sauf x ∈ exception)."""
     condition = norm_symbol(condition)
     conclusion = norm_symbol(conclusion)
@@ -130,6 +143,10 @@ _NEG_KINDS = frozenset({"not_instance", "not_subset"})
 
 
 def add_negative(user_id: str, kind: str, left_el: str, right_el: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_negative as _neo
+        return _neo(user_id, kind, left_el, right_el)
+
     """Négation explicite : x ∉ A (not_instance) ou A ⊄ B (not_subset)."""
     kind = (kind or "").strip().casefold()
     left_el, right_el = norm_symbol(left_el), norm_symbol(right_el)
@@ -156,6 +173,10 @@ def add_negative(user_id: str, kind: str, left_el: str, right_el: str) -> dict:
 
 
 def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_tool_trigger as _neo
+        return _neo(user_id, condition, tool_name)
+
     """Déclencheur d'outil : quand le message touche `condition`, tool_name s'ajoute."""
     condition = norm_symbol(condition)
     tool_name = (tool_name or "").strip()
@@ -182,6 +203,10 @@ def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
 
 
 def get_tool_triggers(user_id: str) -> set[tuple[str, str]]:
+    if vers_neo4j():
+        from graph.neo4j_store import get_tool_triggers as _neo
+        return _neo(user_id)
+
     """Déclencheurs utilisateur : {(condition, tool_name)}."""
     conn = get_connection()
     try:
@@ -200,6 +225,10 @@ def get_tool_triggers(user_id: str) -> set[tuple[str, str]]:
 
 
 def get_graph(user_id: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import get_full_graph as _neo
+        return _neo(user_id)
+
     """Charge le graphe user (⊆, ∈, ops, decls, pairs)."""
     from core.relations_graph import get_full_graph
 

@@ -5,6 +5,7 @@ psycopg[binary]>=3.2
 openai>=1.60
 python-dotenv>=1.0
 qdrant-client>=1.12
+neo4j>=5.25
 pytest>=8
 -r requirements-tools.txt
 # Voix (voice/tts.py) — optionnel : TTS_ENABLED=0 sans ces paquets.

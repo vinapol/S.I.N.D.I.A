@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from db import get_connection
+from graph.store import vers_neo4j
 
 
 def get_full_graph(user_id: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import get_full_graph as _neo
+        return _neo(user_id)
+
     conn = get_connection()
     try:
         subsets = conn.execute(

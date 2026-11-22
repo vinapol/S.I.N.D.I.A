@@ -3,16 +3,20 @@
 
 def close_subsets(subsets: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """A ⊆ B ∧ B ⊆ C ⇒ A ⊆ C."""
-    closed = set(subsets)
-    changed = True
-    while changed:
-        changed = False
-        snap = list(closed)
-        for a, b in snap:
-            for b2, c in snap:
-                if b == b2 and (a, c) not in closed:
-                    closed.add((a, c))
-                    changed = True
+    enfants: dict[str, set[str]] = {}
+    for a, b in subsets:
+        enfants.setdefault(a, set()).add(b)
+    closed = set()
+    for a in enfants:
+        vus: set[str] = set()
+        frontiere = list(enfants[a])
+        while frontiere:
+            b = frontiere.pop()
+            if b in vus:
+                continue
+            vus.add(b)
+            frontiere.extend(enfants.get(b, ()))
+        closed.update((a, b) for b in vus)
     return closed
 
 
@@ -21,13 +25,20 @@ def close_instances(
     instances: set[tuple[str, str]],
 ) -> set[tuple[str, str]]:
     """x ∈ A ∧ A ⊆ B ⇒ x ∈ B."""
+    parents: dict[str, set[str]] = {}
+    for a, b in subsets:
+        parents.setdefault(a, set()).add(b)
     derived = set(instances)
-    changed = True
-    while changed:
-        changed = False
-        for x, a in list(derived):
-            for a2, b in subsets:
-                if a == a2 and (x, b) not in derived:
-                    derived.add((x, b))
-                    changed = True
+    for x, a in instances:
+        if a not in parents:
+            continue
+        vus: set[str] = set()
+        frontiere = list(parents[a])
+        while frontiere:
+            b = frontiere.pop()
+            if b in vus:
+                continue
+            vus.add(b)
+            frontiere.extend(parents.get(b, ()))
+        derived.update((x, b) for b in vus)
     return derived

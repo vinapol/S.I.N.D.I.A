@@ -183,7 +183,7 @@ make help        # liste des cibles
 |---------|-----------|-------------------|
 | **Postgres** | `5433` | `sindia` / `sindia`, DB `sindia` |
 | **Qdrant** | `6335` | `http://127.0.0.1:6335` |
-| **Neo4j** | `7474` / `7687` | `neo4j` / `sindia` |
+| **Neo4j** | `7474` / `7687` | `neo4j` / `sindia2026` |
 | **Redis** | `6380` | `redis://127.0.0.1:6380/0` |
 | **Médias** | volume `sindia_media` | fichiers image / son / docs |
 

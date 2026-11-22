@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from core.relations_store import norm_symbol
 from db import get_connection
+from graph.store import vers_neo4j
 
 
 def list_relations(user_id: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import list_relations as _neo
+        return _neo(user_id)
+
     conn = get_connection()
     try:
         subsets = conn.execute(
@@ -88,6 +93,10 @@ def list_relations(user_id: str) -> dict:
 
 
 def delete_subset(user_id: str, child: str, parent: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import delete_subset as _neo
+        return _neo(user_id, child, parent)
+
     child, parent = norm_symbol(child), norm_symbol(parent)
     return _delete(
         """
@@ -100,6 +109,10 @@ def delete_subset(user_id: str, child: str, parent: str) -> dict:
 
 
 def delete_instance(user_id: str, element: str, set_name: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import delete_instance as _neo
+        return _neo(user_id, element, set_name)
+
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     return _delete(
         """
@@ -112,6 +125,10 @@ def delete_instance(user_id: str, element: str, set_name: str) -> dict:
 
 
 def delete_set_op(user_id: str, result: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import delete_set_op as _neo
+        return _neo(user_id, result)
+
     result = norm_symbol(result)
     return _delete(
         "DELETE FROM relation_set_ops WHERE user_id=%s AND result=%s RETURNING result",
@@ -121,6 +138,10 @@ def delete_set_op(user_id: str, result: str) -> dict:
 
 
 def delete_decl(user_id: str, name: str) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import delete_decl as _neo
+        return _neo(user_id, name)
+
     name = norm_symbol(name)
     return _delete(
         "DELETE FROM relation_decls WHERE user_id=%s AND name=%s RETURNING name",
@@ -132,6 +153,10 @@ def delete_decl(user_id: str, name: str) -> dict:
 def delete_pair(
     user_id: str, rel_name: str, left_el: str, right_el: str
 ) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import delete_pair as _neo
+        return _neo(user_id, rel_name, left_el, right_el)
+
     rel_name, left_el, right_el = map(
         norm_symbol, (rel_name, left_el, right_el)
     )

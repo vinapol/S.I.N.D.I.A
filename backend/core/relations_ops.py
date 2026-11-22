@@ -5,11 +5,16 @@ from __future__ import annotations
 from core.infer_symbols import OPS
 from core.relations_store import norm_symbol
 from db import get_connection
+from graph.store import vers_neo4j
 
 
 def add_set_op(
     user_id: str, result: str, op: str, left: str, right: str
 ) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_set_op as _neo
+        return _neo(user_id, result, op, left, right)
+
     result, left, right = map(norm_symbol, (result, left, right))
     op = op.strip().casefold()
     if op not in OPS:
@@ -49,6 +54,10 @@ def add_set_op(
 def add_relation_decl(
     user_id: str, name: str, domain: str, codomain: str
 ) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_relation_decl as _neo
+        return _neo(user_id, name, domain, codomain)
+
     name, domain, codomain = map(norm_symbol, (name, domain, codomain))
     if not name or not domain or not codomain:
         return {"ok": False, "error": "name, domain, codomain requis"}
@@ -82,6 +91,10 @@ def add_relation_decl(
 def add_pair(
     user_id: str, rel_name: str, left_el: str, right_el: str
 ) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import add_pair as _neo
+        return _neo(user_id, rel_name, left_el, right_el)
+
     rel_name, left_el, right_el = map(
         norm_symbol, (rel_name, left_el, right_el)
     )

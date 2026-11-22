@@ -33,7 +33,7 @@ services:
   neo4j:
     image: neo4j:5-community
     environment:
-      NEO4J_AUTH: neo4j/sindia
+      NEO4J_AUTH: neo4j/sindia2026
     ports:
       - "7474:7474"   # Browser HTTP
       - "7687:7687"   # Bolt
