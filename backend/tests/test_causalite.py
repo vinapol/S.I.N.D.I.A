@@ -220,16 +220,18 @@ def test_upsert_regle_predire_sans_delai_rejete():
 # ------------------------------------------------------- évaluer : événement
 
 def test_evaluer_declenche_evenement(monkeypatch):
-    faits = []
+    evenements = []
 
-    def fake_create_memory(**kw):
-        faits.append(kw)
-        return {"ok": True, "data": {"id": "f-1"}}
+    def fake_create_event(**kw):
+        evenements.append(kw)
+        return {"ok": True, "data": {"id": "e-1"}}
 
-    monkeypatch.setattr("memory.create_memory.create_memory", fake_create_memory)
+    import memory.events as mem_events
+    monkeypatch.setattr(mem_events, "create_event", fake_create_event)
     c = SequenceConn([
         [regle()],                              # SELECT causal_rules
         [{"anomalie": True}],                   # SELECT dernières mesures
+        [],                                     # SELECT dedup events (aucun récent)
         None,                                   # UPDATE causal_rules (retour ignoré)
         [],                                     # SELECT predictions
     ])
@@ -239,21 +241,24 @@ def test_evaluer_declenche_evenement(monkeypatch):
     assert out["ok"] and len(out["declenchements"]) == 1
     d = out["declenchements"][0]
     assert d["action"] == "evenement" and d["ok"]
-    assert faits[0]["content"] == "alarme : RAM saturée"
-    assert faits[0]["source"] == "inference:regle"
+    assert evenements[0]["contenu"] == "alarme : RAM saturée"
+    assert evenements[0]["source"] == "inference:regle"
+    assert evenements[0]["rule_id"] == regle()["id"]
+    # écrit via la connexion partagée de evaluer (transaction unique)
+    assert evenements[0]["conn"] is c
 
 
 def test_evaluer_evenement_deduplique(monkeypatch):
-    """Le fait événement déjà actif n'est pas réécrit : updated_at touché."""
+    """Le même événement dans la fenêtre anti_spam_s n'est pas réécrit."""
+    import memory.events as mem_events
     monkeypatch.setattr(
-        "memory.create_memory.create_memory",
-        lambda **kw: pytest.fail("fait identique actif : pas de réécriture"),
+        mem_events, "create_event",
+        lambda **kw: pytest.fail("événement identique déjà journalisé"),
     )
     c = SequenceConn([
         [regle()],                # SELECT causal_rules
         [{"anomalie": True}],     # SELECT dernières mesures
-        [{"id": "f-1"}],          # SELECT fait identique encore actif
-        None,                     # UPDATE facts (touch updated_at)
+        [{"id": "e-1"}],          # SELECT events (identique récent → déjà là)
         None,                     # UPDATE causal_rules
         [],                       # SELECT predictions
     ])
@@ -265,7 +270,8 @@ def test_evaluer_evenement_deduplique(monkeypatch):
 
 
 def test_evaluer_laisse_tranche_si_pas_d_anomalie(monkeypatch):
-    monkeypatch.setattr("memory.create_memory.create_memory",
+    import memory.events as mem_events
+    monkeypatch.setattr(mem_events, "create_event",
                         lambda **kw: pytest.fail("ne doit pas être appelé"))
     c = SequenceConn([
         [regle()],                              # SELECT causal_rules
@@ -479,6 +485,8 @@ def test_tick_branche_causalite(monkeypatch):
     appels = []
     monkeypatch.setattr(pengine, "_causalite_evaluer",
                         lambda u, a: appels.append((u, a)) or {"ok": True})
+    monkeypatch.setattr(pengine, "_causalite_apprendre",
+                        lambda u, s: {"ok": True, "proposees": []})
     monkeypatch.setattr(pengine, "_marquer_run", lambda job_id: None)
     out = pengine.tick(now=NOW)
     assert len(out) == 1

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
 from typing import Any
 
 from core.plan_next import plan_next
@@ -62,7 +61,9 @@ def _recall_broad(user_message: str | None) -> bool:
         return False
     if _BROAD_RECALL.search(user_message):
         return True
-    return _plage(user_message, datetime.now()) is not None
+    from core.horloge import maintenant
+
+    return _plage(user_message, maintenant()) is not None
 
 
 def _relevant_rows(rows: list, query: str) -> list:

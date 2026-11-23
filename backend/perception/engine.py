@@ -1,8 +1,8 @@
 """Phase 3 — moteur de perception : capteur « machine », anomalies, journal.
 
 Tout est déterministe : les mesures brutes vont dans `mesures`, une anomalie
-(seuil déclaratif franchi) crée un fait en mémoire par écriture directe
-(source `capteur`) — jamais via le parsing LLM. Principe bord montant : le
+(seuil déclaratif franchi) écrit un ÉVÉNEMENT daté (Phase 8, table `events`,
+source `capteur`, jamais via le parsing LLM). Principe bord montant : le
 fait n'est écrit qu'au passage normal → anormal, pas à chaque mesure.
 """
 
@@ -13,7 +13,7 @@ from datetime import datetime
 from json import dumps
 
 from db import get_connection
-from memory.create_memory import create_memory
+from memory.events import create_event
 
 # Seuils déclaratifs par défaut (surchargeables par job via JSONB)
 SEUILS_DEFAUT = {"ram_pct": 90.0, "disk_pct": 95.0, "swap_pct": 90.0, "cpu_pct": 95.0}
@@ -87,7 +87,29 @@ def enregistrer_mesures(
 
 
 def purge_mesures(conn, user_id: str, jours: int = TTL_JOURS) -> None:
-    """TTL applicatif : évite l'explosion de la table de mesures."""
+    """TTL applicatif + rollup (Phase 8) : les mesures plus vieilles que `jours`
+    sont agrégées à l'heure dans `mesures_rollups` (buckets non encore agrégés)
+    puis effacées — `mesures` reste plafonnée, la trace statistique survit."""
+    conn.execute(
+        """
+        INSERT INTO mesures_rollups
+            (user_id, capteur, metrique, bucket, nb, vmin, vmax, vmoy, nb_anomalies)
+        SELECT m.user_id, m.capteur, m.metrique, date_trunc('hour', m.mesure_at),
+               count(*), min(m.valeur), max(m.valeur), avg(m.valeur),
+               count(*) FILTER (WHERE m.anomalie)
+        FROM mesures m
+        WHERE m.user_id = %s
+          AND m.mesure_at < CURRENT_TIMESTAMP - (%s || ' days')::interval
+          AND NOT EXISTS (
+              SELECT 1 FROM mesures_rollups r
+              WHERE r.user_id = m.user_id AND r.metrique = m.metrique
+                AND r.bucket = date_trunc('hour', m.mesure_at)
+          )
+        GROUP BY m.user_id, m.capteur, m.metrique, date_trunc('hour', m.mesure_at)
+        ON CONFLICT (user_id, metrique, bucket) DO NOTHING
+        """,
+        (user_id, jours),
+    )
     conn.execute(
         "DELETE FROM mesures WHERE user_id = %s AND mesure_at < CURRENT_TIMESTAMP - (%s || ' days')::interval",
         (user_id, jours),
@@ -124,7 +146,7 @@ def collect_machine(
         return {"ok": False, "error": snapshot.get("error", "snapshot indisponible")}
 
     anomalies = anomalies_de(snapshot, seuils)
-    faits_ecrits: list[str] = []
+    evenements: list[str] = []
 
     conn = get_connection()
     try:
@@ -144,14 +166,22 @@ def collect_machine(
                 f"{a['metrique']} = {a['valeur']} {a['unite']} "
                 f"(seuil {a['seuil']})"
             ).replace(" %", " %")
-            rep = create_memory(
-                content=f"anomalie machine : {detail}",
-                tags=["perception", "machine"],
+            # Phase 8 : une observation ponctuelle datée → événement (table
+            # events), plus un « fait » à validité — le cloisonnement du
+            # recall personnel reste identique.
+            rep = create_event(
+                contenu=f"anomalie machine : {detail}",
                 user_id=SYSTEM_USER_ID,
                 source=f"capteur:{capteur}",
+                tags=["perception", "machine"],
+                metrique=a["metrique"],
+                valeur=a["valeur"],
+                unite=a["unite"],
+                seuil=a["seuil"],
+                conn=conn,
             )
             if rep.get("ok"):
-                faits_ecrits.append(rep["data"]["id"] if isinstance(rep.get("data"), dict) else str(rep["data"]))
+                evenements.append(rep["data"]["id"])
         conn.commit()
     finally:
         conn.close()
@@ -161,7 +191,7 @@ def collect_machine(
         "capteur": capteur,
         "mesures": len(_METRIQUES),
         "anomalies": anomalies,
-        "faits": faits_ecrits,
+        "evenements": evenements,
     }
 
 
@@ -273,6 +303,11 @@ def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
         if res.get("ok"):
             # Phase 4 : anomalies fraîches → agenda causal (règles + verdicts).
             res["causalite"] = _causalite_evaluer(job["user_id"], res.get("anomalies"))
+            # Phase 7 : les mesures fraîches nourrissent le watcher qui apprend
+            # des candidates causales (file de validation humaine).
+            res["apprentissage"] = _causalite_apprendre(
+                job["user_id"], {**SEUILS_DEFAUT, **(job.get("seuils") or {})}
+            )
         rapport.append({"job": str(job["id"]), "capteur": job["capteur"], "run": True, **res})
     return rapport
 
@@ -283,6 +318,17 @@ def _causalite_evaluer(user_id: str, anomalies: list[dict] | None) -> dict:
         from causality.engine import evaluer as causality_evaluer
 
         return causality_evaluer(user_id, anomalies=anomalies)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _causalite_apprendre(user_id: str, seuils: dict) -> dict:
+    """Hook apprentissage (Phase 7) défensif : une panne du module ne bloque
+    pas la perception ; désactivable via CAUSAL_LEARN_ACTIVE=0."""
+    try:
+        from causality.learn import observation
+
+        return observation(user_id, seuils=seuils)
     except Exception as e:
         return {"ok": False, "error": str(e)}
 

@@ -59,8 +59,13 @@ def upsert_regle(
     verification: dict | None = None,
     anti_spam_s: int = 300,
     active: bool = True,
+    confiance: float | None = None,
 ) -> dict:
-    """Crée une règle causale : « si métrique P op seuil pendant N périodes → action »."""
+    """Crée une règle causale : « si métrique P op seuil pendant N périodes → action ».
+
+    confiance None → défaut DB (0.5) ; les règles apprises (Phase 7) naissent
+    volontairement plus basses (0.30) et évoluent avec les verdicts.
+    """
     metrique = (metrique or "").strip()
     if not metrique:
         return {"ok": False, "error": "métrique requise"}
@@ -97,15 +102,18 @@ def upsert_regle(
             INSERT INTO causal_rules (
                 user_id, declencheur, metrique, op, seuil, periodes,
                 action_kind, evenement, tool_name, args_json,
-                prediction, delai_s, verification, anti_spam_s, active
+                prediction, delai_s, verification, anti_spam_s, active, confiance
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s::jsonb, %s, %s, COALESCE(%s, 0.5))
             RETURNING id
             """,
             (
                 user_id, declencheur, metrique, op, float(seuil), periodes,
                 action_kind, evenement, tool_name, json.dumps(args_json or {}),
-                prediction, delai_s, json.dumps(verification or {}), anti_spam_s, active,
+                prediction, delai_s, json.dumps(verification or {}), anti_spam_s,
+                active, None if confiance is None else float(
+                    max(0.0, min(1.0, float(confiance)))
+                ),
             ),
         ).fetchone()
         conn.commit()
@@ -270,34 +278,35 @@ def _anti_spam(regle: dict, now: datetime) -> bool:
 def _appliquer(conn, user_id: str, regle: dict, clock: Horloge | None, now: datetime) -> dict:
     kind = regle["action_kind"]
     if kind == "evenement":
-        from memory.create_memory import create_memory
+        from memory.events import create_event
 
         contenu = str(regle["evenement"])
-        # anti-pollution mémoire : le même événement ne s'accumule pas
-        # tant qu'il reste actif — on rafraîchit updated_at seulement.
+        # anti-pollution : le même événement n'est pas réécrit tant que
+        # l'anti-spam de la règle n'est pas écoulé (Phase 8 : table events,
+        # journaux horodatés — plus de « fait » à validité pour ça).
+        fen = int(regle.get("anti_spam_s") or 0)
         deja = conn.execute(
             """
-            SELECT id FROM facts
-            WHERE user_id = %s AND content = %s AND source = %s
-              AND valid_until IS NULL
+            SELECT id FROM events
+            WHERE user_id = %s AND contenu = %s AND source = %s
+              AND rule_id = %s
+              AND created_at >= %s
             ORDER BY created_at DESC LIMIT 1
             """,
-            (user_id, contenu, "inference:regle"),
+            (user_id, contenu, "inference:regle", regle["id"],
+             now - timedelta(seconds=fen)),
         ).fetchone()
         if deja:
-            conn.execute(
-                "UPDATE facts SET updated_at = now() WHERE id = %s",
-                (deja["id"],),
-            )
             return {"action": "evenement", "ok": True, "deduplique": True,
                     "erreur": None}
 
-        rep = create_memory(
-            content=contenu,
-            tags=["causalite", "regle"],
+        rep = create_event(
+            contenu=contenu,
             user_id=user_id,
             source="inference:regle",
-            confiance=0.9,
+            tags=["causalite", "regle"],
+            rule_id=str(regle["id"]),
+            conn=conn,
         )
         return {"action": "evenement", "ok": bool(rep.get("ok")),
                 "erreur": rep.get("error")}

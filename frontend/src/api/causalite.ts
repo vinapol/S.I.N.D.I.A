@@ -1,4 +1,25 @@
 // Phase 4 — Causalité : journal (règles/predictions/actions) et file d'actions.
+// Phase 7 — candidates causales apprises des mesures (file de validation).
+
+export type CausalCandidate = {
+  id: string;
+  metrique_a: string;
+  metrique_b: string;
+  op: string;
+  seuil_a: number;
+  seuil_b: number;
+  periodes: number;
+  occurrences: number;
+  occasions: number;
+  taux: number;
+  delai_moyen_s: number;
+  fenetre_s: number;
+  statut: "pending" | "accepted" | "rejected";
+  rule_id: string | null;
+  source: string;
+  created_at: string;
+  decided_at: string | null;
+};
 
 export type CausalRegle = {
   id: string;
@@ -119,5 +140,39 @@ export async function supprimerRegle(regleId: string, userId = "moise") {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (!data?.ok) throw new Error(data?.error ?? "suppression refusée");
+  return data;
+}
+
+// ---------------------------------------------------------------- Phase 7
+
+export async function getCausalCandidates(
+  statut = "pending",
+  userId = "moise",
+): Promise<CausalCandidate[]> {
+  const res = await fetch(
+    `/causality/candidates?statut=${encodeURIComponent(statut)}&user_id=${encodeURIComponent(userId)}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok) throw new Error("candidates causales indisponibles");
+  return data.data as CausalCandidate[];
+}
+
+export async function decideCausalCandidate(
+  candidateId: string,
+  accept: boolean,
+  userId = "moise",
+) {
+  const res = await fetch(
+    `/causality/candidates/${encodeURIComponent(candidateId)}/${accept ? "accept" : "reject"}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: userId }),
+    },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data?.ok) throw new Error(data?.error ?? "décision refusée");
   return data;
 }

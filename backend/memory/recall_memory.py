@@ -3,11 +3,42 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 
 from db import get_connection
 from memory.conflicts import filter_winners
+from memory.events import journal_events
 from memory.qdrant_store import search_facts
+
+
+def _evenements_rescents(user_id: str, limit: int = 20) -> list[dict]:
+    """Événements du user (Phase 8) habillés en lignes recall-friendlies.
+
+    Les événements capteur vivent sous sindia-system → jamais ici : le
+    cloisonnement du recall personnel est conservé. Les événements de règles
+    causales (source inference:regle) restent visibles, comme ils l'étaient
+    du temps où ils étaient écrits en `facts`."""
+    try:
+        out = journal_events(user_id=user_id, limit=limit)
+    except Exception:
+        return []
+    if not out.get("ok"):
+        return []
+    return [
+        {
+            "id": e.get("id"),
+            "content": e.get("contenu"),
+            "user_id": user_id,
+            "source": e.get("source") or "evenement",
+            "confiance": 0.9,
+            "tags": e.get("tags") or [],
+            "valid_until": None,
+            "created_at": e.get("created_at"),
+            "updated_at": None,
+            "evenement": True,
+        }
+        for e in out.get("data") or []
+        if e.get("contenu")
+    ]
 
 
 def _sql_recall(
@@ -78,10 +109,13 @@ def _backfill_horodatage(rows: list[dict]) -> None:
     finally:
         conn.close()
     ts_by_id = {str(t["id"]): t for t in ts or []}
+    from core.horloge import maintenant
+
+    reference = maintenant()
     for r in list(rows):
         t = ts_by_id.get(str(r.get("id")))
         if t is None or (
-            t["valid_until"] is not None and t["valid_until"] <= datetime.now()
+            t["valid_until"] is not None and t["valid_until"] <= reference
         ):
             # rétracté/expiré (ou disparu de SQL) → pas vivant, on ne le garde pas
             rows.remove(r)
@@ -134,6 +168,9 @@ def recall_memory(
                 _backfill_horodatage(fusion)
             except Exception:
                 pass
+            # Phase 8 : les événements du user restent recallables (après le
+            # backfill, sinon leur id non-fact les ferait élaguer)
+            fusion += _evenements_rescents(user_id)
 
             merged = _rerank(list(fusion), query)
             merged = filter_winners(merged)
@@ -143,7 +180,9 @@ def recall_memory(
             rag_error = str(e)
 
     try:
-        rows = filter_winners(_sql_recall(user_id, tags, query))
+        rows = filter_winners(
+            _sql_recall(user_id, tags, query) + _evenements_rescents(user_id)
+        )
         out: dict = {"ok": True, "data": rows, "mode": "sql"}
         if rag_error:
             out["rag_warning"] = rag_error

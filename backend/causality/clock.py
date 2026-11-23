@@ -14,7 +14,10 @@ class Horloge:
 
 class HorlogeReelle(Horloge):
     def maintenant(self) -> datetime:
-        return datetime.now()
+        # Temps propre Phase 8 : passe par core/horloge (SINDIA_NOW substituable)
+        from core.horloge import maintenant
+
+        return maintenant()
 
 
 class HorlogeFigee(Horloge):

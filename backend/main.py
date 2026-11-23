@@ -583,6 +583,7 @@ def perception_job_delete(job_id: str, user_id: str = "moise"):
 # ----------------------------------------------------------------- causalité
 
 from causality import engine as causality_engine  # noqa: E402
+from causality import learn as causality_learn  # noqa: E402
 
 
 class CausalRuleCreate(BaseModel):
@@ -623,6 +624,32 @@ def causality_journal(user_id: str = "moise"):
 @app.get("/causality/actions")
 def causality_actions(user_id: str = "moise"):
     return causality_engine.actions_en_attente(user_id=user_id)
+
+
+@app.get("/causality/candidates")
+def causality_candidates(statut: str = "pending", user_id: str = "moise"):
+    """Candidates causales apprises des mesures (Phase 7, file de validation)."""
+    return causality_learn.list_candidates(user_id=user_id, statut=statut)
+
+
+class CandidateDecision(BaseModel):
+    user_id: str = Field(default="moise")
+
+
+@app.post("/causality/candidates/{candidate_id}/accept")
+def causality_candidate_accept(candidate_id: str, body: CandidateDecision):
+    """Accept → règle causale écrite (confiance initiale 0.30)."""
+    return causality_learn.decide_candidate(
+        user_id=body.user_id, candidate_id=candidate_id, accept=True,
+    )
+
+
+@app.post("/causality/candidates/{candidate_id}/reject")
+def causality_candidate_reject(candidate_id: str, body: CandidateDecision):
+    """Reject → la paire (antécédent, conséquent) n'est plus jamais proposée."""
+    return causality_learn.decide_candidate(
+        user_id=body.user_id, candidate_id=candidate_id, accept=False,
+    )
 
 
 @app.post("/causality")

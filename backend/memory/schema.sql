@@ -241,3 +241,68 @@ CREATE TABLE IF NOT EXISTS tool_approvals (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, tool_name)
 );
+
+-- Migration 0008 — Phase 7 : candidates causales apprises des mesures.
+-- Le watcher apprend « anomalie de A → anomalie de B dans X s » sur la table
+-- mesures ; rien n'entre dans causal_rules sans validation humaine (Phase 2bis).
+CREATE TABLE IF NOT EXISTS causal_candidates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    metrique_a TEXT NOT NULL,           -- antécédent : métrique du déclencheur
+    metrique_b TEXT NOT NULL,           -- conséquent : métrique prédite
+    op TEXT NOT NULL DEFAULT '>',
+    seuil_a REAL NOT NULL,              -- seuil capteur de A (état anomalie)
+    seuil_b REAL NOT NULL,              -- seuil capteur de B (verdict prédiction)
+    periodes INT NOT NULL DEFAULT 1 CHECK (periodes >= 1),
+    occurrences INT NOT NULL DEFAULT 0 CHECK (occurrences >= 0),
+    occasions INT NOT NULL DEFAULT 0 CHECK (occasions >= 0),
+    taux REAL NOT NULL DEFAULT 0 CHECK (taux >= 0 AND taux <= 1),
+    delai_moyen_s INT NOT NULL DEFAULT 0 CHECK (delai_moyen_s >= 0),
+    fenetre_s INT NOT NULL DEFAULT 900 CHECK (fenetre_s > 0),
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'accepted', 'rejected')),
+    rule_id UUID,
+    source TEXT NOT NULL DEFAULT 'learn:mesures',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS causal_candidates_user_statut_idx
+    ON causal_candidates (user_id, statut);
+CREATE UNIQUE INDEX IF NOT EXISTS causal_candidates_paire_statut_idx
+    ON causal_candidates (user_id, metrique_a, metrique_b, statut);
+
+-- Migration 0009 — Phase 8 : temps propre et événements.
+-- events = observations ponctuelles datées (anomalies capteurs, événements de
+-- règles causales) — les faits universels restent dans facts.
+CREATE TABLE IF NOT EXISTS events (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,               -- capteur → sindia-system ; règles → user
+    contenu TEXT NOT NULL,
+    source TEXT NOT NULL,                -- capteur:machine / inference:regle
+    metrique TEXT,
+    valeur REAL,
+    unite TEXT,
+    seuil REAL,
+    rule_id UUID,
+    tags TEXT [] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS events_user_time_idx ON events (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS events_source_idx ON events (source);
+
+-- Agrégats horaires des mesures : survivent à la purge des mesures brutes.
+CREATE TABLE IF NOT EXISTS mesures_rollups (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    capteur TEXT NOT NULL,
+    metrique TEXT NOT NULL,
+    bucket TIMESTAMP NOT NULL,           -- mesure_at tronqué à l'heure
+    nb INT NOT NULL DEFAULT 0,
+    vmin REAL,
+    vmax REAL,
+    vmoy REAL,
+    nb_anomalies INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, metrique, bucket)
+);
+CREATE INDEX IF NOT EXISTS mesures_rollups_user_idx ON mesures_rollups (user_id, metrique, bucket DESC);

@@ -374,15 +374,18 @@ def _rel_time(dt: datetime, now: datetime) -> str:
     return f"le {dt.strftime('%d/%m à %Hh%M')}"
 
 
-def _recall_reply(question: str | None, result: dict[str, Any]) -> str:
+def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | None = None) -> str:
     """Narration déterministe du recall : horodatée, plage explicite (Phase 6).
 
     Quand l'utilisateur demande une plage (« ce matin », « hier »…), seuls les
     faits de la plage sont cités ; plage vide → dit-le, au lieu de répondre
-    avec des faits hors plage.
+    avec des faits hors plage. now None → temps propre (SINDIA_NOW substituable).
     """
     rows = [dict(r) for r in (result.get("data") or []) if isinstance(r, dict)]
-    now = datetime.now()
+    if now is None:
+        from core.horloge import maintenant
+
+        now = maintenant()
     plage = _plage(question, now)
     if plage is not None:
         debut, fin, label = plage

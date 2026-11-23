@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   createRegle,
+  decideCausalCandidate,
+  getCausalCandidates,
   getCausalJournal,
   supprimerRegle,
-  type CausalJournal,
+  type CausalCandidate,
+  type CausalJournal as CausalJournalData,
   type RegleInput,
 } from "../../api/causalite";
 import { confiancePct, formatDateFr } from "../../lib/dates";
@@ -19,7 +22,7 @@ function declencheur(
 }
 
 /** Verdict de prédiction → badge (correcte / fausse / indéterminée / en attente). */
-function verdictBadge(verdict: CausalJournal["predictions"][number]["verdict"]) {
+function verdictBadge(verdict: CausalJournalData["predictions"][number]["verdict"]) {
   if (verdict === "correcte") return <span className="cj verdict ok">correcte</span>;
   if (verdict === "fausse") return <span className="cj verdict ko">fausse</span>;
   if (verdict === "indeterminee")
@@ -29,10 +32,18 @@ function verdictBadge(verdict: CausalJournal["predictions"][number]["verdict"]) 
 
 const OPS = [">", "<", ">=", "<=", "=="];
 
+/** Délai observé → libellé humain (90 s, 12 min, 1 h). */
+function delaiHumain(secondes: number): string {
+  if (secondes < 60) return `${secondes} s`;
+  if (secondes < 3600) return `${Math.round(secondes / 60)} min`;
+  return `${Math.round(secondes / 3600)} h`;
+}
+
 /** Journal causal : règles (création, suppression, confiance par verdicts)
  * et prédictions (verdict) — la Phase 4 visible sans curl. */
 export function CausalJournal() {
-  const [journal, setJournal] = useState<CausalJournal | null>(null);
+  const [journal, setJournal] = useState<CausalJournalData | null>(null);
+  const [candidates, setCandidates] = useState<CausalCandidate[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -53,6 +64,11 @@ export function CausalJournal() {
     try {
       const j = await getCausalJournal();
       setJournal(j);
+      try {
+        setCandidates(await getCausalCandidates());
+      } catch {
+        setCandidates([]);
+      }
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "échec");
@@ -110,6 +126,18 @@ export function CausalJournal() {
     }
   }
 
+  async function onDeciderCandidate(candidateId: string, accept: boolean) {
+    setBusy(true);
+    try {
+      await decideCausalCandidate(candidateId, accept);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "échec");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (error && !journal && !busy) return <p className="cj-error">{error}</p>;
   if (!journal) return <p className="cj-loading">journal…</p>;
 
@@ -117,6 +145,54 @@ export function CausalJournal() {
   return (
     <div className="cj">
       {error ? <p className="cj-error">{error}</p> : null}
+
+      {candidates.length > 0 ? (
+        <section className="cj-cands">
+          <h4 className="cj-cands-title">
+            candidates causales apprises
+            <span className="cj-cands-count">{candidates.length}</span>
+          </h4>
+          <p className="cj-cands-sub">
+            Corrélations observées dans les mesures. Accepter crée une règle à
+            confiance basse (0,30) — les verdicts l'affineront. Rejeter retire
+            la corrélation pour de bon.
+          </p>
+          <ul className="cj-list">
+            {candidates.map((c) => (
+              <li key={c.id} className="cj-rule cj-cand">
+                <span className="cj-rule-cond">
+                  si {c.metrique_a} {c.op} {c.seuil_a} → {c.metrique_b} {c.op}{" "}
+                  {c.seuil_b} dans ~{delaiHumain(c.delai_moyen_s)}
+                </span>
+                <span className="cj-rule-meta">
+                  appris : {c.occurrences}/{c.occasions} (
+                  {Math.round(c.taux * 100)} %) · fenêtre{" "}
+                  {delaiHumain(c.fenetre_s)}
+                </span>
+                <span className="cj-cand-actions">
+                  <button
+                    type="button"
+                    className="cj-btn ok"
+                    disabled={busy}
+                    onClick={() => void onDeciderCandidate(c.id, true)}
+                  >
+                    Accepter
+                  </button>
+                  <button
+                    type="button"
+                    className="cj-btn-del"
+                    disabled={busy}
+                    onClick={() => void onDeciderCandidate(c.id, false)}
+                  >
+                    Rejeter
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <p className="cj-count">
         {regles.length} règle{regles.length > 1 ? "s" : ""} ·{" "}
         {predictions.length} prédiction{predictions.length > 1 ? "s" : ""}

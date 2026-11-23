@@ -284,35 +284,104 @@ causales natives. À trancher avec Moïse (« nous aviserons après »).
   france. » (0,4 s, fast path), refus hors graphe pour lyon/allemagne.
 ## Feuille de route (proposée 23/11/2026 par Vibe, à valider par Moïse)
 
-### Phase 7 — Candidates causales apprises des mesures (~1-2 sessions)
+### Phase 7 — Candidates causales apprises des mesures (~1-2 sessions) — FAIT (23/11/2026)
 Le world model apprend la dynamique : mêmes règles de Phase 2bis appliquées
 à la causalité. TOUT en déterministe, le LLM hors du chemin.
-- `causality/learn.py` : watcher déterministe sur `mesures` — fenêtres
-  glissantes (antécédent → conséquent), support minimal (N occurrences),
-  corrélation simple entre métriques et délais moyens (cpu_pct > X pendant Y s
-  → ram_pct …). Sortie : candidates causales `pending` (table dérivée, même
-  schéma que relation_candidates).
-- API : GET /causality/candidates + POST …/accept|reject (comme relations).
-- Accept → écriture de la règle via le store (confiance initiale basse, ex.
-  0,30) — elle reprend le cycle verdict de Phase 4 qui l'affinera.
-- UI : section « candidates à valider » dans CausalJournal (même dropping que
-  RelationsCandidates).
-- Kill switch : min_support, min_confiance, anti-spam par signature.
-- **Critère fin :** une corrélation récurrente (provoquée ou réelle) se propose
-  en pending, acceptée → règle active, un verdict FAUSSE fait baisser sa
-  confiance ; rejetée → plus jamais re-proposée à l'identique.
 
-### Phase 8 — Temps propre et événements (~1 session)
+Implémenté :
+- Migration 0008 + schema.sql : table `causal_candidates` (paire
+  antécédent/conséquent, seuils capteur, occurrences/occasions/taux,
+  delai_moyen_s, fenetre_s, statut pending|accepted|rejected, rule_id,
+  source `learn:mesures`).
+- `causality/learn.py` : watcher déterministe sur `mesures` (Phase 3, déjà
+  flaguées anomalie) — bords montants (passage normal → anomalie par
+  métrique), appariement « premier bord de B dans (t, t + fenêtre] »,
+  support = occasions confirmées, taux = confirmées/antécédents, délai
+  moyen observé. Fenêtre d'analyse 12 h (CAUSAL_LEARN_HISTOIRE_H).
+- Kill switches : CAUSAL_LEARN_ACTIVE (défaut on), MIN_SUPPORT (3),
+  MIN_CONFIANCE (0.70), FENETRE_S (900), INTERVALLE_S anti-spam par
+  intervalle (600 s, état de processus) ; anti-spam par signature : une
+  paire (A, B) déjà en base — même rejetée ou acceptée — n'est JAMAIS
+  re-proposée (barrage sur toute ligne existante du user).
+- Accept → règle causale via `upsert_regle` (nouveau paramètre `confiance`,
+  défaut DB inchangé) : action `predire` « B > seuil ~délai observé après
+  anomalie de A », verification `metrique_sup` sur B, `delai_s` = délai
+  observé, confiance initiale 0.30 — le cycle des verdicts de Phase 4
+  l'affine ensuite (correcte +0,05 / fausse −0,15, borné). Reject →
+  archivé, plus jamais reproposé.
+- Hook : `perception.engine.tick()` lance le watcher après chaque collecte
+  avec les seuils du job fusionnés aux défauts (import défensif, une panne
+  du module n'arrête pas la perception).
+- API : GET /causality/candidates?statut, POST …/{id}/accept|reject.
+- UI : section « candidates causales apprises » en tête de CausalJournal
+  (badge nb, appris x/y taux %, fenêtre, accepter/rejeter, poll 10 s
+  partagé avec le journal). tsc + lint verts.
+- Tests : tests/test_causalite_apprentissage.py (22) — bords, appariement,
+  support/taux/délai, insertion + barrage, anti-spam intervalle, kill
+  switch, défensibilité, grève (accept → règle 0.30 / échec → candidate
+  collée / reject), hook et seuils fusionnés au tick. Suite complète :
+  353 passed.
+- Critère de fin vérifié en live (TestClient + vraie DB, capteur
+  `phase7-bench`, données nettoyées ensuite) : 3 corrélations provoquées
+  (cpu→ram, cpu→swap, ram→swap, taux 0.75-1.0) → candidates pending ;
+  accept cpu→ram → règle active confiance 0,30 ; anomalie cpu →
+  prédiction « ram > 50 dans ~90 s » ; verdict FAUSSE → confiance 0,15 ;
+  rejet cpu→swap → plus jamais re-proposée (ni la paire acceptée).
+- Observation réelle (23/11) : seuils du job machine remis à des valeurs
+  crédibles (cpu 60 %, ram 80 % — l'ancien cpu 5 des tests Phase 4
+  aurait produit des correlations parasites) ; on laisse le watcher
+  apprendre sur le réel, à relire dans « candidates causales apprises »
+  (CausalJournal) au fil des sessions.
+
+### Phase 8 — Temps propre et événements (~1 session) — FAIT (23/11/2026)
 Le squelette temporel qui manque pour des verdicts fiables et testables.
-- Clock injectable (env/argument) : NOW substituable — les tests temporels
-  deviennent déterministes (plus de NOW=now() réel).
-- Événements vs faits : table `events` séparée (observation ponctuelle datée)
-  ou colonnage explicite ; le recall personnel et `sindia-system` restent
-  cloisonnés comme aujourd'hui.
-- TTL des mesures/agrégation : explosion de `mesures` sous control (rollup
-  par fenêtre après N jours).
-- **Critère fin :** un test temporel joue un scénario « il y a 2 h » sans
-  monkeypatch de datetime ; `mesures` plafonnée.
+
+Implémenté :
+- `core/horloge.py` — « temps propre » : `maintenant()` renvoie SINDIA_NOW
+  (ISO, si présent dans l'env) sinon l'heure réelle. Branché (imports
+  paresseux, défensifs) sur : extraction de dates FR (input/dates_fr.py),
+  narration du recall (`_recall_reply(question, result, now=None)`),
+  backfill RAG de recall_memory, check de plage du dispatch et HorlogeReelle
+  causale. Plus AUCUN monkeypatch de datetime dans les tests temporels :
+  SINDIA_NOW remplace tout.
+- Migration 0009 + schema.sql : table `events` (observations ponctuelles
+  datées : id, user_id, contenu, source, métrique/valeur/unite/seuil,
+  rule_id, tags, created_at ; index user+temps et source) et
+  `mesures_rollups` (agrégats horaires : nb, vmin, vmax, vmoy,
+  nb_anomalies, UNIQUE (user, métrique, bucket)). Appliquée en live.
+- `memory/events.py` : `create_event` (conn partageable pour transaction
+  unique avec l'appelant, best-effort — jamais d'exception vers l'appelant)
+  et `journal_events` (n derniers d'un user, mappage ISO).
+- Écrits migrés vers events : anomalies capteur (perception, source
+  `capteur:machine`, métrique/valeur/seuil/unite renseignées) et actions
+  `evenement` des règles causales (source `inference:regle`, rule_id).
+  Dédoublonnage causal : anti-spam par (contenu, source, rule_id) récent
+  dans la fenêtre anti_spam_s de la règle → `deduplique: True` sans
+  réécriture (events = journal immuable, plus de UPDATE facts).
+- Cloisonnement conservé : événements capteur sous `user_id=sindia-system`
+  (jamais dans le recall perso) ; événements de règles causales du user
+  réintégrés au recall (`_evenements_rescents` dans recall_memory, fusion
+  avec les faits, champ `evenement: True`).
+- TTL : `purge_mesures` fait le rollup horaire (date_trunc('hour'), NOT
+  EXISTS sur le bucket, ON CONFLICT DO NOTHING) AVANT le DELETE au-delà
+  de PERCEPTION_TTL_JOURS (7 j) — `mesures` plafonnée, la trace
+  statistique survit.
+- Tests : tests/test_temps_evenements.py (12) — scénario « il y a 2 h »
+  via SINDIA_NOW (zéro monkeypatch datetime), env invalide ignorée,
+  HorlogeReelle, narration « à 10h00 » / plage « hier » vide dite,
+  create_event (conn partagée pas de commit, propre commit, contenu vide
+  rejeté), journal_events, ordre rollup→delete de la purge, habillage
+  recall, cloisonnement capteur. Adaptés test_perception et test_causalite
+  au module events ; fixture de test_narrate_recall passée à SINDIA_NOW.
+  Suite complète : 365 passed.
+- Vérifié en live : tick → 5 mesures + anomalie cpu 60,9 (bord montant
+  event 93c0b2ce écrit, ram/disk déjà en anomalie → pas de spam) ;
+  événements visibles en base sous sindia-system uniquement ; rollup sur
+  vieilles mesures factices (capteur bench isolé, 8 jours) → agrégats
+  horaires corrects (nb/vmin/vmax/vmoy/anomalies), DELETE après, données
+  nettoyées, mesures réelles (5 250) intactes ;
+- **Critère fin :** vérifié (scénario « il y a 2 h » sans monkeypatch ;
+  `mesures` plafonnée par rollup+purge).
 
 ### Phase 9 — Sources externes auditées (~1-2 sessions)
 - Ingestion documents/web → faits avec source doc/web + extraction de

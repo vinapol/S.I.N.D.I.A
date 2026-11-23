@@ -29,15 +29,8 @@ def _fait(content: str, **kw) -> dict:
 
 @pytest.fixture(autouse=True)
 def _fix_now(monkeypatch):
-    """Invite la classe datetime du module : _plage et _recall_reply voient NOW."""
-    real = datetime
-
-    class FakeDatetime(real):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW.replace(tzinfo=tz) if tz else NOW
-
-    monkeypatch.setattr(n, "datetime", FakeDatetime)
+    """Temps propre figé via SINDIA_NOW (Phase 8) : plus de monkeypatch datetime."""
+    monkeypatch.setenv("SINDIA_NOW", NOW.isoformat())
 
 
 # --- _plage -----------------------------------------------------------------

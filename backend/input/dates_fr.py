@@ -71,10 +71,16 @@ def _resolve(match: re.Match, kind: str, now: datetime) -> datetime | None:
 
 
 def extract_date(msg: str, now: datetime | None = None) -> tuple[str | None, str | None]:
-    """(ISO date, expression) si le message porte une date FR, sinon (None, None)."""
+    """(ISO date, expression) si le message porte une date FR, sinon (None, None).
+
+    now None → temps propre (core.horloge.maintenant, substituable SINDIA_NOW).
+    """
     if not msg:
         return None, None
-    now = now or datetime.now()
+    if now is None:
+        from core.horloge import maintenant
+
+        now = maintenant()
     for pattern, kind in _PATTERNS:
         m = pattern.search(msg)
         if m:

@@ -68,10 +68,13 @@ sindia/
 ├── README.md
 ├── backend/
 │   ├── main.py                 # orchestrateur / API
-│   ├── input/                  # LLM langage + vision
-│   ├── core/                   # ensembles, route_task, infer, dispatch
+│   ├── input/                  # LLM langage + vision, parse_guard, dates FR, narration
+│   ├── core/                   # ensembles, route_task, infer, dispatch, horloge
 │   ├── tools/                  # registry + exécuteurs (code, vision…)
-│   ├── memory/                 # SQL, RAG, médias, Neo4j
+│   ├── memory/                 # SQL, RAG, médias, Neo4j, events, migrations
+│   ├── perception/             # boucle capteurs : engine + scheduler
+│   ├── causality/              # règles causales, prédictions, apprentissage
+│   ├── graph/                  # abstraction relations (postgres | neo4j)
 │   ├── session/                # historique de chat court terme
 │   └── …
 ├── frontend/                   # UI + avatar 3D + voix (plus tard)
@@ -161,6 +164,34 @@ items horodatés (« il y a 10 min », « hier à 09h12 »). Le classement final
 règles et prédictions causales est visible dans le panneau Système distant →
 « journal causal » (composant `CausalJournal`).
 
+### Apprentissage causal (Phase 7)
+
+Le watcher `backend/causality/learn.py` cherche dans les mesures (Phase 3)
+les co-occurrences récurrentes « anomalie de A → anomalie de B dans une
+fenêtre » (bords montants, support minimal, taux de confirmation, délai
+moyen observé). Une paire confirmée devient une candidate causale en attente
+(approuvée par l'humain, comme les candidates de relations de Phase 2bis) ;
+`accept` crée une règle causale de confiance 0,30 que les verdicts de
+Phase 4 affinent (+0,05 / −0,15). Anti-spam par signature : une paire déjà
+proposée n'est jamais re-proposée. Kill switches dans `.env`
+(`CAUSAL_LEARN_*`) ; API `GET /causality/candidates` +
+`POST …/{id}/accept|reject` ; UI en tête du journal causal.
+
+### Temps propre et événements (Phase 8)
+
+- **Temps propre** : `backend/core/horloge.py` — « maintenant » substituable
+  via `SINDIA_NOW` (ISO) dans l'env ; branché sur les dates FR, la narration
+  du recall, le dispatch et l'horloge causale. Tests temporels
+  déterministes, sans monkeypatch de datetime.
+- **Événements** : table `events` (migration 0009) — observations
+  ponctuelles datées (anomalies capteurs, événements déclenchés par règles
+  causales, dédoublonnés par fenêtre anti-spam). Les capteurs écrivent sous
+  `sindia-system` (jamais dans le recall personnel) ; les événements de
+  règles du user remontent dans le recall.
+- **Rollup** : la purge des mesures (`PERCEPTION_TTL_JOURS`, 7 j par
+  défaut) agrège à l'heure dans `mesures_rollups` avant suppression —
+  `mesures` plafonnée, la trace statistique survit.
+
 ### Suite (tools & modèles)
 
 Checklist pour chaque nouveau tool : [`backend/tools/README.md`](backend/tools/README.md).  
@@ -201,11 +232,15 @@ mémoire datée + graphe relationnel (ensembles, catégorisations et relations
 nommées — ex. « lyon est en france » → pair `situé_dans(lyon, france)`,
 validation humaine dans « À valider ») + chitchat (persona + historique).
 Perception/causalité : jobs capteurs, règles causales, prédictions avec
-verdicts (journal `GET /causality`). Protocole de validation
-[`protocol-tests-capacites.md`](protocol-tests-capacites.md) : 5/5 pass
-(22/11/2026). Feuille de route : [`plan-world-model.md`](plan-world-model.md)
-(Phases 1-5 faites, Phase 6 « boucle exposée » en cours, vision en tête de plan).
-Extensible via `tools/registry.py` + `input/models.py`.
+verdicts (journal `GET /causality`), candidates causales apprises des
+mesures avec validation humaine (`/causality/candidates`), temps propre
+(`SINDIA_NOW`), événements et rollup des mesures (`mesures_rollups`).
+Protocole de validation [`protocol-tests-capacites.md`](protocol-tests-capacites.md) :
+5/5 pass (22/11/2026). Feuille de route :
+[`plan-world-model.md`](plan-world-model.md) (Phases 0-8 faites et
+vérifiées en live — 365 tests ; restent : Phase 9 sources externes
+auditées, Phase 10 consolidation, décision bascule Neo4j). Extensible via
+`tools/registry.py` + `input/models.py`.
 
 ## Infra (`docker-compose.yml` dédié)
 

@@ -93,55 +93,66 @@ def test_job_est_du():
 def capteur_env(monkeypatch):
     conn = FakeConn()
     monkeypatch.setattr(engine, "get_connection", lambda: conn)
-    faits = []
+    evenements = []
 
-    def fake_create_memory(content, tags, user_id, source="user", **kw):
-        faits.append({"content": content, "user_id": user_id, "source": source, "tags": tags})
-        return {"ok": True, "data": {"id": "fact-1"}}
+    # Phase 8 : anomalie → événement (table events)
+    def fake_create_event(contenu, user_id, source, tags=None, conn=None, **kw):
+        evenements.append({
+            "contenu": contenu, "user_id": user_id, "source": source,
+            "tags": tags, "conn": conn, **kw,
+        })
+        return {"ok": True, "data": {"id": "event-1", "created_at": ""}}
 
-    monkeypatch.setattr(engine, "create_memory", fake_create_memory)
+    monkeypatch.setattr(engine, "create_event", fake_create_event)
     # toute anomalie est « nouvelle » (bord montant testé à part)
     monkeypatch.setattr(engine, "anomalie_nouvelle", lambda *a: True)
-    return conn, faits
+    return conn, evenements
 
 
-def test_collect_machine_normal_ecrit_mesures_sans_fait(capteur_env):
-    conn, faits = capteur_env
+def test_collect_machine_normal_ecrit_mesures_sans_evenement(capteur_env):
+    conn, evenements = capteur_env
     rep = engine.collect_machine("moise", snapshot_fn=lambda: SNAPSHOT_OK)
     assert rep["ok"] is True
     assert rep["anomalies"] == []
-    assert faits == []
-    inserts = [q for q, _ in conn.queries if "INSERT INTO mesures" in q]
+    assert evenements == []
+    inserts = [q for q, _ in conn.queries if "INSERT INTO mesures (" in q]
     assert len(inserts) == len(engine._METRIQUES)
 
 
-def test_collect_machine_anomalie_ecrit_un_fait_capteur(capteur_env):
-    conn, faits = capteur_env
+def test_collect_machine_anomalie_ecrit_un_evenement_capteur(capteur_env):
+    conn, evenements = capteur_env
     snap = {**SNAPSHOT_OK, "ram_pct": 96.0}
     rep = engine.collect_machine("moise", snapshot_fn=lambda: snap)
     assert len(rep["anomalies"]) == 1
     assert rep["anomalies"][0]["metrique"] == "ram_pct"
-    assert len(faits) == 1
-    assert faits[0]["source"] == "capteur:machine"
-    # faits système : jamais dans l'espace de l'utilisateur (recall personnel)
-    assert faits[0]["user_id"] == engine.SYSTEM_USER_ID
-    assert faits[0]["user_id"] != "moise"
-    assert "ram_pct" in faits[0]["content"]
-    assert "perception" in faits[0]["tags"]
+    assert len(evenements) == 1
+    assert evenements[0]["source"] == "capteur:machine"
+    # événements système : jamais dans l'espace de l'utilisateur (recall personnel)
+    assert evenements[0]["user_id"] == engine.SYSTEM_USER_ID
+    assert evenements[0]["user_id"] != "moise"
+    assert "ram_pct" in evenements[0]["contenu"]
+    assert "perception" in evenements[0]["tags"]
+    assert evenements[0]["metrique"] == "ram_pct"
+    assert evenements[0]["seuil"] == 90.0
+    # transaction partagée avec la collecte (conn du caller)
+    assert evenements[0]["conn"] is conn
 
 
 def test_collect_machine_bord_montant_pas_de_spam(monkeypatch):
-    """Anomalie déjà signalée au tour précédent → pas de nouveau fait."""
+    """Anomalie déjà signalée au tour précédent → pas de nouvel événement."""
     conn = FakeConn()
     monkeypatch.setattr(engine, "get_connection", lambda: conn)
-    faits = []
-    monkeypatch.setattr(engine, "create_memory", lambda *a, **k: faits.append(k) or {"ok": True, "data": {}})
-    # mesure précédente déjà en anomalie → anonyme_nouvelle = False
+    evenements = []
+    monkeypatch.setattr(
+        engine, "create_event",
+        lambda *a, **k: evenements.append(k) or {"ok": True, "data": {"id": "e"}},
+    )
+    # mesure précédente déjà en anomalie → anomalie_nouvelle = False
     monkeypatch.setattr(engine, "anomalie_nouvelle", lambda *a: False)
     snap = {**SNAPSHOT_OK, "ram_pct": 96.0}
     rep = engine.collect_machine("moise", snapshot_fn=lambda: snap)
     assert rep["anomalies"] != []      # anomalie constatée
-    assert faits == []                  # mais pas écrit deux fois
+    assert evenements == []            # mais pas écrite deux fois
 
 
 def test_snapshot_en_echec_ne_leve_pas():
