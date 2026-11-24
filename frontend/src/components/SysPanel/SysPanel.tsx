@@ -10,6 +10,7 @@ import {
 import { AnchoredPanel } from "../AnchoredPanel/AnchoredPanel";
 import { ActionQueue } from "../ActionQueue/ActionQueue";
 import { CausalJournal } from "../CausalJournal/CausalJournal";
+import { ExplorationPanel } from "../ExplorationPanel/ExplorationPanel";
 import "./SysPanel.css";
 
 /** Jauge horizontale (0-100 %). */
@@ -262,6 +263,11 @@ export function SysPanel() {
                     ))}
                   </ul>
                 ) : null}
+              </details>
+
+              <details className="sys-causalite" open>
+                <summary>errance et exploration de code (niveau 1)</summary>
+                <ExplorationPanel />
               </details>
 
               <details className="sys-causalite">

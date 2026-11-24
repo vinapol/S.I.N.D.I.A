@@ -1,26 +1,53 @@
 import ForceGraph3D from "3d-force-graph";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { useMemory } from "../../hooks/useMemory";
-import { buildGraph3D, type DerivedPayload, type Graph3DData } from "./graph3d";
+import {
+  buildGraph3D,
+  DOMAIN_COLORS,
+  LINK_COLORS,
+  type DerivedPayload,
+  type Graph3DData,
+  type NodeDomain,
+} from "./graph3d";
 import "./MemoryGraph3D.css";
 
 type Mem = ReturnType<typeof useMemory>;
 
-const COLORS = {
-  set: "#7fb4ff",
-  element: "#ffc46b",
-  pair: "#c792ea",
-  linkStored: "#5a6b82",
-  linkDerived: "#48a37a",
-  linkOp: "#e5734a",
+const DOMAIN_LABEL: Record<NodeDomain, string> = {
+  ensemble: "ensemble (⊆)",
+  monde: "monde",
+  code: "code",
+  relation: "relation R",
+  mixte: "mixte",
 };
+
+/** Empreinte stable du graphe stocké — évite de recréer le 3D si le contenu n'a pas changé. */
+function relationsSignature(mem: Mem): string {
+  return JSON.stringify({
+    s: mem.subsets.map((r) => [r.child, r.parent]),
+    i: mem.instances.map((r) => [r.element, r.set_name]),
+    o: mem.setOps.map((r) => [r.result, r.op, r.left, r.right]),
+    d: mem.decls.map((r) => [r.name, r.domain, r.codomain]),
+    p: mem.pairs.map((r) => [r.rel_name, r.left_el, r.right_el]),
+  });
+}
 
 export function MemoryGraph3D({ mem }: { mem: Mem }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<any>(null);
+  const sigRef = useRef<string>("");
   const [error, setError] = useState<string | null>(null);
+  const signature = useMemo(
+    () => relationsSignature(mem),
+    [mem.subsets, mem.instances, mem.setOps, mem.decls, mem.pairs],
+  );
 
   useEffect(() => {
+    if (signature === sigRef.current && graphRef.current) {
+      return;
+    }
+    sigRef.current = signature;
+
     let dead = false;
 
     async function build() {
@@ -46,8 +73,11 @@ export function MemoryGraph3D({ mem }: { mem: Mem }) {
 
       const box = boxRef.current;
       if (!box) return;
-      // Recréation propre à chaque jeu de données
+
+      graphRef.current?._destructor?.();
+      graphRef.current = null;
       box.replaceChildren();
+
       const Graph = ForceGraph3D()(box)
         .backgroundColor("rgba(0,0,0,0)")
         .graphData(data)
@@ -55,14 +85,19 @@ export function MemoryGraph3D({ mem }: { mem: Mem }) {
         .height(Math.max(420, Math.min(620, box.clientHeight || 520)))
         .nodeColor((n: any) => n.color)
         .nodeLabel((n: any) => {
-          const kind =
-            n.kind === "set" ? "ensemble" : n.kind === "pair" ? "paire" : "élément";
-          return `${n.id} — ${kind}`;
+          const domain = DOMAIN_LABEL[n.domain as NodeDomain] ?? n.domain;
+          return `${n.id} — ${domain}`;
         })
         .nodeVal((n: any) => (n.kind === "set" ? 4 : 2))
-        .linkColor((l: any) =>
-          l.kind === "op" ? COLORS.linkOp : l.derived ? COLORS.linkDerived : COLORS.linkStored,
-        )
+        .linkColor((l: any) => {
+          if (l.kind === "op") return LINK_COLORS.op;
+          if (l.derived) return LINK_COLORS.derived;
+          if (l.domain === "code") return LINK_COLORS.code;
+          if (l.domain === "monde" || l.domain === "ensemble") {
+            return LINK_COLORS.monde;
+          }
+          return LINK_COLORS.stored;
+        })
         .linkLabel((l: any) => l.label ?? "")
         .linkWidth((l: any) => (l.kind === "op" ? 2 : l.derived ? 0.6 : 1))
         .linkDirectionalArrowLength(4)
@@ -89,16 +124,31 @@ export function MemoryGraph3D({ mem }: { mem: Mem }) {
       graphRef.current?._destructor?.();
       graphRef.current = null;
     };
-  }, [mem.subsets, mem.instances, mem.setOps, mem.decls, mem.pairs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
 
   return (
     <div className="g3d">
       {error ? <p className="g3d-error">Graphe 3D : {error}</p> : null}
       <div className="g3d-legend">
-        <span><i style={{ background: COLORS.set }} /> ensemble</span>
-        <span><i style={{ background: COLORS.element }} /> élément</span>
-        <span><i style={{ background: COLORS.linkOp }} /> ∪ ∩ ∖ ×</span>
-        <span><i style={{ background: COLORS.linkDerived }} /> déduit</span>
+        <span>
+          <i style={{ background: DOMAIN_COLORS.ensemble }} /> ensemble (⊆)
+        </span>
+        <span>
+          <i style={{ background: DOMAIN_COLORS.monde }} /> monde
+        </span>
+        <span>
+          <i style={{ background: DOMAIN_COLORS.code }} /> code
+        </span>
+        <span>
+          <i style={{ background: DOMAIN_COLORS.relation }} /> relation R
+        </span>
+        <span>
+          <i style={{ background: DOMAIN_COLORS.mixte }} /> mixte
+        </span>
+        <span>
+          <i style={{ background: LINK_COLORS.derived }} /> déduit
+        </span>
       </div>
       <div ref={boxRef} className="g3d-box" />
     </div>

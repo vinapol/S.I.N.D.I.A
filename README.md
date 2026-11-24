@@ -192,6 +192,42 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   défaut) agrège à l'heure dans `mesures_rollups` avant suppression —
   `mesures` plafonnée, la trace statistique survit.
 
+### Sources externes auditées & Graphe Neo4j (Phase 9)
+
+- **Ingestion texte déterministe** : `backend/memory/external_sources.py`
+  découpe documents (`POST /documents/upload` avec `ingest=True`, ou
+  `POST /documents/{id}/ingest`) et textes bruts (`POST /memory/ingest`)
+  en phrases déterministes. Les faits sont stockés avec leur provenance
+  (`source=doc:...` ou `web:...`) et la confiance actuelle de la source
+  (table `sources`).
+- **Garantie d'intégrité du graphe** : `backend/tools/fill_relations.py`
+  n'écrit plus directement dans le graphe : toute relation extraite
+  (subset, instance, pair) est versée dans la file `relation_candidates`
+  en attente (`statut='pending'`). Rien n'entre dans le graphe sans accord
+  humain dans la section « À valider » (affichant le badge de la source).
+- **Tranchage et confiance** : trancher un conflit en faveur de l'utilisateur
+  dégrade la confiance de la source concurrente perdante (−0.05). Les
+  ingestions futures de cette même source héritent automatiquement de cette
+  confiance réduite.
+- **Bascule Neo4j active** : `RELATIONS_BACKEND=neo4j` activé par défaut,
+  migration PostgreSQL → Neo4j effectuée, renommage de symboles
+  transactionnel (`rename_symbol` dans `neo4j_store.py`) avec détection de
+  collisions.
+
+### Errance et exploration de code (Niveau 1)
+
+- **Extraction structurelle déterministe** : `backend/exploration/code_extractor.py`
+  analyse les fichiers de code (Python via l'AST standard, TypeScript/JavaScript
+  via regex syntaxiques, Markdown/docs) pour extraire sans hallucination :
+  héritages de classes ($A \subseteq B$), méthodes et fonctions, dépendances de
+  modules (`importe`), et docstrings comme faits structurés.
+- **Boucle autonome** : `backend/exploration/engine.py` et `scheduler.py`
+  parcourent automatiquement les répertoires configurés en tâche de fond
+  (cadence réglable, par défaut 30 s). Les faits sont indexés dans le RAG
+  et les relations candidates sont versées en attente dans « À valider ».
+- **Contrôle et pilotage** : API `GET/POST /exploration` (start, stop, step,
+  reset) et composant `ExplorationPanel` intégré au panneau Système.
+
 ### Suite (tools & modèles)
 
 Checklist pour chaque nouveau tool : [`backend/tools/README.md`](backend/tools/README.md).  

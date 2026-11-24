@@ -8,3 +8,4 @@ export * from "./relations";
 export * from "./relationsDelete";
 export * from "./perception";
 export * from "./causalite";
+export * from "./exploration";

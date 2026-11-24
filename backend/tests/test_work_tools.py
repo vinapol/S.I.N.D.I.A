@@ -31,7 +31,14 @@ def test_fill_relations_from_content():
     )
     assert out.get("ok"), out
     assert out.get("stored", {}).get("ok_count", 0) >= 1
-    # déduction attendue si extraction OK
+
+    # Phase 9 : relations en candidates pending -> accept pour entrer dans le graphe
+    from memory.relations_candidates import decide_candidate, list_candidates
+
+    cands = list_candidates(uid, "pending")
+    for c in cands.get("data", []):
+        decide_candidate(uid, c["id"], accept=True)
+
     from tools.inference_tools import deduce_membership
 
     d = deduce_membership(uid, "félix", "mammifère")

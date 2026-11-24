@@ -9,16 +9,20 @@ export function useMemory() {
 
   // Recharge tout : les filtres (historique / conflits seuls) changent les
   // arguments de listFacts. Le useEffect ci-dessous relance le refresh
-  // à chaque changement de filtre.
+  // à chaque changement de filtre / page candidates.
   const refresh = useCallback(async () => {
     try {
+      const offset = s.candidatesPage * s.candidatesPageSize;
       const [f, r, c] = await Promise.all([
         listFacts("moise", {
           conflit: s.factsFilter.onlyConflicts ? true : undefined,
           include_expired: s.factsFilter.includeExpired || undefined,
         }),
         listRelations(),
-        listCandidates(),
+        listCandidates("moise", "pending", {
+          limit: s.candidatesPageSize,
+          offset,
+        }),
       ]);
       if (f.ok && f.data) s.setFacts(f.data);
       if (r.ok && r.data) {
@@ -28,28 +32,107 @@ export function useMemory() {
         s.setDecls(r.data.decls ?? []);
         s.setPairs(r.data.pairs ?? []);
       }
-      if (c.ok && c.data) s.setCandidates(c.data);
+      if (c.ok && c.data) {
+        s.setCandidates(c.data);
+        const total = c.total ?? c.data.length;
+        s.setCandidatesTotal(total);
+        // Si la page courante est vide alors qu'il reste des items, reculer
+        const maxPage = Math.max(0, Math.ceil(total / s.candidatesPageSize) - 1);
+        if (s.candidatesPage > maxPage) {
+          s.setCandidatesPage(maxPage);
+        }
+      }
       s.setError(null);
     } catch (e) {
       s.setError(e instanceof Error ? e.message : String(e));
     }
-  }, [s.factsFilter, s.setFacts, s.setSubsets, s.setInstances, s.setSetOps, s.setDecls, s.setPairs, s.setCandidates, s.setError]);
+  }, [
+    s.factsFilter,
+    s.candidatesPage,
+    s.candidatesPageSize,
+    s.setFacts,
+    s.setSubsets,
+    s.setInstances,
+    s.setSetOps,
+    s.setDecls,
+    s.setPairs,
+    s.setCandidates,
+    s.setCandidatesTotal,
+    s.setCandidatesPage,
+    s.setError,
+  ]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  /** Recharge uniquement la file « À valider » (sans toucher au graphe). */
+  const refreshCandidates = useCallback(async () => {
+    try {
+      const offset = s.candidatesPage * s.candidatesPageSize;
+      const c = await listCandidates("moise", "pending", {
+        limit: s.candidatesPageSize,
+        offset,
+      });
+      if (c.ok && c.data) {
+        s.setCandidates(c.data);
+        const total = c.total ?? c.data.length;
+        s.setCandidatesTotal(total);
+        const maxPage = Math.max(0, Math.ceil(total / s.candidatesPageSize) - 1);
+        if (s.candidatesPage > maxPage) {
+          s.setCandidatesPage(maxPage);
+        }
+      }
+    } catch (e) {
+      s.setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [
+    s.candidatesPage,
+    s.candidatesPageSize,
+    s.setCandidates,
+    s.setCandidatesTotal,
+    s.setCandidatesPage,
+    s.setError,
+  ]);
 
   async function run(fn: () => Promise<unknown>) {
     s.setBusy(true);
-    try { await fn(); await refresh(); }
-    catch (e) { s.setError(e instanceof Error ? e.message : String(e)); }
-    finally { s.setBusy(false); }
+    try {
+      await fn();
+      await refresh();
+    } catch (e) {
+      s.setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      s.setBusy(false);
+    }
+  }
+
+  function setCandidatesPage(page: number) {
+    const maxPage = Math.max(
+      0,
+      Math.ceil(s.candidatesTotal / s.candidatesPageSize) - 1,
+    );
+    s.setCandidatesPage(Math.max(0, Math.min(page, maxPage)));
   }
 
   return {
-    facts: s.facts, subsets: s.subsets, instances: s.instances,
-    setOps: s.setOps, decls: s.decls, pairs: s.pairs,
+    facts: s.facts,
+    subsets: s.subsets,
+    instances: s.instances,
+    setOps: s.setOps,
+    decls: s.decls,
+    pairs: s.pairs,
     candidates: s.candidates,
-    factsFilter: s.factsFilter, setFactsFilter: s.setFactsFilter,
-    error: s.error, busy: s.busy, refresh,
+    candidatesTotal: s.candidatesTotal,
+    candidatesPage: s.candidatesPage,
+    candidatesPageSize: s.candidatesPageSize,
+    setCandidatesPage,
+    factsFilter: s.factsFilter,
+    setFactsFilter: s.setFactsFilter,
+    error: s.error,
+    busy: s.busy,
+    refresh,
+    refreshCandidates,
     ...wrapMemoryActions(run),
   };
 }

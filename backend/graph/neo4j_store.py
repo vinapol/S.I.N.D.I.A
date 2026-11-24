@@ -400,6 +400,148 @@ def _supprimer(cypher: str, meta: dict, **params) -> dict:
     return {"ok": True, **meta}
 
 
+# ---------------------------------------------------------------- renommage
+
+def rename_symbol(user_id: str, ancien: str, nouveau: str) -> dict:
+    """Renomme un symbole partout où il apparaît (parité relations_manage).
+
+    miroir PG (memory/relations_manage._REL_SYMBOL_COLS) — un seul nœud
+    :Symbole couvre subsets.child/parent, instances.element/set_name et
+    pairs.left_el/right_el ; SetOp et Decl portent leurs noms en propriétés.
+    Transaction unique : collision (le nouveau nom existe déjà) → tout
+    annulé. Ni Negatif ni Trigger ne sont touchés, comme côté Postgres —
+    les arêtes REGLE suivent le nœud renommé automatiquement.
+    """
+    ancien, nouveau = norm_symbol(ancien), norm_symbol(nouveau)
+    if not ancien or not nouveau:
+        return {"ok": False, "error": "symbole vide"}
+    if ancien == nouveau:
+        return {"ok": False, "error": "anciennes et nouvelles écritures identiques"}
+    try:
+        _assurer_contraintes()
+        with get_driver().session(database="neo4j") as session:
+            return session.execute_write(_rename_tx, user_id, ancien, nouveau)
+    except _Collision as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return _fail(e)
+
+
+class _Collision(Exception):
+    """Le nouveau nom existe déjà : tout le renommage est annulé."""
+
+
+def _rename_tx(tx, u: str, ancien: str, nouveau: str) -> dict:
+    # collisions avant toute écriture (raise → rollback complet)
+    if tx.run(
+        "MATCH (s:Symbole {user_id: $u, nom: $n}) RETURN count(s) AS c",
+        u=u, n=nouveau,
+    ).single()["c"]:
+        raise _Collision(
+            f"« {nouveau} » entre en collision avec un symbole existant"
+        )
+    if tx.run(
+        "MATCH (o:SetOp {user_id: $u, result: $n}) RETURN count(o) AS c",
+        u=u, n=nouveau,
+    ).single()["c"]:
+        raise _Collision(
+            f"« {nouveau} » entre en collision avec un symbole existant "
+            "(relation_set_ops.result)"
+        )
+    if tx.run(
+        "MATCH (o:Decl {user_id: $u, name: $n}) RETURN count(o) AS c",
+        u=u, n=nouveau,
+    ).single()["c"]:
+        raise _Collision(
+            f"« {nouveau} » entre en collision avec un symbole existant "
+            "(relation_decls.name)"
+        )
+    dup = tx.run(
+        """
+        MATCH (a:Symbole {user_id: $u})-[p:PAIR {rel: $a}]->(b)
+        MATCH (a)-[:PAIR {rel: $n}]->(b)
+        RETURN count(*) AS c
+        """,
+        u=u, a=ancien, n=nouveau,
+    ).single()["c"]
+    if dup:
+        raise _Collision(
+            f"« {nouveau} » entre en collision avec un symbole existant "
+            "(relation_pairs.rel_name)"
+        )
+
+    # décompte par (table.col) pour le retour, comme la branche PG
+    def _c(query: str) -> int:
+        return tx.run(query, u=u, a=ancien).single()["c"]
+
+    changements: dict[str, int] = {}
+    for cle, query in {
+        "relation_subsets.child":
+            "MATCH (s:Symbole {user_id: $u, nom: $a})-[:SUBSET]->() "
+            "RETURN count(*) AS c",
+        "relation_subsets.parent":
+            "MATCH (:Symbole {user_id: $u})-[:SUBSET]->(s) WHERE s.nom = $a "
+            "RETURN count(*) AS c",
+        "relation_instances.element":
+            "MATCH (s:Symbole {user_id: $u, nom: $a})-[:INSTANCE]->() "
+            "RETURN count(*) AS c",
+        "relation_instances.set_name":
+            "MATCH (:Symbole {user_id: $u})-[:INSTANCE]->(s) WHERE s.nom = $a "
+            "RETURN count(*) AS c",
+        "relation_set_ops.result":
+            "MATCH (o:SetOp {user_id: $u, result: $a}) RETURN count(o) AS c",
+        "relation_set_ops.left_set":
+            "MATCH (o:SetOp {user_id: $u, left_set: $a}) RETURN count(o) AS c",
+        "relation_set_ops.right_set":
+            "MATCH (o:SetOp {user_id: $u, right_set: $a}) RETURN count(o) AS c",
+        "relation_decls.name":
+            "MATCH (o:Decl {user_id: $u, name: $a}) RETURN count(o) AS c",
+        "relation_decls.domain":
+            "MATCH (o:Decl {user_id: $u, domain: $a}) RETURN count(o) AS c",
+        "relation_decls.codomain":
+            "MATCH (o:Decl {user_id: $u, codomain: $a}) RETURN count(o) AS c",
+        "relation_pairs.left_el":
+            "MATCH (s:Symbole {user_id: $u, nom: $a})-[:PAIR]->() "
+            "RETURN count(*) AS c",
+        "relation_pairs.right_el":
+            "MATCH (:Symbole {user_id: $u})-[:PAIR]->(s) WHERE s.nom = $a "
+            "RETURN count(*) AS c",
+        "relation_pairs.rel_name":
+            "MATCH (:Symbole {user_id: $u})-[r:PAIR]->() WHERE r.rel = $a "
+            "RETURN count(*) AS c",
+    }.items():
+        n = _c(query)
+        if n:
+            changements[cle] = n
+
+    if not changements:
+        raise ValueError(f"« {ancien} » absent du graphe")
+
+    # écritures : un nœud = un SET (child/parent/element/… suivent) ;
+    # PAIR porte rel sur l'arête, SetOp/Decl sur leurs propriétés.
+    tx.run(
+        "MATCH (s:Symbole {user_id: $u, nom: $a}) SET s.nom = $n",
+        u=u, a=ancien, n=nouveau,
+    )
+    for label, props in (("SetOp", ("result", "left_set", "right_set")),
+                         ("Decl", ("name", "domain", "codomain"))):
+        for prop in props:
+            tx.run(
+                f"MATCH (o:{label} {{user_id: $u}}) WHERE o.{prop} = $a "
+                f"SET o.{prop} = $n",
+                u=u, a=ancien, n=nouveau,
+            )
+    tx.run(
+        "MATCH (:Symbole {user_id: $u})-[r:PAIR]->() WHERE r.rel = $a "
+        "SET r.rel = $n",
+        u=u, a=ancien, n=nouveau,
+    )
+    return {
+        "ok": True,
+        "data": {"ancien": ancien, "nouveau": nouveau, "changements": changements},
+    }
+
+
 # ------------------------------------------------- requêtes Cypher longues
 
 def chemins_transitifs(

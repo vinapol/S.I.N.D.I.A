@@ -11,18 +11,32 @@ export type RelationCandidate = {
   decided_at?: string | null;
 };
 
+export type CandidatesPage = {
+  ok: boolean;
+  data?: RelationCandidate[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+  error?: string;
+};
+
+export const CANDIDATES_PAGE_SIZE = 50;
+
 export async function listCandidates(
   userId = "moise",
   statut: RelationCandidate["statut"] = "pending",
-) {
-  const q = `user_id=${encodeURIComponent(userId)}&statut=${statut}`;
+  opts: { limit?: number; offset?: number } = {},
+): Promise<CandidatesPage> {
+  const limit = opts.limit ?? CANDIDATES_PAGE_SIZE;
+  const offset = opts.offset ?? 0;
+  const q =
+    `user_id=${encodeURIComponent(userId)}` +
+    `&statut=${statut}` +
+    `&limit=${limit}` +
+    `&offset=${offset}`;
   const res = await fetch(`/memory/candidates?${q}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json() as Promise<{
-    ok: boolean;
-    data?: RelationCandidate[];
-    error?: string;
-  }>;
+  return res.json();
 }
 
 export async function decideCandidate(

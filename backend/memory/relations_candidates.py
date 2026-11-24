@@ -99,20 +99,46 @@ def propose_candidates(
 
 
 def list_candidates(
-    user_id: str, statut: str = "pending", limit: int = 100
+    user_id: str,
+    statut: str = "pending",
+    limit: int = 50,
+    offset: int = 0,
 ) -> dict:
     if statut not in ("pending", "accepted", "rejected"):
         return {"ok": False, "error": "statut invalide"}
+    try:
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "limit/offset invalides"}
+
     conn = get_connection()
     try:
+        count_row = conn.execute(
+            """
+            SELECT COUNT(*) AS n FROM relation_candidates
+            WHERE user_id = %s AND statut = %s
+            """,
+            (user_id, statut),
+        ).fetchone()
+        if count_row is None:
+            total = 0
+        elif isinstance(count_row, dict) and "n" in count_row:
+            total = int(count_row["n"])
+        elif isinstance(count_row, (list, tuple)):
+            total = int(count_row[0])
+        else:
+            # FakeConn / drivers atypiques : total recalculé après lecture
+            total = -1
+
         rows = conn.execute(
             """
             SELECT id, user_id, kind, gauche, rel, droite, statut,
                    fact_id, source, created_at, decided_at
             FROM relation_candidates WHERE user_id = %s AND statut = %s
-            ORDER BY created_at DESC LIMIT %s
+            ORDER BY created_at DESC LIMIT %s OFFSET %s
             """,
-            (user_id, statut, limit),
+            (user_id, statut, limit, offset),
         ).fetchall()
         data = []
         for r in rows or []:
@@ -123,7 +149,15 @@ def list_candidates(
                 if r.get(key) is not None and hasattr(r[key], "isoformat"):
                     r[key] = r[key].isoformat()
             data.append(r)
-        return {"ok": True, "data": data}
+        if total < 0:
+            total = offset + len(data)
+        return {
+            "ok": True,
+            "data": data,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:

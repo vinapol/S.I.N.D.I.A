@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from core.plan_next import _readable_urls
-from core.relations_ops import add_pair, add_relation_decl
-from core.relations_store import add_instance, add_subset
+from db import get_connection
 from tools.fill_relations_extract import extract_relations_json
 from tools.web_read import read_page
 from tools.web_search import web_search
@@ -46,11 +45,18 @@ def fill_relations(
     if not extracted.get("ok"):
         return extracted
 
-    stored = _persist(user_id, extracted)
+    if pages_meta and pages_meta[0].get("url"):
+        source_tag = f"web:{pages_meta[0]['url']}"
+    elif search_meta and search_meta.get("query"):
+        source_tag = f"web:{search_meta['query']}"
+    else:
+        source_tag = "web:content"
+
+    stored = _persist(user_id, extracted, source=source_tag)
     return {
         "ok": True,
         "user_id": user_id,
-        "source": "search" if search_meta else "content",
+        "source": source_tag,
         "search": search_meta,
         "pages": pages_meta,
         "extracted": {
@@ -64,34 +70,57 @@ def fill_relations(
     }
 
 
-def _persist(user_id: str, extracted: dict) -> dict:
+def _persist(user_id: str, extracted: dict, source: str = "web") -> dict:
+    """Insère les relations extraites en file de validation (relation_candidates).
+
+    Phase 9 : rien n'entre directement dans le graphe sans accord humain.
+    Statut 'pending', fact_id NULL ok, source web:...
+    """
+    conn = get_connection()
     items: list[dict] = []
     ok_n, err_n = 0, 0
-    for row in extracted.get("subsets") or []:
-        r = add_subset(user_id, row.get("child", ""), row.get("parent", ""))
-        items.append(r)
-        ok_n += int(r.get("ok", False))
-        err_n += int(not r.get("ok", False))
-    for row in extracted.get("instances") or []:
-        r = add_instance(user_id, row.get("element", ""), row.get("set_name", ""))
-        items.append(r)
-        ok_n += int(r.get("ok", False))
-        err_n += int(not r.get("ok", False))
-    for row in extracted.get("decls") or []:
-        r = add_relation_decl(
-            user_id, row.get("name", ""), row.get("domain", ""), row.get("codomain", "")
-        )
-        items.append(r)
-        ok_n += int(r.get("ok", False))
-        err_n += int(not r.get("ok", False))
-    for row in extracted.get("pairs") or []:
-        r = add_pair(
-            user_id,
-            row.get("rel_name", ""),
-            row.get("left_el", ""),
-            row.get("right_el", ""),
-        )
-        items.append(r)
-        ok_n += int(r.get("ok", False))
-        err_n += int(not r.get("ok", False))
+    try:
+        candidates_to_insert: list[dict] = []
+        for row in extracted.get("subsets") or []:
+            c = (row.get("child") or "").strip()
+            p = (row.get("parent") or "").strip()
+            if c and p:
+                candidates_to_insert.append({"kind": "subset", "gauche": c, "rel": "", "droite": p})
+        for row in extracted.get("instances") or []:
+            e = (row.get("element") or "").strip()
+            s = (row.get("set_name") or "").strip()
+            if e and s:
+                candidates_to_insert.append({"kind": "instance", "gauche": e, "rel": "", "droite": s})
+        for row in extracted.get("pairs") or []:
+            l = (row.get("left_el") or "").strip()
+            r = (row.get("rel_name") or "").strip()
+            rt = (row.get("right_el") or "").strip()
+            if l and r and rt:
+                candidates_to_insert.append({"kind": "pair", "gauche": l, "rel": r, "droite": rt})
+
+        for cand in candidates_to_insert:
+            try:
+                res = conn.execute(
+                    """
+                    INSERT INTO relation_candidates
+                        (user_id, kind, gauche, rel, droite, fact_id, source, statut)
+                    VALUES (%s, %s, %s, %s, %s, NULL, %s, 'pending')
+                    ON CONFLICT (user_id, kind, gauche, rel, droite, statut)
+                    DO NOTHING
+                    RETURNING id
+                    """,
+                    (user_id, cand["kind"], cand["gauche"], cand["rel"], cand["droite"], source),
+                ).fetchone()
+                cand_id = str(res["id"]) if res else None
+                items.append({**cand, "id": cand_id, "ok": True, "source": source, "statut": "pending"})
+                ok_n += 1
+            except Exception as e:
+                items.append({**cand, "ok": False, "error": str(e)})
+                err_n += 1
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok_count": 0, "error_count": 1, "error": str(e), "items": []}
+    finally:
+        conn.close()
     return {"ok_count": ok_n, "error_count": err_n, "items": items}

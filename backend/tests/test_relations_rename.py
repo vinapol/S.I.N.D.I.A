@@ -7,8 +7,20 @@ d'unicité → tout annulé (all-or-nothing).
 
 from __future__ import annotations
 
+import pytest
+
 import memory.relations_manage as rm
 from memory.relations_manage import rename_symbol
+
+
+@pytest.fixture(autouse=True)
+def _branche_pg(monkeypatch):
+    """Ces tests visent la branche Postgres (FakeConn) : backend forcé.
+
+    (Le .env du backend peut activer Neo4j — les tests du graphe
+    renommé côté Neo4j vivent dans test_graph_neo4j.py.)
+    """
+    monkeypatch.setenv("RELATIONS_BACKEND", "postgres")
 
 
 class _FakeCursor:

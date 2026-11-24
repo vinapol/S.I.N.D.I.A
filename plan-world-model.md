@@ -383,14 +383,60 @@ Implémenté :
 - **Critère fin :** vérifié (scénario « il y a 2 h » sans monkeypatch ;
   `mesures` plafonnée par rollup+purge).
 
-### Phase 9 — Sources externes auditées (~1-2 sessions)
-- Ingestion documents/web → faits avec source doc/web + extraction de
-  candidates relations (fill_relations existe déjà) ; confiance par type de
-  source sources.confiance réutilisable.
-- Décision Neo4j (Phase 5 bascule en attente) : activer ou abandonner — pas
-  indefinite.
-- **Critère fin :** un document lu ajoute des faits sourcés + candidates ; le
-  tranchage dégrade la confiance de la source, pas l'humain.
+### Phase 9 — Sources externes auditées & Décision Neo4j — FAIT (24/11/2026)
+- **Bascule Neo4j actée** : `RELATIONS_BACKEND=neo4j` configuré dans `.env`.
+  Migration complète PG → Neo4j (`backend/graph/migrate_pg_to_neo4j.py`, 110/110 ok
+  pour user moise, vérifié en live avec graphe identique).
+  Renommage de symboles Neo4j (`rename_symbol` dans `backend/graph/neo4j_store.py`) :
+  transactionnel via `session.execute_write`, détection de collision sur Symboles,
+  SetOp, Decl et PAIR (all-or-nothing, miroir de la sémantique PG), compatible avec
+  les clés PG de l'UI. 4 tests live Neo4j + fixtures FakeConn isolées.
+- **Confiance de source** : `confiance_de_source(conn, source)` dans
+  `memory/conflicts.py` (table `sources`, confiance par défaut 1.0).
+  Tranchage d'un conflit (`resolve_fact`) abaisse la confiance de la source
+  du fait perdant (−0.05, bornée [0, 1]).
+- **Ingestion texte déterministe** : `backend/memory/external_sources.py`
+  expose `ingest_text(user_id, texte, source, titre, tags, max_faits=200)`.
+  Découpage en phrases déterministe (`split_sentences` sur . ! ? \n), déduplication
+  stricte (faits vivants en DB + intra-batch, normalisation de ponctuation),
+  héritage de la confiance de la source, écriture via `create_memory` alimentant
+  les faits sourcés, la détection de conflit, la file `relation_candidates`
+  (statut `pending`) et l'index RAG.
+- **Rétroportage de fill_relations** : `backend/tools/fill_relations.py` `_persist`
+  n'écrit plus directement dans le graphe mais insère des candidates en statut
+  `pending` dans `relation_candidates` (source `web:...`, fact_id NULL ok).
+  L'intégrité du graphe reste 100 % sous validation humaine.
+- **API & UI** :
+  - `POST /memory/ingest` : ingestion directe de texte brut typé.
+  - `POST /documents/{document_id}/ingest` : ingestion sur document stocké.
+  - `POST /documents/upload` : paramètre `ingest: bool = True` (ingestion
+    automatique des phrases et candidates pour tout doc textuel téléversé).
+  - UI Web (`RelationsCandidates`) : affichage d'un badge de provenance
+    sur chaque candidate dans la section « À valider » (`📄 doc:...`, `🌐 web:...`).
+- **Tests** : `tests/test_sources_externes.py` (11 tests déterministes : découpage,
+  confiance source, dégradation par tranchage, déduplication, plafond max_faits,
+  rétroportage fill_relations, endpoints FastAPI). Suite déterministe : 244 passed.
+- **Critère de fin :** vérifié — un document lu ajoute des faits sourcés et des
+  candidates pending ; le tranchage dégrade la confiance de la source ; aucune
+  relation n'entre dans le graphe actif sans validation humaine.
+
+### Extension — Errance et exploration autonome de code (Niveau 1) — FAIT (24/11/2026)
+- **Extracteur de code déterministe** : `backend/exploration/code_extractor.py` —
+  analyseur syntaxique Python (AST natif, sans aucun LLM) extrayant l'arbre
+  d'héritage de classes ($A \subseteq B$), les définitions de méthodes ($contient$),
+  les dépendances d'imports ($importe$), et les docstrings découpées en faits.
+  Extracteur regex syntaxique pour TypeScript/JavaScript (`extends`, `import`, JSDoc)
+  et Markdown.
+- **Moteur d'errance & état** : `backend/exploration/engine.py` — découverte
+  automatique des fichiers éligibles (ignorant `.git`, `node_modules`, `.venv`),
+  suivi d'état dans `backend/data/exploration_state.json`, insertion des faits
+  sourcés (`source="code:chemin"`) et des candidates en file `pending`.
+- **Scheduler de fond** : `backend/exploration/scheduler.py` — boucle asyncio
+  intégrée au lifespan FastAPI (cadence réglable, par défaut 30 s).
+- **API & UI** : endpoints `GET/POST /exploration` (status, start, stop, step, reset)
+  et composant `ExplorationPanel` monté dans le panneau Système avec progression,
+  compteurs et historique récent.
+- **Tests** : `tests/test_code_exploration.py` (7 tests, tous verts).
 
 ### Phase 10 — Consolidation (« sommeil ») (~1 session)
 - Job périodique : déduplication, merge des symboles proches (norm_symbol

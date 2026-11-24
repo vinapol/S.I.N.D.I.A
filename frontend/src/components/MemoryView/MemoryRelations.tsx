@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { useMemory } from "../../hooks/useMemory";
 import { MemoryGraph3D } from "./MemoryGraph3D";
 import { MemorySymbols } from "./MemorySymbols";
@@ -23,13 +23,36 @@ function nomsRelations(mem: Mem): string[] {
 }
 
 export function MemoryRelations({ mem }: { mem: Mem }) {
-  const [view, setView] = useState<"graph3d" | "list" | "symbols">("graph3d");
+  const [view, setView] = useState<"validate" | "graph3d" | "list" | "symbols">(
+    "validate",
+  );
+  const pending = mem.candidatesTotal;
+
+  // Poll léger UNIQUEMENT sur « À valider » — ne touche pas aux relations du graphe
+  useEffect(() => {
+    if (view !== "validate") return;
+    void mem.refreshCandidates();
+    const id = setInterval(() => {
+      void mem.refreshCandidates();
+    }, 8000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, mem.refreshCandidates]);
 
   return (
     <section className="mem-section">
       <h2>Relations</h2>
-      <RelationsCandidates mem={mem} />
       <div className="mem-rel-toggle">
+        <button
+          type="button"
+          className={view === "validate" ? "is-on" : ""}
+          onClick={() => setView("validate")}
+        >
+          À valider
+          {pending > 0 ? (
+            <span className="mem-rel-badge">{pending}</span>
+          ) : null}
+        </button>
         <button
           type="button"
           className={view === "graph3d" ? "is-on" : ""}
@@ -52,7 +75,9 @@ export function MemoryRelations({ mem }: { mem: Mem }) {
           Éléments
         </button>
       </div>
-      {view === "graph3d" ? (
+      {view === "validate" ? (
+        <RelationsCandidates mem={mem} />
+      ) : view === "graph3d" ? (
         <MemoryGraph3D mem={mem} />
       ) : view === "symbols" ? (
         <MemorySymbols mem={mem} />

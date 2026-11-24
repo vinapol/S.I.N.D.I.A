@@ -26,6 +26,9 @@ class FakeConn:
 
     def execute(self, query, params=()):
         self.queries.append((query, tuple(params)))
+        q = " ".join(str(query).split()).upper()
+        if "COUNT(*)" in q and "OVER" not in q:
+            return FakeCursor([{"n": len(self.rows)}])
         return FakeCursor(self.rows)
 
     def commit(self):
@@ -171,6 +174,9 @@ def test_list_candidates_serialize(monkeypatch):
     monkeypatch.setattr(rc, "get_connection", lambda: conn)
     rep = rc.list_candidates("moise")
     assert rep["ok"] is True
+    assert rep["total"] == 1
+    assert rep["limit"] == 50
+    assert rep["offset"] == 0
     row = rep["data"][0]
     assert row["id"] == "c9"
     assert row["fact_id"] == "f1"

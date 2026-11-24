@@ -464,6 +464,34 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
     return out
 
 
+_CODE_SNIPPET_ASK = re.compile(
+    r"(?i)\b("
+    r"montre|donn(?:e|er)|affiche|code|fonction|snippet|"
+    r"comment\s+(?:tu|on)|impl[eé]ment|"
+    r"tri(?:er|s)?|occurrences?|aplatir|palindrome|premier|"
+    r"inverser|extraire|compter"
+    r")\b"
+)
+
+
+def _reply_from_snippet(snip: dict) -> str:
+    """Réponse déterministe à partir d'un snippet prouvé par exécution."""
+    sujet = snip.get("sujet") or "code"
+    desc = (snip.get("description") or "").strip()
+    code = (snip.get("code") or "").strip()
+    lines = [
+        f"Snippet validé par exécution (Niveau 2 — sujet : {sujet}).",
+        "",
+    ]
+    if desc:
+        lines.append(desc)
+        lines.append("")
+    lines.append("```python")
+    lines.append(code)
+    lines.append("```")
+    return "\n".join(lines)
+
+
 def dispatch(
     intent: str,
     payload: dict,
@@ -471,6 +499,23 @@ def dispatch(
     history: list[dict[str, Any]] | None = None,
 ) -> dict:
     user_id = payload.get("user_id", "moise")
+
+    # Priorité : snippets de code prouvés (N2) avant le LLM générique
+    if intent in {"CHITCHAT", "RECALL"} and message and _CODE_SNIPPET_ASK.search(message):
+        try:
+            from exploration.snippet_store import find_matching_snippets
+
+            hits = find_matching_snippets(user_id, message, limit=1, min_score=2)
+            if hits:
+                return {
+                    "ok": True,
+                    "reply": _reply_from_snippet(hits[0]),
+                    "source": "exploration:level2",
+                    "snippet_id": hits[0].get("id"),
+                    "deterministic": True,
+                }
+        except Exception:
+            pass
 
     if intent == "CHITCHAT" and _PERSONAL_RECALL.search(message or ""):
         intent = "RECALL"

@@ -212,10 +212,8 @@ def rename_symbol(user_id: str, ancien: str, nouveau: str) -> dict:
     invalide et annule tout : l'utilisateur décide d'un autre nom.
     """
     if vers_neo4j():
-        return {
-            "ok": False,
-            "error": "bascule Neo4j active : renommage non supporté ici",
-        }
+        from graph.neo4j_store import rename_symbol as _neo
+        return _neo(user_id, ancien, nouveau)
     ancien = norm_symbol(ancien)
     nouveau = norm_symbol(nouveau)
     if not ancien or not nouveau:

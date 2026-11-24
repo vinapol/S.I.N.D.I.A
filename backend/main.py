@@ -24,6 +24,7 @@ from memory.documents import (
     save_document,
 )
 from memory.conflicts import resolve_fact
+from memory.external_sources import ingest_text
 from memory.manage import delete_fact_row, list_facts, update_fact
 from memory.relations_candidates import decide_candidate, list_candidates
 from memory.relations_manage import (
@@ -48,6 +49,7 @@ from tools.inference_tools import derive_graph
 from contextlib import asynccontextmanager
 from perception import engine as perception_engine
 from perception import scheduler as perception_scheduler
+from exploration import scheduler as exploration_scheduler
 from voice.tts import OUTPUT_DIR as TTS_OUTPUT_DIR, resolve_audio_path, speak
 from tools.registry import set_enabled, tool_catalog
 from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, mcp_servers
@@ -58,7 +60,10 @@ from tools.sysmon import system_snapshot
 async def _lifespan(app: FastAPI):
     # Phase 3 : boucle perception (jobs capteurs, anomalie → mémoire)
     perception_scheduler.start()
+    # Niveau 1 : boucle d'errance et d'exploration autonome de code
+    exploration_scheduler.start()
     yield
+    exploration_scheduler.stop()
     perception_scheduler.stop()
 
 
@@ -337,6 +342,7 @@ async def documents_upload(
     file: UploadFile = File(...),
     user_id: str = Form(default="moise"),
     title: str | None = Form(default=None),
+    ingest: bool = Form(default=True),
 ):
     raw = await file.read()
     result = save_document(
@@ -346,7 +352,177 @@ async def documents_upload(
         mime_type=file.content_type,
         title=title,
     )
+    if result.get("ok") and ingest and result.get("has_text"):
+        doc_data = result.get("data", {})
+        doc_id = doc_data.get("id")
+        read_res = read_document(user_id=user_id, document_id=str(doc_id))
+        full_text = (
+            (read_res.get("data", {}).get("text_content") or "")
+            if read_res.get("ok")
+            else ""
+        )
+        if full_text and not full_text.startswith("[PDF non lisible"):
+            safe_name = doc_data.get("filename") or file.filename or "doc"
+            ingest_res = ingest_text(
+                user_id=user_id,
+                texte=full_text,
+                source=f"doc:{safe_name}",
+                titre=title or doc_data.get("title"),
+                tags=["document", title or doc_data.get("title") or safe_name],
+            )
+            result["ingestion"] = ingest_res
     return result
+
+
+@app.post("/documents/{document_id}/ingest")
+def documents_ingest(document_id: str, user_id: str = "moise"):
+    doc = read_document(user_id=user_id, document_id=document_id)
+    if not doc.get("ok"):
+        return doc
+    content = doc["data"].get("text_content") or ""
+    if not content.strip() or content.startswith("[PDF non lisible"):
+        return {"ok": False, "error": "document sans contenu textuel exploitable"}
+    source = f"doc:{doc['data'].get('filename') or document_id}"
+    return ingest_text(
+        user_id=user_id,
+        texte=content,
+        source=source,
+        titre=doc["data"].get("title"),
+        tags=["document", doc["data"].get("title", "")],
+    )
+
+
+class MemoryIngestRequest(BaseModel):
+    text: str
+    source: str = Field(default="doc")
+    user_id: str = Field(default="moise")
+    title: str | None = None
+    tags: list[str] | None = None
+    max_faits: int = Field(default=200)
+
+
+@app.post("/memory/ingest")
+def memory_ingest(req: MemoryIngestRequest):
+    return ingest_text(
+        user_id=req.user_id,
+        texte=req.text,
+        source=req.source,
+        titre=req.title,
+        tags=req.tags,
+        max_faits=req.max_faits,
+    )
+
+
+# --- Exploration autonome de code (Niveau 1) ---
+
+class ExplorationStartRequest(BaseModel):
+    targets: list[str] | None = None
+    interval_s: int | None = None
+
+
+@app.get("/exploration")
+def exploration_get_status():
+    from exploration import engine as exploration_engine
+    return exploration_engine.status()
+
+
+@app.post("/exploration/start")
+def exploration_start_api(req: ExplorationStartRequest | None = None):
+    from exploration import engine as exploration_engine
+    targets = req.targets if req else None
+    interval_s = req.interval_s if req else None
+    return exploration_engine.start(targets=targets, interval_s=interval_s)
+
+
+@app.post("/exploration/stop")
+def exploration_stop_api():
+    from exploration import engine as exploration_engine
+    return exploration_engine.stop()
+
+
+@app.post("/exploration/step")
+def exploration_step_api(user_id: str = "moise"):
+    from exploration import engine as exploration_engine
+    return exploration_engine.step(user_id=user_id)
+
+
+@app.post("/exploration/reset")
+def exploration_reset_api():
+    from exploration import engine as exploration_engine
+    return exploration_engine.reset()
+
+
+# ---------------------------------------------------------------------------
+# Niveau 2 — Errance active : challenges de code
+# ---------------------------------------------------------------------------
+
+@app.get("/exploration/challenges")
+def exploration_challenges_status_api(user_id: str = "moise"):
+    """Retourne l'état du Niveau 2 (liste challenges + stats snippets)."""
+    from exploration import engine as exploration_engine
+    return exploration_engine.challenges_status(user_id=user_id)
+
+
+@app.post("/exploration/challenges/start")
+def exploration_challenges_start_api():
+    """Démarre la boucle autonome Niveau 2 (kill switch LEVEL2_ENABLED requis)."""
+    from exploration import engine as exploration_engine
+    return exploration_engine.start_challenges()
+
+
+@app.post("/exploration/challenges/stop")
+def exploration_challenges_stop_api():
+    """Met en pause la boucle autonome Niveau 2."""
+    from exploration import engine as exploration_engine
+    return exploration_engine.stop_challenges()
+
+
+@app.post("/exploration/challenges/reset")
+def exploration_challenges_reset_api():
+    """Remet la file de challenges à zéro (conserve les snippets SQL)."""
+    from exploration import engine as exploration_engine
+    return exploration_engine.reset_challenges()
+
+
+@app.post("/exploration/challenges/step")
+def exploration_challenges_step_api(user_id: str = "moise"):
+    """Résout un challenge immédiatement : génère → exécute → stocke."""
+    from exploration import engine as exploration_engine
+    return exploration_engine.step_challenge(user_id=user_id)
+
+
+@app.get("/exploration/snippets")
+def exploration_snippets_list_api(
+    user_id: str = "moise",
+    sujet: str | None = None,
+    verdict: str | None = "passed",
+    limit: int = 50,
+):
+    """Liste les snippets persistés (par défaut uniquement les snippets validés)."""
+    from exploration.snippet_store import list_snippets
+    return list_snippets(user_id=user_id, sujet=sujet, verdict=verdict, limit=limit)
+
+
+@app.post("/exploration/challenges/retry/{challenge_id}")
+def exploration_challenges_retry_api(challenge_id: str, user_id: str = "moise"):
+    """Relance manuellement un challenge spécifique (par son UUID builtins)."""
+    from exploration.code_challenges import get_all_challenges
+    from exploration import engine as exploration_engine
+
+    challenges = {c["id"]: c for c in get_all_challenges()}
+    if challenge_id not in challenges:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail=f"Challenge {challenge_id!r} introuvable.")
+
+    # Retire le challenge de la file « done » puis le rejoue explicitement
+    state = exploration_engine._load_state()
+    done = state.get("done_challenges")
+    if isinstance(done, dict):
+        done.pop(challenge_id, None)
+        state["done_challenges"] = done
+        exploration_engine._save_state(state)
+
+    return exploration_engine.step_challenge(user_id=user_id, challenge_id=challenge_id)
 
 
 @app.get("/documents")
@@ -438,9 +614,16 @@ def memory_facts_resolve(body: FactResolve):
 
 
 @app.get("/memory/candidates")
-def memory_candidates_list(user_id: str = "moise", statut: str = "pending"):
-    """File de validation : relations proposées par les faits (pending par défaut)."""
-    return list_candidates(user_id=user_id, statut=statut)
+def memory_candidates_list(
+    user_id: str = "moise",
+    statut: str = "pending",
+    limit: int = 50,
+    offset: int = 0,
+):
+    """File de validation : relations proposées (pagination limit/offset)."""
+    return list_candidates(
+        user_id=user_id, statut=statut, limit=limit, offset=offset
+    )
 
 
 @app.post("/memory/candidates/{candidate_id}/accept")

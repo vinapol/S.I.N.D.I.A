@@ -26,6 +26,7 @@ export default defineConfig({
       "/tts": { target: backendUrl, changeOrigin: true },
       "/sessions": { target: backendUrl, changeOrigin: true },
       "/memory": { target: backendUrl, changeOrigin: true },
+      "/exploration": { target: backendUrl, changeOrigin: true },
     },
   },
 });

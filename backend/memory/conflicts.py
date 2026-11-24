@@ -160,6 +160,47 @@ def ensure_source(conn, source: str) -> None:
     )
 
 
+def confiance_de_source(conn=None, source: str = "user") -> float:
+    """Confiance actuelle d'une source (table sources, défaut 1.0).
+
+    Accepte soit (conn, source) soit (source) en premier argument.
+    """
+    if isinstance(conn, str) and (source == "user" or not source):
+        source = conn
+        conn = None
+    if not source:
+        return 1.0
+    should_close = False
+    if conn is None:
+        try:
+            conn = get_connection()
+            should_close = True
+        except Exception:
+            return 1.0
+    try:
+        row = conn.execute(
+            "SELECT confiance FROM sources WHERE source = %s",
+            (source,),
+        ).fetchone()
+        if row is not None:
+            val = (
+                row["confiance"]
+                if isinstance(row, dict) or hasattr(row, "__getitem__")
+                else row[0]
+            )
+            if val is not None:
+                return float(val)
+    except Exception:
+        pass
+    finally:
+        if should_close:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return 1.0
+
+
 def filter_winners(rows: list[dict]) -> list[dict]:
     """À la lecture : parmi les rivales, ne garde que le gagnant
     (plus récent × confiance source). L'UI consulte toujours les perdantes
