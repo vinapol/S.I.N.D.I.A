@@ -12,17 +12,27 @@ export type FactsFilter = {
   conflit?: boolean;
   /** true → inclure les faits rétractés / expirés (historique). */
   include_expired?: boolean;
+  /** user|code|machine|web|doc|causal|all — défaut côté UI : user (Moi). */
+  provenance?: string;
+  /** Recherche libre dans content / source / tags. */
+  q?: string;
+  /** recent | confidence */
+  sort?: "recent" | "confidence";
 };
 
 export async function listFacts(userId = "moise", filter: FactsFilter = {}) {
   const q = new URLSearchParams({ user_id: userId });
   if (filter.conflit !== undefined) q.set("conflit", String(filter.conflit));
   if (filter.include_expired) q.set("include_expired", "1");
+  if (filter.provenance) q.set("provenance", filter.provenance);
+  if (filter.q?.trim()) q.set("q", filter.q.trim());
+  if (filter.sort) q.set("sort", filter.sort);
   const res = await fetch(`/memory/facts?${q.toString()}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json() as Promise<{
     ok: boolean;
     data?: import("./memoryTypes").Fact[];
+    count?: number;
     error?: string;
   }>;
 }

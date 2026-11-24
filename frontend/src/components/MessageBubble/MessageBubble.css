@@ -1,8 +1,9 @@
 .bubble {
-  max-width: min(92%, 34rem);
+  max-width: min(96%, 42rem);
   padding: 0.85rem 1rem;
   border: 1px solid var(--line);
   animation: rise 0.3s ease-out both;
+  box-sizing: border-box;
 }
 
 .bubble.user {
@@ -15,6 +16,16 @@
   align-self: flex-start;
   background: var(--bot);
   border-radius: 1rem 1rem 1rem 0.25rem;
+}
+
+/* Fenêtres code / document : prendre toute la largeur utile du chat */
+.bubble.assistant.has-panel {
+  width: 100%;
+  max-width: min(100%, 56rem);
+}
+
+.bubble.assistant.has-panel .bubble-code {
+  width: 100%;
 }
 
 .bubble.pending {
@@ -85,30 +96,121 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #8aa094;
+  margin-right: auto;
 }
 
-.bubble-code-body {
+.bubble-code-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.bubble-code-btn {
+  font: inherit;
+  font-size: 0.68rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.3rem;
+  border: 1px solid rgba(198, 242, 77, 0.35);
+  background: transparent;
+  color: #c6f24d;
+  cursor: pointer;
+}
+
+.bubble-code-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.bubble-code-btn-send {
+  border-color: rgba(198, 242, 77, 0.55);
+  background: rgba(198, 242, 77, 0.12);
+  font-weight: 600;
+}
+
+.bubble-code-path {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.7rem;
+  border-bottom: 1px solid rgba(120, 160, 140, 0.15);
+  font-size: 0.72rem;
+  color: #8aa094;
+}
+
+.bubble-code-path label {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.bubble-code-path input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: 0.3rem;
+  border: 1px solid rgba(120, 160, 140, 0.25);
+  background: rgba(0, 0, 0, 0.25);
+  color: #d6e6dc;
+}
+
+.bubble-code-status {
+  flex-shrink: 0;
+  color: #c6f24d;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bubble-code-edit {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 0.85rem 1rem 1rem;
-  overflow-x: auto;
+  border: 0;
+  resize: vertical;
+  outline: none;
   background:
     linear-gradient(90deg, rgba(198, 242, 77, 0.04), transparent 40%),
-    repeating-linear-gradient(
-      transparent,
-      transparent 1.35rem,
-      rgba(255, 255, 255, 0.015) 1.35rem,
-      rgba(255, 255, 255, 0.015) calc(1.35rem + 1px)
-    ),
     #0d1411;
-}
-
-.bubble-code-body code {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.82rem;
   line-height: 1.35rem;
   color: #d6e6dc;
-  white-space: pre;
   tab-size: 4;
+  white-space: pre;
+}
+
+/* Documents (mail, plan, listes…) : même chrome, wrap lisible */
+.bubble-doc-edit {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  resize: none;
+  font-family: var(--font-body), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+/* Brouillon mail : éditable, hauteur auto (pas de scroll interne) */
+.bubble-doc-mail {
+  overflow: hidden;
+  resize: none;
+  field-sizing: content;
+  min-height: 4.5rem;
+}
+
+/* Autres documents : lecture seule, hauteur naturelle */
+.bubble-doc-readonly {
+  margin: 0;
+  overflow: visible;
+  user-select: text;
+  cursor: default;
 }
 
 @keyframes rise {

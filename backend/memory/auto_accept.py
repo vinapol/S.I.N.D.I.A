@@ -1,0 +1,339 @@
+"""Phase 13 — HITL progressif : auto-accept des candidates redondantes.
+
+Règles (déterministes, kill switch env) :
+- support ≥ HITL_AUTO_MIN_SUPPORT
+- confiance de la source ≥ HITL_AUTO_MIN_SOURCE
+- aucune candidate de même signature jamais rejetée
+- HITL_AUTO_ACCEPT ≠ 0
+
+Les acceptations auto sont marquées `auto_accepted=True` pour revue a posteriori.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from db import get_connection
+from memory.conflicts import confiance_de_source
+
+ACTIVE = os.getenv("HITL_AUTO_ACCEPT", "1") not in ("", "0", "false", "False")
+MIN_SUPPORT = int(os.getenv("HITL_AUTO_MIN_SUPPORT", "3"))
+MIN_SOURCE = float(os.getenv("HITL_AUTO_MIN_SOURCE", "0.85"))
+CAUSAL_MIN_OCC = int(os.getenv("HITL_AUTO_CAUSAL_MIN_OCC", "5"))
+CAUSAL_MIN_TAUX = float(os.getenv("HITL_AUTO_CAUSAL_MIN_TAUX", "0.85"))
+
+_GENERALIZE_RE = re.compile(r"^consolidation:generalize:(\d+)$")
+
+
+def status() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "active": ACTIVE,
+        "min_support": MIN_SUPPORT,
+        "min_source": MIN_SOURCE,
+        "causal_min_occ": CAUSAL_MIN_OCC,
+        "causal_min_taux": CAUSAL_MIN_TAUX,
+    }
+
+
+def support_from_source(source: str | None, fallback: int = 1) -> int:
+    """Extrait le support embarqué (ex. consolidation:generalize:5)."""
+    m = _GENERALIZE_RE.match((source or "").strip())
+    if m:
+        return max(fallback, int(m.group(1)))
+    return max(1, fallback)
+
+
+def _never_rejected_relation(
+    conn, user_id: str, kind: str, gauche: str, rel: str, droite: str
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM relation_candidates
+        WHERE user_id = %s AND kind = %s AND gauche = %s AND rel = %s
+          AND droite = %s AND statut = 'rejected'
+        LIMIT 1
+        """,
+        (user_id, kind, gauche, rel, droite),
+    ).fetchone()
+    return row is None
+
+
+def _never_rejected_causal(conn, user_id: str, metrique_a: str, metrique_b: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM causal_candidates
+        WHERE user_id = %s AND metrique_a = %s AND metrique_b = %s
+          AND statut = 'rejected'
+        LIMIT 1
+        """,
+        (user_id, metrique_a, metrique_b),
+    ).fetchone()
+    return row is None
+
+
+def eligible_relation(cand: dict, *, source_confiance: float | None = None) -> bool:
+    """Test pur (sans I/O) — utile aux tests unitaires."""
+    if not ACTIVE:
+        return False
+    support = int(cand.get("support") or 1)
+    support = max(support, support_from_source(cand.get("source"), support))
+    if support < MIN_SUPPORT:
+        return False
+    conf = (
+        float(source_confiance)
+        if source_confiance is not None
+        else 1.0
+    )
+    if conf < MIN_SOURCE:
+        return False
+    if cand.get("ever_rejected"):
+        return False
+    return True
+
+
+def eligible_causal(cand: dict) -> bool:
+    if not ACTIVE:
+        return False
+    if int(cand.get("occurrences") or 0) < CAUSAL_MIN_OCC:
+        return False
+    if float(cand.get("taux") or 0) < CAUSAL_MIN_TAUX:
+        return False
+    if cand.get("ever_rejected"):
+        return False
+    return True
+
+
+def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
+    """Accepte une candidate relation si eligible. No-op sinon."""
+    if not ACTIVE:
+        return {"ok": True, "accepted": False, "reason": "kill_switch"}
+
+    conn = get_connection()
+    try:
+        cand = conn.execute(
+            """
+            SELECT id, user_id, kind, gauche, rel, droite, statut, source, support
+            FROM relation_candidates
+            WHERE user_id = %s AND id = %s
+            """,
+            (user_id, candidate_id),
+        ).fetchone()
+        if not cand or cand["statut"] != "pending":
+            return {"ok": True, "accepted": False, "reason": "not_pending"}
+        if not _never_rejected_relation(
+            conn,
+            user_id,
+            cand["kind"],
+            cand["gauche"],
+            cand["rel"],
+            cand["droite"],
+        ):
+            return {"ok": True, "accepted": False, "reason": "ever_rejected"}
+        conf = confiance_de_source(conn, cand.get("source") or "user")
+        probe = {
+            "support": cand.get("support") or 1,
+            "source": cand.get("source"),
+        }
+        if not eligible_relation(probe, source_confiance=conf):
+            return {
+                "ok": True,
+                "accepted": False,
+                "reason": "thresholds",
+                "support": int(probe["support"]),
+                "source_confiance": conf,
+            }
+    finally:
+        conn.close()
+
+    from memory.relations_candidates import decide_candidate
+
+    res = decide_candidate(user_id, candidate_id, accept=True)
+    if not res.get("ok"):
+        return {**res, "accepted": False}
+    # Marquer auto
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE relation_candidates
+            SET auto_accepted = TRUE
+            WHERE id = %s AND statut = 'accepted'
+            """,
+            (candidate_id,),
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e), "accepted": False}
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "accepted": True,
+        "id": candidate_id,
+        "kind": "relation",
+        "data": res.get("data"),
+    }
+
+
+def try_auto_accept_causal(user_id: str, candidate_id: str) -> dict[str, Any]:
+    if not ACTIVE:
+        return {"ok": True, "accepted": False, "reason": "kill_switch"}
+
+    conn = get_connection()
+    try:
+        cand = conn.execute(
+            """
+            SELECT id, user_id, metrique_a, metrique_b, occurrences, taux, statut
+            FROM causal_candidates
+            WHERE user_id = %s AND id = %s
+            """,
+            (user_id, candidate_id),
+        ).fetchone()
+        if not cand or cand["statut"] != "pending":
+            return {"ok": True, "accepted": False, "reason": "not_pending"}
+        if not _never_rejected_causal(
+            conn, user_id, cand["metrique_a"], cand["metrique_b"]
+        ):
+            return {"ok": True, "accepted": False, "reason": "ever_rejected"}
+        if not eligible_causal(dict(cand)):
+            return {"ok": True, "accepted": False, "reason": "thresholds"}
+    finally:
+        conn.close()
+
+    from causality.learn import decide_candidate
+
+    res = decide_candidate(user_id, candidate_id, accept=True)
+    if not res.get("ok"):
+        return {**res, "accepted": False}
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE causal_candidates
+            SET auto_accepted = TRUE
+            WHERE id = %s AND statut = 'accepted'
+            """,
+            (candidate_id,),
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e), "accepted": False}
+    finally:
+        conn.close()
+    return {
+        "ok": True,
+        "accepted": True,
+        "id": candidate_id,
+        "kind": "causal",
+        "data": res.get("data"),
+    }
+
+
+def sweep(user_id: str, *, limit: int = 50) -> dict[str, Any]:
+    """Parcourt les pending et auto-accepte celles éligibles."""
+    if not ACTIVE:
+        return {"ok": True, "active": False, "relations": [], "causals": []}
+
+    limit = max(1, min(int(limit), 200))
+    relations: list[dict] = []
+    causals: list[dict] = []
+
+    conn = get_connection()
+    try:
+        rel_ids = [
+            str(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM relation_candidates
+                WHERE user_id = %s AND statut = 'pending'
+                ORDER BY support DESC, created_at ASC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
+            or []
+        ]
+        cau_ids = [
+            str(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM causal_candidates
+                WHERE user_id = %s AND statut = 'pending'
+                ORDER BY taux DESC, occurrences DESC, created_at ASC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
+            or []
+        ]
+    finally:
+        conn.close()
+
+    for cid in rel_ids:
+        out = try_auto_accept_relation(user_id, cid)
+        if out.get("accepted"):
+            relations.append(out)
+    for cid in cau_ids:
+        out = try_auto_accept_causal(user_id, cid)
+        if out.get("accepted"):
+            causals.append(out)
+
+    return {
+        "ok": True,
+        "active": True,
+        "relations": relations,
+        "causals": causals,
+        "relations_count": len(relations),
+        "causals_count": len(causals),
+    }
+
+
+def list_auto_accepted(
+    user_id: str, *, kind: str = "relation", limit: int = 50
+) -> dict[str, Any]:
+    """Revue a posteriori des acceptations automatiques."""
+    limit = max(1, min(int(limit), 200))
+    conn = get_connection()
+    try:
+        if kind == "causal":
+            rows = conn.execute(
+                """
+                SELECT id, metrique_a, metrique_b, occurrences, taux, source,
+                       decided_at, created_at
+                FROM causal_candidates
+                WHERE user_id = %s AND auto_accepted = TRUE AND statut = 'accepted'
+                ORDER BY decided_at DESC NULLS LAST
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, kind, gauche, rel, droite, support, source,
+                       decided_at, created_at
+                FROM relation_candidates
+                WHERE user_id = %s AND auto_accepted = TRUE AND statut = 'accepted'
+                ORDER BY decided_at DESC NULLS LAST
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
+        data = []
+        for r in rows or []:
+            r = dict(r)
+            r["id"] = str(r["id"])
+            for k in ("created_at", "decided_at"):
+                if r.get(k) is not None and hasattr(r[k], "isoformat"):
+                    r[k] = r[k].isoformat()
+            data.append(r)
+        return {"ok": True, "kind": kind, "data": data}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()

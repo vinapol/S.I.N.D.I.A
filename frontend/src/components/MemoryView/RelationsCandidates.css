@@ -95,6 +95,16 @@
   font-style: normal;
 }
 
+.rel-cand-support {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.35rem;
+  background: rgba(198, 242, 77, 0.12);
+  color: #c6f24d;
+  border: 1px solid rgba(198, 242, 77, 0.3);
+  flex-shrink: 0;
+}
+
 .rel-cand-source {
   font-size: 0.72rem;
   padding: 0.1rem 0.45rem;

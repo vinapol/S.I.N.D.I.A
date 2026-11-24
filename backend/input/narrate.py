@@ -20,14 +20,16 @@ from input.models import client_for
 from input.persona import PERSONA_PROMPT
 
 NARRATE_SYSTEM = """
-Tu es la voix de S.I.N.D.I.A, l'IA embarquée de l'utilisateur.
-Style « IA de bord » (esprit JARVIS/FRIDAY) : bref, sec, factuel.
-Interdit : bonjour, merci, de rien, voilà, « J'ai trouvé », formules de politesse,
-jargon technique, symboles ∈ ⊆, noms d'intents/tools, listes à puces robotiques.
-Va droit au fait : l'information d'abord, 1 à 2 phrases courtes, pas d'introduction.
-Tu t'appuies UNIQUEMENT sur le JSON « résultat outil » fourni. N'invente aucun fait :
-seuls les chiffres, titres et dates présents dans le JSON sont autorisés.
-Si le résultat est vide ou en échec, dis-le simplement et clairement.
+Tu es la voix de S.I.N.D.I.A : tu reformules le résultat outil à l'oral.
+Parle naturellement, comme un assistant de bord qui parle vraiment.
+Interdit : bonjour, merci, de rien, voilà, politesse décorative, jargon technique,
+symboles ∈ ⊆, noms d'intents/tools, dates ISO (2026-11-25T10:00), et surtout
+les énumérations télégraphiques du type « Jour à X heures : Titre. Jour… ».
+Pour un agenda : regroupe (ex. plusieurs Daily le matin), synthétise, varie
+la tournure — 2 à 4 phrases fluides, pas une liste collée.
+Heures en français parlé (« dix heures », « midi trente »).
+UNIQUEMENT les faits du JSON : n'invente ni événement ni chiffre.
+Si vide ou en échec, dis-le clairement.
 """
 
 
@@ -45,28 +47,174 @@ def _sanitize(result: dict[str, Any]) -> dict[str, Any]:
         slim = []
         for row in data[:8]:
             if isinstance(row, dict):
-                slim.append(
-                    {
-                        k: row[k]
-                        for k in (
-                            "content", "tags", "score", "child", "parent",
-                            "element", "set_name", "belongs", "op", "result",
-                            "left", "right", "name", "domain", "codomain",
-                            "rel_name", "left_el", "right_el",
-                            "title", "url", "snippet", "query", "text",
-                            "summary", "start", "end", "location", "link",
-                            "to", "subject", "body", "from", "date", "id",
-                            "path", "name", "kind", "size", "mtime",
-                            "chars", "bytes", "append", "truncated",
-                            "condition", "conclusion", "exception", "via_rules",
-                        )
-                        if k in row and row[k] is not None
-                    }
-                )
+                slim_row = {
+                    k: row[k]
+                    for k in (
+                        "content", "tags", "score", "child", "parent",
+                        "element", "set_name", "belongs", "op", "result",
+                        "left", "right", "name", "domain", "codomain",
+                        "rel_name", "left_el", "right_el",
+                        "title", "url", "snippet", "query", "text",
+                        "summary", "start", "end", "location", "link",
+                        "to", "subject", "body", "from", "date", "id",
+                        "path", "name", "kind", "size", "mtime",
+                        "chars", "bytes", "append", "truncated",
+                        "condition", "conclusion", "exception", "via_rules",
+                    )
+                    if k in row and row[k] is not None
+                }
+                # Faits horaires structurés (pas une phrase toute faite)
+                if "start" in slim_row:
+                    bits = _start_bits(slim_row.get("start"))
+                    if bits:
+                        slim_row.update(bits)
+                slim.append(slim_row)
             else:
                 slim.append(row)
         out["data"] = slim
     return out
+
+
+def _start_bits(raw: Any) -> dict[str, str] | None:
+    """Horodatage → champs séparés pour que le LLM compose (pas un gabarit)."""
+    dt = _parse_event_dt(raw)
+    if dt is None:
+        return None
+    s = str(raw or "")
+    out = {
+        "jour": _JOURS_FR[dt.weekday()],
+        "date_fr": (
+            f"{'1er' if dt.day == 1 else dt.day} {_MOIS_FR[dt.month - 1]}"
+        ),
+    }
+    if "T" in s or len(s) > 10:
+        out["heure"] = _heure_fr(dt)
+    return out
+
+
+_JOURS_FR = (
+    "lundi",
+    "mardi",
+    "mercredi",
+    "jeudi",
+    "vendredi",
+    "samedi",
+    "dimanche",
+)
+_MOIS_FR = (
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+)
+
+
+def _parse_event_dt(raw: Any) -> datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    # date seule (journée entière)
+    if len(s) <= 10:
+        try:
+            return datetime.fromisoformat(s[:10])
+        except ValueError:
+            return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return datetime.fromisoformat(s[:19])
+        except ValueError:
+            return None
+
+
+def _heure_fr(dt: datetime) -> str:
+    h, m = dt.hour, dt.minute
+    if h == 0 and m == 0:
+        return "minuit"
+    if h == 12 and m == 0:
+        return "midi"
+    base = "1 heure" if h == 1 else f"{h} heures"
+    if m == 0:
+        return base
+    return f"{base} {m}"
+
+
+def _jour_fr(dt: datetime, *, with_month: bool) -> str:
+    jour = _JOURS_FR[dt.weekday()]
+    day = "1er" if dt.day == 1 else str(dt.day)
+    if with_month:
+        return f"{jour} {day} {_MOIS_FR[dt.month - 1]}"
+    return f"{jour} {day}"
+
+
+def _agenda_human_reply(
+    data: list[dict[str, Any]],
+    count: int,
+    question: str | None = None,
+) -> str:
+    """Agenda parlé : jours/heures FR, phrases courtes (bon pour TTS)."""
+    if not data:
+        return "Rien de prévu sur cette période."
+
+    q = (question or "").casefold()
+    if "semaine" in q:
+        periode = "cette semaine"
+    elif "demain" in q:
+        periode = "demain"
+    elif "aujourd" in q:
+        periode = "aujourd'hui"
+    else:
+        periode = "sur cette période"
+
+    if count == 1:
+        intro = f"Tu as un rendez-vous {periode}."
+    else:
+        intro = f"Tu as {count} rendez-vous {periode}."
+
+    rows = data[:8]
+    months: set[tuple[int, int]] = set()
+    for r in rows:
+        dt = _parse_event_dt(r.get("start"))
+        if dt is not None:
+            months.add((dt.year, dt.month))
+    with_month = len(months) > 1
+    if not with_month:
+        for r in rows:
+            dt0 = _parse_event_dt(r.get("start"))
+            if dt0 is not None and dt0.day == 1:
+                with_month = True
+                break
+
+    phrases: list[str] = []
+    for r in rows:
+        dt = _parse_event_dt(r.get("start"))
+        title = (str(r.get("summary") or "sans titre")).strip() or "sans titre"
+        raw = str(r.get("start") or "")
+        if dt is None:
+            phrases.append(title)
+            continue
+        when = _jour_fr(dt, with_month=with_month)
+        if "T" not in raw and len(raw) <= 10:
+            phrases.append(f"{when} : {title}")
+        else:
+            phrases.append(f"{when} à {_heure_fr(dt)} : {title}")
+
+    omitted = count - len(phrases)
+    # Majuscule en tête de chaque phrase (après le point)
+    phrases = [p[:1].upper() + p[1:] if p else p for p in phrases]
+    body = ". ".join(phrases)
+    if omitted > 0:
+        body += f". Et {omitted} autre{'s' if omitted > 1 else ''}"
+    return f"{intro} {body}."
 
 
 def _template_reply(task: str, result: dict[str, Any], question: str | None = None) -> str | None:
@@ -115,14 +263,7 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         if rows == 1:
             return f"Feuille mise à jour — 1 ligne, {cells} cellules."
         return f"Feuille mise à jour — {rows} lignes, {cells} cellules."
-    if task == "agenda_list":
-        if not data:
-            return "Agenda vide sur cette période."
-        items = []
-        for r in data[:n]:
-            debut = str(r.get("start") or "").replace("T", " ")[:16]
-            items.append(f"{r.get('summary', '(sans titre)')} — {debut}")
-        return f"Agenda : {count} événement{'s' if count > 1 else ''}. " + "; ".join(items) + "."
+    # agenda_list / mail_list → voie LLM (pas de gabarit figé)
     if task == "mail_list":
         if not data:
             return "Aucun mail pour cette recherche."
@@ -173,6 +314,13 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             virgules = " ; ".join(f"« {x} »" for x in retire)
             base += f", {virgules} rétracté{'s' if len(retire) > 1 else ''}"
         return base + "."
+    if task == "world_simulate":
+        if result.get("reply"):
+            return str(result["reply"])
+        from world.simulate import format_simulation_reply
+
+        return format_simulation_reply(result)
+
     if task == "journal_causal":
         d = result.get("data") or {}
         if not isinstance(d, dict):
@@ -403,27 +551,70 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
     elif not rows:
         return "Mémoire vide : rien d'enregistré."
     rows.sort(key=lambda r: _fait_dt(r) or datetime.min, reverse=True)
-    items = []
-    for r in rows[:5]:
-        dt = _fait_dt(r)
-        moment = _rel_time(dt, now) if dt else "date inconnue"
-        items.append(f"{r.get('content')} — {moment}")
-    more = f" et {len(rows) - 5} autres" if len(rows) > 5 else ""
-    return f"Mémoire ({len(rows)}) : " + "; ".join(items) + f"{more}."
 
-# Tools dont la sortie « données » est narrée sans LLM (templates exacts)
+    # Phase 14 — structurer code / machine / reste
+    def _prov(r: dict) -> str:
+        p = r.get("provenance")
+        if p:
+            return str(p)
+        src = str(r.get("source") or "").casefold()
+        if src.startswith("code:") or src.startswith("exploration"):
+            return "code"
+        if src.startswith("capteur:"):
+            return "machine"
+        return "autre"
+
+    buckets: dict[str, list[str]] = {"code": [], "machine": [], "autre": []}
+    for r in rows[:12]:
+        dt = _fait_dt(r)
+        moment = _rel_time(dt, now) if dt else ""
+        bit = str(r.get("content") or "").strip()
+        if moment and not bit.startswith("["):
+            bit = f"{bit} — {moment}"
+        buckets.setdefault(_prov(r), buckets.get(_prov(r), [])).append(bit)
+
+    has_structured = bool(buckets.get("code") or buckets.get("machine"))
+    parts: list[str] = []
+    if buckets.get("code"):
+        parts.append("Code : " + "; ".join(buckets["code"][:3]))
+    if buckets.get("machine"):
+        parts.append("Machine : " + "; ".join(buckets["machine"][:3]))
+    autres = buckets.get("autre") or []
+    if autres:
+        # Format historique si pas de mix code/machine (tests Phase 6)
+        take = 5 if not has_structured else 4
+        parts.append(
+            f"Mémoire ({len(rows)}) : " + "; ".join(autres[:take])
+        )
+    if not parts:
+        return "Mémoire vide : rien d'enregistré."
+    if len(rows) > 5:
+        more = (
+            f" et {len(rows) - 5} autres"
+            if not has_structured
+            else f" (+{len(rows) - 5} autres)"
+        )
+    else:
+        more = ""
+    sep = " · " if has_structured else ""
+    if has_structured:
+        return " · ".join(parts) + more
+    # Un seul bloc mémoire : pas de séparateur superflu
+    return parts[0] + (f"{more}." if more else ".")
+
+# Tools narrés sans LLM (exactitude > style). Agenda / mail / listes
+# conversationnelles passent par le LLM + vérificateur de chiffres.
 TEMPLATE_TOOLS = {
     "drive_list",
     "sheets_read",
     "sheets_append",
-    "agenda_list",
-    "mail_list",
     "list_files",
     "list_documents",
     "mcp_list",
     "system_stats",
     "resolve_conflict",
     "journal_causal",
+    "world_simulate",
     "recall_memory",
     "deduce_pair",
 }
@@ -437,11 +628,22 @@ def _allowed_numbers(result: dict[str, Any]) -> set[str]:
         allowed.add(str(len(blob)))
     if result.get("count") is not None:
         allowed.add(str(int(result["count"])))
-    return allowed
+    # "01" dans l'ISO autorise aussi "1" (ex. « 1er décembre »)
+    extra: set[str] = set()
+    for num in list(allowed):
+        try:
+            extra.add(str(int(num.replace(" ", "").replace(",", ""))))
+        except ValueError:
+            pass
+    return allowed | extra
 
 
 def _fact_fallback(task: str | None, result: dict[str, Any], question: str | None = None) -> str:
     """Repli déterministe quand la narration LLM a cité un chiffre inventé."""
+    if task == "agenda_list":
+        data = [r for r in (result.get("data") or []) if isinstance(r, dict)]
+        count = int(result.get("count", len(data)) or 0)
+        return _agenda_human_reply(data, count, question)
     t = _template_reply(task or "", result, question) if task in TEMPLATE_TOOLS else None
     if t:
         return t
@@ -459,10 +661,17 @@ def _verify_facts(narration: str, task: str | None, result: dict[str, Any], ques
     Fidèle → narration conservée ; un seul chiffre inventé → repli déterministe.
     """
     allowed = _allowed_numbers(result)
-    for m in _NUMBER_RE.finditer(narration or ""):
+    # « 1er » n'est pas un chiffre inventé — ordinal de date
+    scan = re.sub(r"\b1er\b", "premier", narration or "", flags=re.IGNORECASE)
+    for m in _NUMBER_RE.finditer(scan):
         num = m.group(0).strip()
         norm = num.replace(" ", "").replace(",", "")
         if num not in allowed and norm not in allowed:
+            try:
+                if str(int(norm)) in allowed:
+                    continue
+            except ValueError:
+                pass
             return _fact_fallback(task, result, question)
     return narration
 
@@ -495,10 +704,12 @@ def narrate(
         "ok": bool(result.get("ok")),
         "données": _sanitize(result),
     }
+    # Un peu plus de latitude pour la formulation (les faits restent vérifiés)
+    temp = 0.45 if task in {"agenda_list", "mail_list"} else 0.2
     try:
         r = client.chat.completions.create(
             model=model,
-            temperature=0.2,
+            temperature=temp,
             messages=[
                 {"role": "system", "content": PERSONA_PROMPT},
                 {"role": "system", "content": NARRATE_SYSTEM},

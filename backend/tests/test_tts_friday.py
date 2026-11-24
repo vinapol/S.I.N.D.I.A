@@ -54,3 +54,30 @@ def test_peaking_eq_profils_termines():
     b, a = t._peaking_eq(3000.0, -2.5, 1.2, SR)
     assert np.isfinite(b).all() and np.isfinite(a).all()
     assert a[0] == 1.0  # forme biquad normalisée pour lfilter
+
+
+def test_lang_code_for_voice():
+    assert t.lang_code_for_voice("ff_siwis") == "f"
+    assert t.lang_code_for_voice("bm_george") == "b"
+    assert t.lang_code_for_voice("af_bella") == "a"
+
+
+def test_clean_text_omet_fence_code():
+    out = t._clean_text("Voici\n```python\ndef f():\n  return 1\n```\nFin.")
+    assert "def f" not in out
+    assert "Fin" in out
+
+
+def test_clean_text_dates_iso_parlees():
+    out = t._clean_text("Daily — 2026-11-25 10:00; Weekly — 2026-12-01T12:30:00+01:00")
+    assert "2026-11-25" not in out
+    assert "tiret" not in out.casefold()
+    assert "novembre" in out
+    assert "10 heures" in out
+    assert "décembre" in out
+
+
+def test_profile_info_expose_profil():
+    info = t.profile_info()
+    assert "profile" in info
+    assert "friday" in info["profiles"] or "" in info["profiles"]

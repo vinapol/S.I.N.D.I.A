@@ -1,0 +1,587 @@
+"""Phase 15 — planification courte (1–2 pas) via simulateur + HITL.
+
+But → scénario machine et/ou code → étapes auditées `pending`.
+Aucun outil n'est exécuté tant que le plan n'est pas accepté.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any
+
+from db import get_connection
+from world.simulate import parse_hypothesis, simulate
+
+ACTIVE = os.getenv("WORLD_PLAN_ACTIVE", "1") not in ("", "0", "false", "False")
+MAX_STEPS = int(os.getenv("WORLD_PLAN_MAX_STEPS", "2"))
+
+_GOAL_PREFIX = re.compile(
+    r"(?i)^\s*(?:pr[eé]pare(?:r)?\s+(?:un\s+)?plan(?:\s+pour)?|"
+    r"planifie(?:r)?|comment\s+(?:faire|puis[- ]je)|"
+    r"objectif\s*[: ]|but\s*[: ])\s*(.+)$"
+)
+
+_ORG_RE = re.compile(
+    r"(?i)\b(organis|priorit|agenda|semaine|journ[eé]e|planning|"
+    r"r[eé]union|cr[eé]neau|bloquer?|calendrier)\b"
+)
+_MAIL_RE = re.compile(
+    r"(?i)\b(mail|e-?mail|courriel|r[eé]dig|relance\s+mail|envoyer\s+(un\s+)?mail)\b"
+)
+_PROSPECT_RE = re.compile(
+    r"(?i)\b(prospect|lead|opportunité|opportunite|pipeline|commercial|"
+    r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b"
+)
+_CODE_RE = re.compile(
+    r"(?i)\b(code|snippet|challenge|explorer?|errance|apprendre|"
+    r"python|algorithme|fonction|react|fichier)\b"
+)
+_MACHINE_RE = re.compile(
+    r"(?i)\b(cpu|ram|disque|machine|serveur|anomalie\s+machine)\b"
+)
+
+
+def is_plan_utterance(message: str) -> bool:
+    return bool(_GOAL_PREFIX.match((message or "").strip()))
+
+
+def extract_goal(message: str) -> str:
+    m = _GOAL_PREFIX.match((message or "").strip())
+    if m:
+        return m.group(1).strip().rstrip(".!?")
+    return (message or "").strip()
+
+
+def detect_scenario(goal: str) -> str:
+    """Scénarios métier : organisation / mail / prospection / code.
+
+    Le scénario machine n'est plus poussé (causal learn off) — si seul CPU
+    match → organisation neutre.
+    """
+    g = goal or ""
+    scores = {
+        "organisation": bool(_ORG_RE.search(g)),
+        "mail": bool(_MAIL_RE.search(g)),
+        "prospection": bool(_PROSPECT_RE.search(g)),
+        "code": bool(_CODE_RE.search(g)),
+    }
+    hits = [k for k, v in scores.items() if v]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        # priorité métier
+        for pref in ("prospection", "mail", "organisation", "code"):
+            if pref in hits:
+                return pref
+    if _MACHINE_RE.search(g):
+        return "organisation"  # plus de plans CPU
+    return "organisation"
+
+
+def _metric_from_goal(goal: str) -> tuple[str, str]:
+    """(métrique, libellé hyp simulation) selon le but."""
+    if re.search(r"(?i)\bram\b|m[eé]moire", goal):
+        return "ram_pct", "et si la ram depasse 90"
+    if re.search(r"(?i)\bdisque|disk\b", goal):
+        return "disk_pct", "et si le disque depasse 90"
+    return "cpu_pct", "et si le cpu depasse 90"
+
+
+def _current_metric(user_id: str, metrique: str) -> dict | None:
+    """Dernière mesure connue (user puis sindia-system)."""
+    from world.state import SYSTEM_USER
+
+    conn = get_connection()
+    try:
+        for uid in (user_id, SYSTEM_USER):
+            row = conn.execute(
+                """
+                SELECT metrique, valeur, unite, anomalie, mesure_at
+                FROM mesures
+                WHERE user_id = %s AND metrique = %s
+                ORDER BY mesure_at DESC LIMIT 1
+                """,
+                (uid, metrique),
+            ).fetchone()
+            if row:
+                return dict(row)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    return None
+
+
+def _pending_causal_for(user_id: str, metrique: str) -> dict | None:
+    try:
+        from causality.learn import list_candidates
+
+        res = list_candidates(user_id, statut="pending", limit=20)
+        for c in res.get("data") or []:
+            if c.get("metrique_a") == metrique or c.get("metrique_b") == metrique:
+                return c
+    except Exception:
+        pass
+    return None
+
+
+def _rules_for_metric(user_id: str, metrique: str) -> list[dict]:
+    try:
+        from causality.engine import list_regles
+
+        res = list_regles(user_id)
+        return [
+            r
+            for r in (res.get("data") or [])
+            if r.get("active") and r.get("metrique") == metrique
+        ]
+    except Exception:
+        return []
+
+
+def _rule_stats(user_id: str, rule_id: str) -> dict | None:
+    if not rule_id:
+        return None
+    try:
+        from causality.engine import stats_regles
+
+        for s in stats_regles(user_id) or []:
+            if str(s.get("rule_id")) == str(rule_id):
+                return s
+    except Exception:
+        pass
+    return None
+
+
+def _machine_fallback_steps(
+    user_id: str, goal: str, metrique: str, sim: dict | None
+) -> list[dict]:
+    """Pas concrets quand aucune règle utile ne se déclenche."""
+    from causality.engine import PREDICTION_MIN_CONFIANCE
+
+    cur = _current_metric(user_id, metrique)
+    if cur is None:
+        base = ((sim or {}).get("hypothesis") or {}).get("baseline")
+        if base:
+            cur = base
+    cand = _pending_causal_for(user_id, metrique)
+    rules = _rules_for_metric(user_id, metrique)
+    ignored = [
+        e
+        for e in ((sim or {}).get("timeline") or [])
+        if e.get("kind") == "ignoree"
+    ]
+    steps: list[dict] = []
+
+    if cur is not None:
+        unite = cur.get("unite") or "%"
+        flag = " ⚠ anomalie" if cur.get("anomalie") else " — stable"
+        steps.append(
+            {
+                "kind": "observe",
+                "label": (
+                    f"Constater l'état : {metrique} = {cur.get('valeur')}"
+                    f"{unite}{flag} ; relever à nouveau pour confirmer"
+                ),
+                "action": {"type": "perception_run", "metrique": metrique},
+            }
+        )
+    else:
+        steps.append(
+            {
+                "kind": "observe",
+                "label": "Activer/relever le capteur machine (perception)",
+                "action": {"type": "perception_run"},
+            }
+        )
+
+    # Règle présente mais confiance trop basse (ex. 0 % après faux positifs)
+    weak = [
+        r
+        for r in rules
+        if float(r.get("confiance") or 0) < PREDICTION_MIN_CONFIANCE
+    ]
+    if weak or ignored:
+        r = weak[0] if weak else None
+        conf = float((r or {}).get("confiance") or 0)
+        pred = (r or {}).get("prediction") or (
+            ignored[0].get("label") if ignored else "prédiction"
+        )
+        stats = _rule_stats(user_id, (r or {}).get("id") or "") if r else None
+        taux = ""
+        if stats and int(stats.get("jugees") or 0) > 0:
+            ok_n = int(stats.get("correctes") or 0)
+            tot = int(stats.get("jugees") or 0)
+            taux = f" — bilan {ok_n}/{tot}"
+        steps.append(
+            {
+                "kind": "revise_rule",
+                "label": (
+                    f"Règle {metrique} présente mais hors service "
+                    f"(confiance {conf:.0%} < seuil {PREDICTION_MIN_CONFIANCE:.0%}"
+                    f"{taux}) : la revoir ou la supprimer, puis ré-apprendre"
+                ),
+                "action": {
+                    "type": "revise_causal_rule",
+                    "rule_id": (r or {}).get("id") or (ignored[0].get("regle_id") if ignored else None),
+                    "prediction": pred,
+                },
+            }
+        )
+        return steps[:MAX_STEPS]
+
+    if cand:
+        steps.append(
+            {
+                "kind": "causal_accept",
+                "label": (
+                    f"Valider la candidate causale "
+                    f"{cand.get('metrique_a')}→{cand.get('metrique_b')} "
+                    f"(taux {round(100 * float(cand.get('taux') or 0))} %)"
+                ),
+                "action": {
+                    "type": "accept_causal_candidate",
+                    "id": cand.get("id"),
+                },
+            }
+        )
+    elif rules:
+        r = rules[0]
+        steps.append(
+            {
+                "kind": "predire",
+                "label": r.get("prediction") or f"Suivre la règle sur {metrique}",
+                "confiance": r.get("confiance"),
+                "regle_id": r.get("id"),
+                "action": {"type": "follow_rule", "rule_id": r.get("id")},
+            }
+        )
+    else:
+        steps.append(
+            {
+                "kind": "learn",
+                "label": (
+                    f"Pas de règle active sur {metrique} : baisser le seuil "
+                    f"capteur / laisser le watcher proposer une candidate, "
+                    f"puis l'accepter dans le journal causal"
+                ),
+                "action": {
+                    "type": "open_causal_learn",
+                    "metrique": metrique,
+                    "goal": goal,
+                },
+            }
+        )
+    return steps[:MAX_STEPS]
+
+
+def _machine_steps(user_id: str, goal: str) -> tuple[list[dict], dict | None]:
+    """1–2 pas machine à partir d'une simulation déterministe."""
+    metrique, hyp_text = _metric_from_goal(goal)
+    sim = simulate(user_id=user_id, text=hyp_text)
+    steps: list[dict] = []
+    if not sim.get("ok"):
+        return _machine_fallback_steps(user_id, goal, metrique, sim), sim
+
+    events = [
+        e
+        for e in (sim.get("timeline") or [])
+        if e.get("kind") in {"predire", "tool", "evenement"}
+    ]
+    for e in events[:MAX_STEPS]:
+        steps.append(
+            {
+                "kind": e.get("kind"),
+                "label": e.get("label"),
+                "t": e.get("t"),
+                "confiance": e.get("confiance"),
+                "regle_id": e.get("regle_id"),
+                "action": {
+                    "type": "simulate_followup",
+                    "hypothesis": (sim.get("hypothesis") or {}),
+                },
+            }
+        )
+    if not steps:
+        steps = _machine_fallback_steps(user_id, goal, metrique, sim)
+    return steps[:MAX_STEPS], sim
+
+
+def _code_steps(goal: str) -> list[dict]:
+    """1–2 pas code : recentrer errance + un challenge."""
+    tokens = [
+        t
+        for t in re.split(r"[^\w]+", goal.casefold())
+        if len(t) > 2
+        and t
+        not in {
+            "code",
+            "apprendre",
+            "explorer",
+            "errance",
+            "pour",
+            "une",
+            "des",
+            "les",
+            "plan",
+            "faire",
+        }
+    ]
+    sujet = tokens[0] if tokens else "structures"
+    return [
+        {
+            "kind": "explore_sujet",
+            "label": f"Recentrer l'errance sur le sujet « {sujet} »",
+            "action": {"type": "explore_sujets", "sujets": [sujet]},
+        },
+        {
+            "kind": "challenge",
+            "label": f"Lancer 1 challenge / snippet sur « {sujet} »",
+            "action": {"type": "challenge_step", "sujet": sujet},
+        },
+    ][:MAX_STEPS]
+
+
+def _org_steps(goal: str) -> list[dict]:
+    return [
+        {
+            "kind": "agenda_list",
+            "label": "Lister l'agenda de la semaine (créneaux libres / conflits)",
+            "action": {"type": "agenda_list", "days": 7},
+        },
+        {
+            "kind": "agenda_create",
+            "label": f"Bloquer un créneau pour : {goal[:80]}",
+            "action": {"type": "agenda_create", "title": goal[:80]},
+        },
+    ][:MAX_STEPS]
+
+
+def _mail_steps(goal: str) -> list[dict]:
+    return [
+        {
+            "kind": "draft_mail",
+            "label": f"Rédiger un brouillon de mail pour : {goal[:80]}",
+            "action": {"type": "draft_mail", "goal": goal},
+        },
+        {
+            "kind": "confirm_send",
+            "label": "Relire puis confirmer l'envoi (HITL — pas d'envoi auto)",
+            "action": {"type": "confirm_mail"},
+        },
+    ][:MAX_STEPS]
+
+
+def _prospect_steps(goal: str) -> list[dict]:
+    return [
+        {
+            "kind": "prospect_list",
+            "label": "Lister les opportunités / leads (MCP prospection si connecté)",
+            "action": {"type": "mcp_prospect_list"},
+        },
+        {
+            "kind": "prospect_message",
+            "label": f"Préparer un message de relance : {goal[:80]}",
+            "action": {"type": "draft_mail", "goal": goal},
+        },
+    ][:MAX_STEPS]
+
+
+def _machine_neutral_steps() -> list[dict]:
+    """Plus de plans CPU : message neutre."""
+    return [
+        {
+            "kind": "noop",
+            "label": (
+                "Pas de plan machine utile (apprentissage causal coupé). "
+                "Reformule un but d'organisation, mail, prospection ou code."
+            ),
+            "action": {"type": "noop"},
+        }
+    ]
+
+
+def build_steps(user_id: str, goal: str, scenario: str) -> tuple[list[dict], dict | None]:
+    sim: dict | None = None
+    if scenario == "machine":
+        return _machine_neutral_steps(), None
+    if scenario == "code":
+        return _code_steps(goal)[:MAX_STEPS], None
+    if scenario == "mail":
+        return _mail_steps(goal), None
+    if scenario == "prospection":
+        return _prospect_steps(goal), None
+    # organisation (défaut) — et legacy "mixte"
+    if scenario in {"organisation", "mixte", "org"}:
+        return _org_steps(goal), None
+    return _org_steps(goal), sim
+
+
+def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
+    if not ACTIVE:
+        return {"ok": False, "error": "WORLD_PLAN_ACTIVE=0"}
+    goal = (goal or "").strip()
+    if len(goal) < 3:
+        return {"ok": False, "error": "objectif trop court"}
+    scenario = detect_scenario(goal)
+    steps, sim = build_steps(user_id, goal, scenario)
+
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            INSERT INTO world_plans (user_id, goal, scenario, steps, simulation, source)
+            VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, 'plan:v1')
+            RETURNING id, created_at
+            """,
+            (
+                user_id,
+                goal,
+                scenario,
+                json.dumps(steps, ensure_ascii=False),
+                json.dumps(sim, ensure_ascii=False, default=str) if sim else None,
+            ),
+        ).fetchone()
+        conn.commit()
+        plan_id = str(row["id"])
+        created = row["created_at"]
+        if hasattr(created, "isoformat"):
+            created = created.isoformat()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "data": {
+            "id": plan_id,
+            "user_id": user_id,
+            "goal": goal,
+            "scenario": scenario,
+            "steps": steps,
+            "simulation": sim,
+            "statut": "pending",
+            "created_at": created,
+        },
+    }
+
+
+def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
+    if statut not in ("pending", "accepted", "rejected", "executed"):
+        return {"ok": False, "error": "statut invalide"}
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, goal, scenario, steps, simulation, statut,
+                   source, created_at, decided_at
+            FROM world_plans
+            WHERE user_id = %s AND statut = %s
+            ORDER BY created_at DESC LIMIT %s
+            """,
+            (user_id, statut, limit),
+        ).fetchall()
+        data = []
+        for r in rows or []:
+            r = dict(r)
+            r["id"] = str(r["id"])
+            for k in ("steps", "simulation"):
+                v = r.get(k)
+                if isinstance(v, str):
+                    try:
+                        r[k] = json.loads(v)
+                    except Exception:
+                        pass
+            for k in ("created_at", "decided_at"):
+                if r.get(k) is not None and hasattr(r[k], "isoformat"):
+                    r[k] = r[k].isoformat()
+            data.append(r)
+        return {"ok": True, "data": data}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT id, statut, steps, goal, scenario FROM world_plans
+            WHERE user_id = %s AND id = %s
+            """,
+            (user_id, plan_id),
+        ).fetchone()
+        if not row:
+            return {"ok": False, "error": "plan introuvable"}
+        if row["statut"] != "pending":
+            return {"ok": False, "error": f"déjà tranché ({row['statut']})"}
+        new_statut = "accepted" if accept else "rejected"
+        conn.execute(
+            """
+            UPDATE world_plans
+            SET statut = %s, decided_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (new_statut, plan_id),
+        )
+        conn.commit()
+        steps = row["steps"]
+        if isinstance(steps, str):
+            steps = json.loads(steps)
+        return {
+            "ok": True,
+            "data": {
+                "id": plan_id,
+                "statut": new_statut,
+                "goal": row["goal"],
+                "scenario": row["scenario"],
+                "steps": steps,
+            },
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def format_plan_reply(result: dict) -> str:
+    if not result.get("ok"):
+        return f"Plan impossible : {result.get('error') or 'erreur'}."
+    data = result.get("data") or result
+    steps = data.get("steps") or []
+    lines = [
+        f"Plan proposé ({data.get('scenario')}) — en attente de validation.",
+        f"Objectif : {data.get('goal')}.",
+    ]
+    if not steps:
+        lines.append("Aucune étape générée.")
+    else:
+        for i, s in enumerate(steps, 1):
+            lines.append(f"{i}. {s.get('label') or s.get('kind')}")
+    body = "\n".join(lines)
+    return (
+        f"```plan\n{body}\n```\n\n"
+        "Accepte ou rejette ce plan dans le panneau Système (Plans)."
+    )
+
+
+# Réexport utile aux tests
+__all__ = [
+    "ACTIVE",
+    "build_steps",
+    "decide_plan",
+    "detect_scenario",
+    "extract_goal",
+    "format_plan_reply",
+    "is_plan_utterance",
+    "list_plans",
+    "parse_hypothesis",
+    "propose_plan",
+]

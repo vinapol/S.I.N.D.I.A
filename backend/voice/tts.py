@@ -7,19 +7,12 @@ suivants quasi temps réel). Les poids (~300 Mo) sont téléchargés de HF au
 premier appel.
 
 Env (backend/.env) :
-  TTS_ENABLED=1       0 pour désactiver sans désinstaller (réponse ok=False)
-  TTS_LANGUAGE=french informatif (Kokoro : pipeline(lang_code) fixe)
-  TTS_VOICE=bf_emma   voix Kokoro (bf_* = britannique, af_* = américaine…)
-  TTS_QUANTIZE=0      sans objet avec Kokoro (conservé pour compat .env)
-  TTS_MAX_CHARS=600   coupe le texte avant synthèse (garde-fou latence)
-
-Profil vocal (chaînage du signal) :
-  TTS_PROFILE=""      vide = chaîne de base (réverbe 0.25, son brut Kokoro)
-  TTS_PROFILE=friday  assistant de bord : débit régulier et légèrement
-                      accéléré, EQ propre, compression légère, réverbe
-                      très discrète — never « animatrice radio ».
-  Chaque sous-paramètre reste surdéfinissable individuellement :
-  TTS_TEMPO, TTS_EQ, TTS_COMPRESS, TTS_PUNCT, TTS_REVERB.
+  TTS_ENABLED=1
+  TTS_LANGUAGE=french     informatif
+  TTS_VOICE=ff_siwis      voix Kokoro (ff_*=FR, bf_*=EN-GB, bm_*=EN-GB masc…)
+  TTS_PROFILE=friday      "" | friday | jarvis
+  TTS_MAX_CHARS=600
+  Sous-params : TTS_TEMPO, TTS_EQ, TTS_COMPRESS, TTS_PUNCT, TTS_REVERB
 """
 
 from __future__ import annotations
@@ -35,12 +28,44 @@ load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
 TTS_ENABLED = os.getenv("TTS_ENABLED", "1") == "1"
 TTS_LANGUAGE = os.getenv("TTS_LANGUAGE", "french")
-TTS_VOICE = os.getenv("TTS_VOICE", "bf_emma")
-TTS_QUANTIZE = os.getenv("TTS_QUANTIZE", "0") == "1"
 TTS_MAX_CHARS = int(os.getenv("TTS_MAX_CHARS", "600"))
-# Profil vocal : "" (historique) ou "friday" — définit les défauts ci-dessous.
-TTS_PROFILE = os.getenv("TTS_PROFILE", "").strip().lower()
+
+# Profils « assistant de bord » — jamais animatrice radio.
+_PROFILE_DEFAULTS: dict[str, dict[str, str]] = {
+    "": {
+        "voice": "bf_emma",
+        "reverb": "0.0",
+        "tempo": "1.0",
+        "eq": "0",
+        "compress": "0",
+        "punct": "0",
+    },
+    # F.R.I.D.A.Y. — claire, régulière, sèche (pas de résonance de salle).
+    "friday": {
+        "voice": "ff_siwis",
+        "reverb": "0.0",
+        "tempo": "1.06",
+        "eq": "1",
+        "compress": "1",
+        "punct": "1",
+    },
+    # J.A.R.V.I.S. — plus grave / posé (voix masculine EN bm_george).
+    "jarvis": {
+        "voice": "bm_george",
+        "reverb": "0.0",
+        "tempo": "0.98",
+        "eq": "1",
+        "compress": "1",
+        "punct": "1",
+    },
+}
+
+TTS_PROFILE = os.getenv("TTS_PROFILE", "friday").strip().lower()
+if TTS_PROFILE not in _PROFILE_DEFAULTS:
+    TTS_PROFILE = "friday"
+_PROF = _PROFILE_DEFAULTS[TTS_PROFILE]
 _PROF_FRIDAY = TTS_PROFILE == "friday"
+_PROF_JARVIS = TTS_PROFILE == "jarvis"
 
 
 def _p(env_key: str, default: str) -> str:
@@ -51,27 +76,22 @@ def _p(env_key: str, default: str) -> str:
     return v
 
 
-# Réverb « IA de bord » : 0 = sèche ; FRIDAY = 0.07 (salle très sèche, jamais caverne).
-TTS_REVERB = min(
-    max(float(_p("TTS_REVERB", "0.07" if _PROF_FRIDAY else "0.25")), 0.0), 0.6
-)
-# Tempo : ≥ 1 accélère (paramètre natif Kokoro). FRIDAY = 1.06 → débit régulier.
-TTS_TEMPO = min(max(float(_p("TTS_TEMPO", "1.06" if _PROF_FRIDAY else "1.0")), 0.8), 1.5)
-# EQ éclaircissement (FRIDAY) : coupe-bas 90 Hz, -2,5 dB à 3 kHz, +2 dB à 5 kHz.
-TTS_EQ = _p("TTS_EQ", "1" if _PROF_FRIDAY else "0") == "1"
-# Compression légère (FRIDAY) : volume constant, sans pics ni chutes.
-TTS_COMPRESS = _p("TTS_COMPRESS", "1" if _PROF_FRIDAY else "0") == "1"
-# Ponctuation chirurgicale (FRIDAY) : « ! » et « … » → point, pas d'émotion jouée.
-TTS_PUNCT = _p("TTS_PUNCT", "1" if _PROF_FRIDAY else "0") == "1"
+TTS_VOICE = os.getenv("TTS_VOICE") or _PROF["voice"]
+TTS_REVERB = min(max(float(_p("TTS_REVERB", _PROF["reverb"])), 0.0), 0.6)
+TTS_TEMPO = min(max(float(_p("TTS_TEMPO", _PROF["tempo"])), 0.8), 1.5)
+TTS_EQ = _p("TTS_EQ", _PROF["eq"]) == "1"
+TTS_COMPRESS = _p("TTS_COMPRESS", _PROF["compress"]) == "1"
+TTS_PUNCT = _p("TTS_PUNCT", _PROF["punct"]) == "1"
 
 OUTPUT_DIR = Path(
     os.getenv("TTS_OUTPUT_DIR", str(Path(__file__).parent.parent / "data" / "tts"))
 )
 
-# /tts/audio/{nom} — uniquement les WAV générés ici
 _FILENAME_RE = re.compile(r"^[a-f0-9-]{36}\.wav$")
 
 _MARKDOWN_RE = re.compile(r"[*_`#>|]")
+_FENCE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`([^`]*)`")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _URL_RE = re.compile(r"https?://\S+")
 _UUID_RE = re.compile(
@@ -81,57 +101,131 @@ _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _SYMBOL_RE = re.compile(r"[∈∉⊆⊇∪∩∖×→]")
 
 _model = None
-_pipeline = None
-_voice_states: dict[str, dict] = {}
-
+_pipelines: dict[str, object] = {}
 
 _PUNCT_EXCL_RE = re.compile(r"[!¡]+")
 _PUNCT_ELLIPSIS_RE = re.compile(r"…|\.\.\.+")
 
+# Préfixe Kokoro → lang_code (doc hexgrad)
+_LANG_BY_PREFIX = {
+    "a": "a",  # American English
+    "b": "b",  # British English
+    "e": "e",  # Spanish
+    "f": "f",  # French
+    "h": "h",  # Hindi
+    "i": "i",  # Italian
+    "j": "j",  # Japanese
+    "p": "p",  # Brazilian Portuguese
+    "z": "z",  # Mandarin
+}
+
+
+def lang_code_for_voice(voice: str) -> str:
+    """Déduit le lang_code Kokoro du préfixe de voix (ff_siwis → f)."""
+    prefix = (voice or "b")[:1].lower()
+    return _LANG_BY_PREFIX.get(prefix, "b")
+
+
+_ISO_DT_RE = re.compile(
+    r"\b(20\d{2})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?(?:[+-]\d{2}:?\d{2}|Z)?)?\b"
+)
+_JOURS_TTS = (
+    "lundi",
+    "mardi",
+    "mercredi",
+    "jeudi",
+    "vendredi",
+    "samedi",
+    "dimanche",
+)
+_MOIS_TTS = (
+    "janvier",
+    "février",
+    "mars",
+    "avril",
+    "mai",
+    "juin",
+    "juillet",
+    "août",
+    "septembre",
+    "octobre",
+    "novembre",
+    "décembre",
+)
+
+
+def _iso_to_spoken(m: re.Match) -> str:
+    """2026-11-25T10:00 → « mercredi 25 novembre à 10 heures » (anti-épellation)."""
+    from datetime import date
+
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        dt = date(y, mo, d)
+    except ValueError:
+        return m.group(0)
+    jour = _JOURS_TTS[dt.weekday()]
+    mois = _MOIS_TTS[mo - 1]
+    day = "1er" if d == 1 else str(d)
+    base = f"{jour} {day} {mois}"
+    if not m.group(4):
+        return base
+    h, mi = int(m.group(4)), int(m.group(5) or 0)
+    if h == 0 and mi == 0:
+        heure = "minuit"
+    elif h == 12 and mi == 0:
+        heure = "midi"
+    elif mi == 0:
+        heure = "1 heure" if h == 1 else f"{h} heures"
+    else:
+        heure = f"{h} heures {mi}"
+    return f"{base} à {heure}"
+
 
 def _clean_text(text: str) -> str:
-    """Texte → lisible à voix haute (sans markdown, URLs ni symboles mathématiques).
-
-    Les URLs et retours à la ligne cassent le découpage en phrases de
-    pocket-tts : sans frontières de ponctuation, des blocs entiers dépassent
-    la taille max d'un chunk de génération et le modèle saute des mots
-    (perçus comme le début des phrases avalé). Chaque retour à la ligne
-    devient donc une vraie fin de phrase.
-
-    Profil FRIDAY (TTS_PUNCT) : ponctuation chirurgicale — les « ! » et
-    « … » deviennent des points secs, le moteur n'a jamais à « jouer » une
-    émotion.
-    """
-    out = _LINK_RE.sub(r"\1", text or "")
+    """Texte → lisible à voix haute (sans markdown, URLs ni symboles mathématiques)."""
+    out = text or ""
+    out = _FENCE_RE.sub(" . bloc de code omis . ", out)
+    out = _INLINE_CODE_RE.sub(r"\1", out)
+    out = _LINK_RE.sub(r"\1", out)
     out = _URL_RE.sub(" ", out)
     out = _UUID_RE.sub(" ", out)
     out = _CJK_RE.sub(" ", out)
     out = _MARKDOWN_RE.sub("", out)
     out = _SYMBOL_RE.sub(" ", out)
+    # Dates ISO → français parlé (évite « deux zéro deux six tiret… »)
+    out = _ISO_DT_RE.sub(_iso_to_spoken, out)
+    # Tirets / listes télégraphiques → pauses naturelles
+    out = out.replace("—", ", ").replace("–", ", ")
+    out = re.sub(r"\s*;\s*", ". ", out)
     if TTS_PUNCT:
         out = _PUNCT_EXCL_RE.sub(" .", out)
         out = _PUNCT_ELLIPSIS_RE.sub(" .", out)
-    out = re.sub(r"\s*\n+\s*", lambda m: " " if m.string[max(0, m.start() - 1)] in ":;,–—" else ". ", out)
+    out = re.sub(
+        r"\s*\n+\s*",
+        lambda m: " " if m.string[max(0, m.start() - 1)] in ":;,–—" else ". ",
+        out,
+    )
     out = re.sub(r"[.\s]{3,}", ". ", out)
     return out.strip()[:TTS_MAX_CHARS]
 
 
-def _get_pipeline():
-    """KPipeline Kokoro ; lang_code « b » = anglais britannique (voix bf_*)."""
-    global _pipeline
-    if _pipeline is None:
+def _get_pipeline(lang_code: str):
+    """KPipeline Kokoro par langue (cache)."""
+    global _pipelines
+    if lang_code not in _pipelines:
         from kokoro import KPipeline
 
-        _pipeline = KPipeline(lang_code="b")
-    return _pipeline
+        _pipelines[lang_code] = KPipeline(lang_code=lang_code)
+    return _pipelines[lang_code]
 
 
 def _generate_audio(text: str, voice: str):
     """Texte → (audio float 1D, sample_rate). Kokoro : 24 kHz, par morceaux."""
     import numpy as np
 
+    lang = lang_code_for_voice(voice)
     morceaux = []
-    for res in _get_pipeline()(text, voice=voice, speed=TTS_TEMPO):
+    for res in _get_pipeline(lang)(text, voice=voice, speed=TTS_TEMPO):
         a = getattr(res, "audio", None)
         if a is None:
             continue
@@ -147,11 +241,7 @@ def _generate_audio(text: str, voice: str):
 
 
 def _add_reverb(audio, sample_rate: int):
-    """Réverbération Schroeder (4 peignes + 2 all-pass), pure numpy/scipy.
-
-    Léger et déterministe — donne l'aspect « voix dans une pièce métallique »
-    des IA de type JARVIS/FRIDAY sans modèle supplémentaire.
-    """
+    """Réverbération Schroeder (4 peignes + 2 all-pass), pure numpy/scipy."""
     import numpy as np
     from scipy.signal import lfilter
 
@@ -178,7 +268,7 @@ def _add_reverb(audio, sample_rate: int):
 
 
 def _peaking_eq(f_center: float, gain_db: float, q: float, sample_rate: int) -> tuple:
-    """Biquad « peaking » (formules RBJ) → (b, a) pour scipy.signal.lfilter."""
+    """Biquad peaking (RBJ) → (b, a) pour scipy.signal.lfilter."""
     import numpy as np
 
     A = 10.0 ** (gain_db / 40.0)
@@ -190,12 +280,7 @@ def _peaking_eq(f_center: float, gain_db: float, q: float, sample_rate: int) -> 
 
 
 def _eq_voice(audio, sample_rate: int):
-    """Equalisation « console propre » pour la voix : nettoyage + présence.
-
-    Coupe-bas (90 Hz) : plus de grondement inutile sous les fondamentales.
-    -2,5 dB à 3 kHz : atténue les médiums qui piquent l'oreille.
-    +2 dB à 5 kHz : consonnes intelligibles sur haut-parleur / casque.
-    """
+    """EQ console : FRIDAY = présence claire ; JARVIS = plus sombre / grave."""
     import numpy as np
     from scipy.signal import butter, lfilter
 
@@ -203,12 +288,23 @@ def _eq_voice(audio, sample_rate: int):
     if x.size == 0:
         return x
 
-    b, a = butter(2, 90.0, btype="highpass", fs=sample_rate)
-    hp = lfilter(b, a, x)
-    b, a = _peaking_eq(3000.0, -2.5, 1.2, sample_rate)
-    dip = lfilter(b, a, hp)
-    b, a = _peaking_eq(5000.0, 2.0, 1.0, sample_rate)
-    y = lfilter(b, a, dip)
+    if _PROF_JARVIS:
+        # Coupe-bas plus bas (garde le corps), médiums moins piquants, présence douce.
+        b, a = butter(2, 70.0, btype="highpass", fs=sample_rate)
+        hp = lfilter(b, a, x)
+        b, a = _peaking_eq(180.0, 1.5, 0.9, sample_rate)  # corps
+        body = lfilter(b, a, hp)
+        b, a = _peaking_eq(3000.0, -3.0, 1.2, sample_rate)
+        dip = lfilter(b, a, body)
+        b, a = _peaking_eq(4500.0, 1.2, 1.0, sample_rate)
+        y = lfilter(b, a, dip)
+    else:
+        b, a = butter(2, 90.0, btype="highpass", fs=sample_rate)
+        hp = lfilter(b, a, x)
+        b, a = _peaking_eq(3000.0, -2.5, 1.2, sample_rate)
+        dip = lfilter(b, a, hp)
+        b, a = _peaking_eq(5000.0, 2.0, 1.0, sample_rate)
+        y = lfilter(b, a, dip)
 
     peak = float(np.abs(y).max()) if y.size else 0.0
     if peak > 0.95:
@@ -217,11 +313,7 @@ def _eq_voice(audio, sample_rate: int):
 
 
 def _compress(audio, sample_rate: int):
-    """Compression légère à enveloppe : volume constant, sans pic ni chute.
-
-    Seuil 0,35 ; rapport 3:1 ; lissage 50 ms (attaque + release uniques,
-    suffisant pour de la parole) ; make-up 1,25. Sortie renormalisée.
-    """
+    """Compression légère à enveloppe : volume constant."""
     import numpy as np
     from scipy.signal import lfilter
 
@@ -256,8 +348,9 @@ def speak(text: str, voice: str | None = None) -> dict:
     import numpy as np
     import scipy.io.wavfile as wavfile
 
+    chosen = voice or TTS_VOICE
     try:
-        audio, sample_rate = _generate_audio(text, voice or TTS_VOICE)
+        audio, sample_rate = _generate_audio(text, chosen)
         if audio.size == 0:
             return {"ok": False, "error": "aucun audio généré"}
         if TTS_EQ:
@@ -266,7 +359,6 @@ def speak(text: str, voice: str | None = None) -> dict:
             audio = _compress(audio, sample_rate)
         if TTS_REVERB > 0:
             audio = _add_reverb(audio, sample_rate)
-        # PCM 16 bits : certains navigateurs ne lisent pas les WAV float32
         audio = np.clip(audio, -1.0, 1.0)
         audio = (audio * 32767).astype(np.int16)
 
@@ -276,7 +368,14 @@ def speak(text: str, voice: str | None = None) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"tts failed: {e}"}
 
-    return {"ok": True, "audio": name, "audio_url": f"/tts/audio/{name}"}
+    return {
+        "ok": True,
+        "audio": name,
+        "audio_url": f"/tts/audio/{name}",
+        "voice": chosen,
+        "profile": TTS_PROFILE,
+        "lang_code": lang_code_for_voice(chosen),
+    }
 
 
 def resolve_audio_path(name: str) -> Path | None:
@@ -285,3 +384,18 @@ def resolve_audio_path(name: str) -> Path | None:
         return None
     path = OUTPUT_DIR / name
     return path if path.is_file() else None
+
+
+def profile_info() -> dict:
+    """État vocal courant (debug / UI)."""
+    return {
+        "profile": TTS_PROFILE,
+        "voice": TTS_VOICE,
+        "lang_code": lang_code_for_voice(TTS_VOICE),
+        "tempo": TTS_TEMPO,
+        "reverb": TTS_REVERB,
+        "eq": TTS_EQ,
+        "compress": TTS_COMPRESS,
+        "punct": TTS_PUNCT,
+        "profiles": sorted(_PROFILE_DEFAULTS.keys()),
+    }

@@ -75,9 +75,11 @@ sindia/
 │   ├── perception/             # boucle capteurs : engine + scheduler
 │   ├── causality/              # règles causales, prédictions, apprentissage
 │   ├── graph/                  # abstraction relations (postgres | neo4j)
-│   ├── session/                # historique de chat court terme
+│   ├── session/                # chat, assist mail/code, projects, git_remote
+│   ├── exploration/            # N1 carto · N2 challenges/curriculum · runners
+│   ├── mcp_servers.json        # MCP stdio + HTTP (ex. GitHub)
 │   └── …
-├── frontend/                   # UI + avatar 3D + voix (plus tard)
+├── frontend/                   # UI chat + Sys (Errance, MCP, mémoire…)
 └── …
 ```
 
@@ -214,28 +216,65 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   transactionnel (`rename_symbol` dans `neo4j_store.py`) avec détection de
   collisions.
 
-### Errance et exploration de code (Niveau 1)
+### Errance et code (Niveaux 1–3)
 
-- **Extraction structurelle déterministe** : `backend/exploration/code_extractor.py`
-  analyse les fichiers de code (Python via l'AST standard, TypeScript/JavaScript
-  via regex syntaxiques, Markdown/docs) pour extraire sans hallucination :
-  héritages de classes ($A \subseteq B$), méthodes et fonctions, dépendances de
-  modules (`importe`), et docstrings comme faits structurés.
-- **Boucle autonome** : `backend/exploration/engine.py` et `scheduler.py`
-  parcourent automatiquement les répertoires configurés en tâche de fond
-  (cadence réglable, par défaut 30 s). Les faits sont indexés dans le RAG
-  et les relations candidates sont versées en attente dans « À valider ».
-- **Contrôle et pilotage** : API `GET/POST /exploration` (start, stop, step,
-  reset) et composant `ExplorationPanel` intégré au panneau Système.
+| Niveau | Rôle | Statut |
+|--------|------|--------|
+| **N1** | Cartographie structurelle du projet actif (faits + candidates) | Fait |
+| **N2** | Challenges Python + TypeScript → sandbox → snippets `passed` + RAG | Fait (~118 challenges, plafond journalier) |
+| **N3** | Assist code HITL multi-projets + assemblage de snippets + git GH/GL | Fait (local) ; remotes prêts |
 
-### Suite (tools & modèles)
+- **N1** : `exploration/code_extractor.py` (AST Python, regex TS/JS) → faits
+  tagués `project:<id>` sur le projet actif (`session/projects.py`).
+- **N2** : packs `exploration/curriculum/*.json` → SQL `code_challenges` →
+  générateur (`CODER_MODEL`) → `code_runner` (Python + Node/assert) →
+  `snippet_store` + faits `exploration:level2`. Kill switch `LEVEL2_ENABLED=1`,
+  plafonds `CODE_CHALLENGES_MAX` / `CODE_CHALLENGES_DAILY_MAX`.
+- **Assemblage** : `session/code_compose.py` — plan → rappel snippets →
+  proposition fichier HITL → « applique le patch » / « lance les tests » /
+  « réessaie l'assemblage ». API : `POST /assist/code/compose`.
+- **Projets** : `GET/POST /assist/projects`, activer un root local ; N1/N3
+  s'y rattachent. GitHub/GitLab : `POST /assist/git/token|clone|pr` (HITL).
+- **UI** : Sys → Errance (`ExplorationPanel`) — N1/N2, galerie snippets, projets.
 
-Checklist pour chaque nouveau tool : [`backend/tools/README.md`](backend/tools/README.md).  
-Modèles par rôle : `input/models.py` + `LLM_MODEL_*` dans `.env`.
+### Consolidation « sommeil » (Phase 10)
 
-Ordre suggéré : `infer` → Redis sessions → RAG → tools code/vision → multi-modèles Ollama.
+- **Job déterministe** : `backend/memory/consolidation.py` propose des dédup
+  de faits et des fusions de symboles (file HITL `consolidation_proposals`),
+  verse des généralisations dans `relation_candidates`, et érode lentement
+  la confiance des règles causales jamais vérifiées (soft-off, pas de DELETE).
+- **Pilotage** : `GET/POST /memory/consolidation` (+ proposals accept/reject)
+  et panneau Système → Consolidation.
 
-Hors MVP-1 : avatar 3D, voix, Neo4j multi-hop, C++.
+### Voix JARVIS / FRIDAY (Priorité 0)
+
+- Kokoro local : `TTS_PROFILE=friday` (`ff_siwis`) ou `jarvis` (`bm_george`).
+- Banque d'écoute : `cd backend && PYTHONPATH=. ../.venv/bin/python -m voice.bank_samples`.
+
+### Capteurs logiciels & boucle prédiction (Phase 11)
+
+- Capteurs `horloge`, `sindia`, `session`, `reseau` (+ `meteo` optionnel) :
+  `POST /perception/sensors/bootstrap`.
+- Journal causal : taux de réussite par règle ; seuil `PREDICTION_MIN_CONFIANCE`.
+
+### Simulateur « et si… » (Phase 12)
+
+- `POST /world/simulate` ou chat : « et si le cpu dépasse 90 » — projection
+  déterministe des règles actives, **sans écriture** en mémoire.
+- Intent `SIMULATE` / tool `world_simulate`.
+
+### Suite recommandée (après ce socle code)
+
+1. **Finir N2** — laisser tourner les jours suivants (38 challenges restants / paliers ↑).
+2. **Pack React réel** — hooks + composants + Vitest (au-delà des utils TS).
+3. **Prouver l’assemblage** — 1–2 features SINDIA via « assemble… avec tes snippets » + tests.
+4. **GitHub MCP** — `GITHUB_MCP_PAT` dans `.env`, sonde `GET /mcp/servers/github/tools`.
+5. **Brancher un 2ᵉ repo** — `/assist/projects` ou `/assist/git/clone`, puis N1 + assist HITL.
+6. **GitLab** — même flux (`/assist/git/…`, provider `gitlab`).
+
+Checklist tools : [`backend/tools/README.md`](backend/tools/README.md).  
+Modèles : `input/models.py` + `LLM_MODEL_*` / `CODER_MODEL` dans `.env`.  
+Détail errance : [`docs/handoff-exploration.md`](docs/handoff-exploration.md).
 
 ## Outils & MCP
 
@@ -246,36 +285,29 @@ code pur (`backend/input/narrate.py`) pour éviter l'hallucination.
 
 ### MCP (Model Context Protocol)
 
-SINDIA peut appeler des serveurs MCP locaux (transport stdio, process éphémère par appel) :
+Transports : **stdio** (commande locale) et **HTTP streamable** (`url` + `headers`).
 
 | Élément | Rôle |
 |---------|------|
-| `backend/mcp_servers.json` | Config des serveurs (clé = nom, `commande` = ligne de lancement, `env`, `timeout`) |
-| `backend/tools/mcp_client.py` | Passerelle : `mcp_list`, `mcp_call`, sonde, CRUD de config |
-| `GET/POST/DELETE /mcp/servers` + `GET /mcp/servers/{name}/tools` | API de gestion |
-| Panneau **MCP** de la sidebar | Ajout/retrait/sonde des serveurs depuis l'interface (modal ancrée) |
+| `backend/mcp_servers.json` | Config (`commande` **ou** `url`/`headers` avec `${ENV_VAR}`) |
+| `backend/tools/mcp_client.py` | `mcp_list`, `mcp_call`, sonde, CRUD |
+| `GET/POST/DELETE /mcp/servers` + `GET /mcp/servers/{name}/tools` | API |
+| Panneau **MCP** (sidebar) | Ajout / retrait / sonde |
 
-Dans le chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
-« via le serveur X, appelle l'outil Y avec … » → `MCP_CALL`.
+Exemples livrés : `fichiers` (stdio, borné au repo) ; `github`
+(`https://api.githubcopilot.com/mcp/` + `Bearer ${GITHUB_MCP_PAT}`).
 
-Le transport HTTP/SSE n'est pas supporté (serveurs locaux uniquement) et le serveur
-`fichiers` fourni en exemple est borné au dossier du projet.
+Chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
+« via le serveur X, appelle l'outil Y… » → `MCP_CALL`.
 
 ## Statut
 
-🧭 MVP chat : parse (fast-path déterministe pré-LLM + LLM) → déterminisme →
-mémoire datée + graphe relationnel (ensembles, catégorisations et relations
-nommées — ex. « lyon est en france » → pair `situé_dans(lyon, france)`,
-validation humaine dans « À valider ») + chitchat (persona + historique).
-Perception/causalité : jobs capteurs, règles causales, prédictions avec
-verdicts (journal `GET /causality`), candidates causales apprises des
-mesures avec validation humaine (`/causality/candidates`), temps propre
-(`SINDIA_NOW`), événements et rollup des mesures (`mesures_rollups`).
-Protocole de validation [`protocol-tests-capacites.md`](protocol-tests-capacites.md) :
-5/5 pass (22/11/2026). Feuille de route :
-[`plan-world-model.md`](plan-world-model.md) (Phases 0-8 faites et
-vérifiées en live — 365 tests ; restent : Phase 9 sources externes
-auditées, Phase 10 consolidation, décision bascule Neo4j). Extensible via
+🧭 MVP chat + mémoire + graphe HITL + perception/causalité + monde « et si… ».
+**Code** : N1/N2/N3 en place — banque de snippets prouvés (Python/TS),
+multi-projets, assemblage HITL, MCP HTTP (GitHub). Neo4j relations acté.
+Protocole [`protocol-tests-capacites.md`](protocol-tests-capacites.md) :
+5/5 pass (22/11/2026). Feuille de route monde :
+[`plan-world-model.md`](plan-world-model.md). Extensible via
 `tools/registry.py` + `input/models.py`.
 
 ## Infra (`docker-compose.yml` dédié)

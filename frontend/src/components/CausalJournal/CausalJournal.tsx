@@ -146,6 +146,13 @@ export function CausalJournal() {
     <div className="cj">
       {error ? <p className="cj-error">{error}</p> : null}
 
+      {journal && journal.causal_learn_active === false ? (
+        <p className="cj-hint">
+          Apprentissage causal machine coupé (CAUSAL_LEARN_ACTIVE=0) — focus
+          organisation / mail / prospection.
+        </p>
+      ) : null}
+
       {candidates.length > 0 ? (
         <section className="cj-cands">
           <h4 className="cj-cands-title">
@@ -196,7 +203,40 @@ export function CausalJournal() {
       <p className="cj-count">
         {regles.length} règle{regles.length > 1 ? "s" : ""} ·{" "}
         {predictions.length} prédiction{predictions.length > 1 ? "s" : ""}
+        {journal?.prediction_min_confiance != null
+          ? ` · seuil prédire ≥ ${Math.round(journal.prediction_min_confiance * 100)} %`
+          : ""}
       </p>
+
+      {journal?.stats_regles && journal.stats_regles.length > 0 ? (
+        <section className="cj-stats">
+          <p className="cj-count">taux de réussite par règle</p>
+          <ul className="cj-list">
+            {[...journal.stats_regles]
+              .sort((a, b) => {
+                const ta = a.taux_reussite ?? -1;
+                const tb = b.taux_reussite ?? -1;
+                return tb - ta;
+              })
+              .slice(0, 6)
+              .map((s) => (
+                <li key={s.rule_id} className="cj-pred">
+                  <span className="cj-pred-txt">
+                    {s.metrique}
+                    {s.taux_reussite == null
+                      ? " — pas encore jugée"
+                      : ` — ${Math.round(s.taux_reussite * 100)} % (${s.correctes}/${s.jugees})`}
+                  </span>
+                  <span className="cj-pred-meta">
+                    confiance {confiancePct(s.confiance)}
+                    {s.active ? "" : " · inactive"}
+                    {s.en_attente ? ` · ${s.en_attente} en attente` : ""}
+                  </span>
+                </li>
+              ))}
+          </ul>
+        </section>
+      ) : null}
 
       {regles.length > 0 ? (
         <ul className="cj-list">

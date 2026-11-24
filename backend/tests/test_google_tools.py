@@ -62,7 +62,17 @@ class FakeMessages:
         return Exec(self.send_res)
 
 
-def _fake_service(events=None, messages=None):
+class FakeThreads:
+    def __init__(self, get_res=None):
+        self.get_res = get_res or {"messages": []}
+        self.calls: list[dict] = []
+
+    def get(self, **kw):
+        self.calls.append({"op": "get", **kw})
+        return Exec(self.get_res)
+
+
+def _fake_service(events=None, messages=None, threads=None, profile=None):
     class FakeSvc:
         def events(self):
             return events
@@ -71,6 +81,12 @@ def _fake_service(events=None, messages=None):
             class U:
                 def messages(self, **kw):
                     return messages
+
+                def threads(self):
+                    return threads
+
+                def getProfile(self, **kw):
+                    return Exec(profile or {"emailAddress": "me@test.local"})
 
             return U()
 
@@ -200,12 +216,13 @@ def test_mail_list_ok(monkeypatch):
 
 
 def test_mail_send_construit_mime(monkeypatch):
-    messages = FakeMessages()
+    messages = FakeMessages(send_res={"id": "sent1", "threadId": "thr1"})
     monkeypatch.setattr(
         gapi, "_get_service", lambda api, version: (_fake_service(messages=messages), None)
     )
     out = gapi.mail_send("moise", "alex@example.com", "Retard", "Je serai en retard.")
     assert out["ok"]
+    assert out.get("thread_id") == "thr1"
     raw = messages.calls[0]["body"]["raw"]
     msg = message_from_bytes(base64.urlsafe_b64decode(raw))
     assert msg["To"] == "alex@example.com"
@@ -214,6 +231,73 @@ def test_mail_send_construit_mime(monkeypatch):
 
     assert not gapi.mail_send("moise", "sans-arobase", "s", "b")["ok"]
     assert not gapi.mail_send("moise", "a@b.fr", "  ", "b")["ok"]
+
+
+def test_mail_detect_reply(monkeypatch):
+    thr = FakeThreads(
+        get_res={
+            "messages": [
+                {
+                    "id": "sent1",
+                    "snippet": "notre envoi",
+                    "labelIds": ["SENT"],
+                    "payload": {
+                        "headers": [
+                            {"name": "From", "value": "Moi <me@test.local>"},
+                            {"name": "Date", "value": "Mon, 24 Nov 2026 10:00:00 +0100"},
+                        ]
+                    },
+                },
+                {
+                    "id": "reply1",
+                    "snippet": "merci pour ton message",
+                    "labelIds": ["INBOX"],
+                    "payload": {
+                        "headers": [
+                            {"name": "From", "value": "Alice <alice@x.com>"},
+                            {"name": "Date", "value": "Mon, 24 Nov 2026 12:00:00 +0100"},
+                        ]
+                    },
+                },
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        gapi,
+        "_get_service",
+        lambda api, version: (
+            _fake_service(threads=thr, profile={"emailAddress": "me@test.local"}),
+            None,
+        ),
+    )
+    out = gapi.mail_detect_reply("thr1", our_message_id="sent1")
+    assert out["ok"] and out["replied"] is True
+    assert "alice@x.com" in (out["reply"]["from"] or "").lower()
+
+    # Sans réponse tierce
+    thr2 = FakeThreads(
+        get_res={
+            "messages": [
+                {
+                    "id": "sent1",
+                    "snippet": "seul",
+                    "payload": {
+                        "headers": [{"name": "From", "value": "Moi <me@test.local>"}]
+                    },
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        gapi,
+        "_get_service",
+        lambda api, version: (
+            _fake_service(threads=thr2, profile={"emailAddress": "me@test.local"}),
+            None,
+        ),
+    )
+    alone = gapi.mail_detect_reply("thr1", our_message_id="sent1")
+    assert alone["ok"] and alone["replied"] is False
 
 
 # ------------------------------------------------------------------ câblage

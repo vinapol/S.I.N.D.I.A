@@ -67,19 +67,28 @@ def propose_candidates(
 ) -> list[dict]:
     """Insère les candidates d'un fait (best-effort, droits sur la même conn).
 
-    Doublons exacts (pending ou déjà acceptés) ignorés via ON CONFLICT.
+    Pending déjà présent → incrément de `support` (Phase 13, redondance).
     """
+    from memory.auto_accept import support_from_source
+
     out: list[dict] = []
     for cand in extract_candidates(content):
         try:
+            initial_support = support_from_source(source, 1)
             row = conn.execute(
                 """
                 INSERT INTO relation_candidates
-                    (user_id, kind, gauche, rel, droite, fact_id, source)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (user_id, kind, gauche, rel, droite, fact_id, source, support)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id, kind, gauche, rel, droite, statut)
-                DO NOTHING
-                RETURNING id
+                DO UPDATE SET
+                    support = GREATEST(
+                        relation_candidates.support + 1,
+                        EXCLUDED.support
+                    ),
+                    fact_id = COALESCE(EXCLUDED.fact_id, relation_candidates.fact_id)
+                WHERE relation_candidates.statut = 'pending'
+                RETURNING id, support
                 """,
                 (
                     user_id,
@@ -89,10 +98,17 @@ def propose_candidates(
                     cand["droite"],
                     fact_id,
                     source,
+                    initial_support,
                 ),
             ).fetchone()
             if row:
-                out.append({**cand, "id": str(row["id"])})
+                out.append(
+                    {
+                        **cand,
+                        "id": str(row["id"]),
+                        "support": int(row.get("support") or initial_support),
+                    }
+                )
         except Exception:
             continue
     return out
@@ -134,7 +150,8 @@ def list_candidates(
         rows = conn.execute(
             """
             SELECT id, user_id, kind, gauche, rel, droite, statut,
-                   fact_id, source, created_at, decided_at
+                   fact_id, source, support, auto_accepted,
+                   created_at, decided_at
             FROM relation_candidates WHERE user_id = %s AND statut = %s
             ORDER BY created_at DESC LIMIT %s OFFSET %s
             """,
@@ -145,6 +162,8 @@ def list_candidates(
             r = dict(r)
             r["id"] = str(r["id"])
             r["fact_id"] = str(r["fact_id"]) if r.get("fact_id") else None
+            r["support"] = int(r.get("support") or 1)
+            r["auto_accepted"] = bool(r.get("auto_accepted"))
             for key in ("created_at", "decided_at"):
                 if r.get(key) is not None and hasattr(r[key], "isoformat"):
                     r[key] = r[key].isoformat()

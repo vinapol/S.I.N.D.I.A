@@ -60,10 +60,25 @@ export type CausalAction = {
   decided_at: string | null;
 };
 
+export type CausalRegleStats = {
+  rule_id: string;
+  metrique: string;
+  confiance: number;
+  active: boolean;
+  jugees: number;
+  correctes: number;
+  fausses: number;
+  en_attente: number;
+  taux_reussite: number | null;
+};
+
 export type CausalJournal = {
   regles: CausalRegle[];
   predictions: CausalPrediction[];
   actions: CausalAction[];
+  stats_regles?: CausalRegleStats[];
+  prediction_min_confiance?: number;
+  causal_learn_active?: boolean;
 };
 
 export async function getCausalJournal(userId = "moise"): Promise<CausalJournal> {

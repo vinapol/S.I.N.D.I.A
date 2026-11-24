@@ -40,5 +40,18 @@ export function useChatSend({ sessionId, setMessages, onDone }: Opts) {
     }
   }
 
-  return { input, setInput, pendingFile, setPendingFile, loading, submit };
+  function injectExchange(userText: string, reply: string) {
+    push(setMessages, "user", userText);
+    push(setMessages, "assistant", reply);
+  }
+
+  return {
+    input,
+    setInput,
+    pendingFile,
+    setPendingFile,
+    loading,
+    submit,
+    injectExchange,
+  };
 }

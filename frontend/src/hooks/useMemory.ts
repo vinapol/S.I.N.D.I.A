@@ -17,6 +17,9 @@ export function useMemory() {
         listFacts("moise", {
           conflit: s.factsFilter.onlyConflicts ? true : undefined,
           include_expired: s.factsFilter.includeExpired || undefined,
+          provenance: s.factsFilter.provenance || "user",
+          q: s.factsFilter.q || undefined,
+          sort: s.factsFilter.sort || "recent",
         }),
         listRelations(),
         listCandidates("moise", "pending", {

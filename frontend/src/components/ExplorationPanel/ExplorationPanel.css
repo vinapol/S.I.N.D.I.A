@@ -172,3 +172,58 @@
   font-size: 0.72rem;
   color: #c6f24d;
 }
+
+.expl-sujets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.expl-sujets-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.expl-sujets-row {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.expl-sujet-input {
+  flex: 1;
+  min-width: 10rem;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--line, #24352c);
+  background: rgba(0, 0, 0, 0.2);
+  color: inherit;
+}
+
+.expl-sujet-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.expl-sujet-chip {
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.35rem;
+  border: 1px solid rgba(198, 242, 77, 0.35);
+  background: rgba(198, 242, 77, 0.1);
+  color: #c6f24d;
+  cursor: pointer;
+}
+
+.expl-meta {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--muted, #8aa094);
+}

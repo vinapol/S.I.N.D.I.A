@@ -56,6 +56,19 @@ def create_memory(
     finally:
         conn.close()
 
+    # Phase 13 — auto-accept post-commit (connexions propres)
+    auto_ids: list[str] = []
+    if candidats:
+        try:
+            from memory.auto_accept import try_auto_accept_relation
+
+            for c in candidats:
+                ar = try_auto_accept_relation(user_id, c["id"])
+                if ar.get("accepted"):
+                    auto_ids.append(c["id"])
+        except Exception:
+            pass
+
     # Index RAG (best-effort : le fait SQL reste même si Qdrant échoue)
     try:
         upsert_fact(
@@ -71,6 +84,7 @@ def create_memory(
             "rag_warning": str(e),
             "conflits": [str(r["id"]) for r in rivals],
             "candidats": [c["id"] for c in candidats],
+            "auto_accepted": auto_ids,
         }
 
     out = {"ok": True, "data": result}
@@ -78,4 +92,6 @@ def create_memory(
         out["conflits"] = [str(r["id"]) for r in rivals]
     if candidats:
         out["candidats"] = [c["id"] for c in candidats]
+    if auto_ids:
+        out["auto_accepted"] = auto_ids
     return out

@@ -67,6 +67,41 @@ _REAUTH = (
 _services: dict[str, Any] = {}
 
 
+def _friendly_google_error(exc: BaseException, *, what: str) -> str:
+    """Message court pour le chat (pas le dump HttpError brut)."""
+    text = str(exc)
+    low = text.lower()
+    if "accessnotconfigured" in low or "has not been used" in low or "is disabled" in low:
+        if "calendar" in low:
+            return (
+                f"{what} : API Google Calendar désactivée sur le projet Cloud. "
+                "Active-la ici puis réessaie : "
+                "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"
+            )
+        if "gmail" in low:
+            return (
+                f"{what} : API Gmail désactivée sur le projet Cloud. "
+                "Active-la ici puis réessaie : "
+                "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+            )
+        return (
+            f"{what} : une API Google n'est pas activée sur le projet Cloud "
+            "(Console → APIs et services → Bibliothèque)."
+        )
+    if "invalid_grant" in low or "token has been expired" in low or "revoked" in low:
+        return f"{what} : {_REAUTH}"
+    if "403" in text and "insufficient" in low:
+        return (
+            f"{what} : droits OAuth insuffisants — "
+            "relancer ../.venv/bin/python tools/google_oauth.py"
+        )
+    # Tronque le reste (évite le pavé JSON dans le chat)
+    short = text.replace("\n", " ").strip()
+    if len(short) > 180:
+        short = short[:177] + "…"
+    return f"{what} : {short}"
+
+
 def _credentials():
     """Credentials valides (rafraîchis si possible), None sinon."""
     from google.oauth2.credentials import Credentials
@@ -145,7 +180,7 @@ def agenda_list(user_id: str, days: int = 1, from_date: str | None = None) -> di
             .execute()
         )
     except Exception as e:
-        return {"ok": False, "error": f"agenda inaccessible : {e}"}
+        return {"ok": False, "error": _friendly_google_error(e, what="agenda inaccessible")}
 
     rows = [
         {
@@ -207,7 +242,11 @@ def agenda_create(
     try:
         created = service.events().insert(calendarId=CALENDAR_ID, body=body_event).execute()
     except Exception as e:
-        return {"ok": False, "error": f"création impossible : {e}", "title": title}
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="création agenda impossible"),
+            "title": title,
+        }
 
     created_start = (created.get("start") or {}).get("dateTime") or (created.get("start") or {}).get("date")
     return {
@@ -288,7 +327,124 @@ def mail_send(user_id: str, to: str, subject: str, body: str) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"envoi impossible : {e}", "to": to}
 
-    return {"ok": True, "user_id": user_id, "to": to, "subject": subject, "id": sent.get("id", "")}
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "to": to,
+        "subject": subject,
+        "id": sent.get("id", ""),
+        "thread_id": sent.get("threadId", ""),
+    }
+
+
+def mail_profile_email() -> dict:
+    """Adresse Gmail du compte connecté (pour distinguer nos envois des réponses)."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        profile = service.users().getProfile(userId="me").execute()
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {
+        "ok": True,
+        "email": (profile.get("emailAddress") or "").strip().lower(),
+    }
+
+
+def mail_inspect_thread(thread_id: str) -> dict:
+    """Messages d'un fil Gmail (métadonnées) pour détecter une réponse."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    tid = (thread_id or "").strip()
+    if not tid:
+        return {"ok": False, "error": "thread_id requis"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        thr = (
+            service.users()
+            .threads()
+            .get(
+                userId="me",
+                id=tid,
+                format="metadata",
+                metadataHeaders=["From", "Date", "Subject", "To"],
+            )
+            .execute()
+        )
+    except Exception as e:
+        return {"ok": False, "error": f"fil inaccessible : {e}", "thread_id": tid}
+
+    rows = []
+    for msg in thr.get("messages") or []:
+        headers = {
+            h["name"]: h["value"]
+            for h in (msg.get("payload") or {}).get("headers") or []
+        }
+        rows.append(
+            {
+                "id": msg.get("id") or "",
+                "from": headers.get("From", ""),
+                "to": headers.get("To", ""),
+                "date": headers.get("Date", ""),
+                "subject": headers.get("Subject", ""),
+                "snippet": (msg.get("snippet") or "")[:240],
+                "label_ids": list(msg.get("labelIds") or []),
+                "internal_date": msg.get("internalDate"),
+            }
+        )
+    return {
+        "ok": True,
+        "thread_id": tid,
+        "count": len(rows),
+        "data": rows,
+    }
+
+
+def mail_detect_reply(
+    thread_id: str,
+    *,
+    our_message_id: str | None = None,
+    our_email: str | None = None,
+) -> dict:
+    """True s'il existe un message du fil qui n'est pas de nous.
+
+    - ignore notre message d'origine (gmail_id)
+    - ignore From contenant notre adresse
+    """
+    inspected = mail_inspect_thread(thread_id)
+    if not inspected.get("ok"):
+        return inspected
+    me = (our_email or "").strip().lower()
+    if not me:
+        prof = mail_profile_email()
+        me = (prof.get("email") or "") if prof.get("ok") else ""
+    ours = (our_message_id or "").strip()
+    replies = []
+    for row in inspected.get("data") or []:
+        mid = row.get("id") or ""
+        if ours and mid == ours:
+            continue
+        frm = (row.get("from") or "").lower()
+        if me and me in frm:
+            continue
+        # Message sans From utilisable → ignorer
+        if not frm.strip():
+            continue
+        replies.append(row)
+    hit = replies[0] if replies else None
+    return {
+        "ok": True,
+        "thread_id": thread_id,
+        "replied": bool(hit),
+        "reply": hit,
+        "messages": inspected.get("count") or 0,
+        "our_email": me or None,
+    }
 
 
 # ---------------------------------------------------------------------- drive

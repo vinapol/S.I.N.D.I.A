@@ -18,9 +18,9 @@ Deux tools SINDIA exposent le tout :
   - mcp_call(user_id, server, tool,   → exécute un outil MCP
              arguments)
 
-Transport stdio uniquement (processus local lancé à l'appel, fermé après).
-Un process MCP par appel : simple, sans état caché — la latence de spawn
-(~0,3 s) est acceptable pour un usage assistant.
+Transports : stdio (commande locale) ou HTTP streamable (`url` + `headers` optionnels).
+Un process / session MCP par appel : simple, sans état caché.
+Les headers peuvent référencer l'env : ``${GITHUB_MCP_PAT}`` ou ``${env:GITHUB_MCP_PAT}``.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from typing import Any
 
 CONFIG_FILE = Path(__file__).parent.parent / "mcp_servers.json"
 DEFAULT_TIMEOUT = float(os.getenv("MCP_TIMEOUT", "60"))
+_ENV_REF_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def load_config() -> dict[str, Any]:
@@ -57,6 +58,27 @@ def _write_config(cfg: dict[str, Any]) -> None:
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 
+def _expand_env(value: str) -> str:
+    """Remplace ${VAR} / ${env:VAR} par os.environ."""
+
+    def repl(m: re.Match[str]) -> str:
+        return os.environ.get(m.group(1), "")
+
+    return _ENV_REF_RE.sub(repl, value)
+
+
+def _resolve_headers(cfg: dict) -> dict[str, str]:
+    raw = cfg.get("headers") or {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if not k or v is None:
+            continue
+        out[str(k)] = _expand_env(str(v))
+    return out
+
+
 def mcp_servers() -> list[dict[str, Any]]:
     """Config lisible de chaque serveur (sans lancer de process)."""
     serveurs = load_config().get("serveurs") or {}
@@ -65,6 +87,7 @@ def mcp_servers() -> list[dict[str, Any]]:
             "name": name,
             "commande": scfg.get("commande") or [],
             "url": scfg.get("url"),
+            "headers": sorted((scfg.get("headers") or {}).keys()),
             "env": scfg.get("env") or {},
             "timeout": scfg.get("timeout"),
         }
@@ -78,6 +101,7 @@ def mcp_save(
     env: dict | None = None,
     timeout: float | None = None,
     url: str | None = None,
+    headers: dict | None = None,
 ) -> dict:
     """Ajoute ou remplace un serveur dans mcp_servers.json.
 
@@ -93,6 +117,8 @@ def mcp_save(
         if not url.startswith(("http://", "https://")):
             return {"ok": False, "error": "« url » doit commencer par http:// ou https://"}
         scfg["url"] = url
+        if headers:
+            scfg["headers"] = {str(k): str(v) for k, v in headers.items() if str(k)}
     else:
         cmd = [c.strip() for c in (commande or []) if isinstance(c, str) and c.strip()]
         if not cmd:
@@ -163,13 +189,22 @@ def _server_params(name: str, cfg: dict) -> tuple:
 
 
 def _resolve_server(name: str, cfg: dict) -> tuple:
-    """('stdio', params) ou ('http', url) avec timeout, ou (None, message d'erreur)."""
+    """('stdio', params) ou ('http', {url, headers}) avec timeout, ou (None, erreur)."""
     url = cfg.get("url")
     if url:
         if not isinstance(url, str) or not str(url).strip().startswith(("http://", "https://")):
             return None, f"serveur « {name} » : « url » doit commencer par http:// ou https://"
         timeout = float(cfg.get("timeout", load_config().get("défaut_timeout_s", DEFAULT_TIMEOUT)))
-        return ("http", str(url).strip()), timeout
+        headers = _resolve_headers(cfg)
+        # Bearer vide → erreur claire (PAT manquant)
+        auth = headers.get("Authorization") or headers.get("authorization") or ""
+        if "Authorization" in (cfg.get("headers") or {}) and not auth.replace("Bearer", "").strip():
+            return (
+                None,
+                f"serveur « {name} » : header Authorization vide "
+                "(définis GITHUB_MCP_PAT dans backend/.env puis redémarre l'API)",
+            )
+        return ("http", {"url": str(url).strip(), "headers": headers}), timeout
     params, timeout = _server_params(name, cfg)
     if params is None:
         return None, timeout
@@ -214,16 +249,27 @@ async def _async_call_tool(spec: tuple, tool: str, arguments: dict, timeout: flo
 
 @asynccontextmanager
 async def _open_session(spec: tuple):
-    """ClientSession MCP selon le transport ('stdio', params) ou ('http', url)."""
+    """ClientSession MCP selon le transport ('stdio', params) ou ('http', {url, headers})."""
     from mcp import ClientSession
 
     kind, payload = spec
     if kind == "http":
         from mcp.client.streamable_http import streamable_http_client
 
-        async with streamable_http_client(payload) as streams:
-            async with ClientSession(*streams) as session:
-                yield session
+        url = payload["url"] if isinstance(payload, dict) else str(payload)
+        headers = payload.get("headers") if isinstance(payload, dict) else None
+        http_client = None
+        if headers:
+            import httpx2
+
+            http_client = httpx2.AsyncClient(headers=headers)
+        try:
+            async with streamable_http_client(url, http_client=http_client) as streams:
+                async with ClientSession(*streams) as session:
+                    yield session
+        finally:
+            if http_client is not None:
+                await http_client.aclose()
     else:
         from mcp.client.stdio import stdio_client
 

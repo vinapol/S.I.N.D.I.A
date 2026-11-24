@@ -14,6 +14,14 @@ INTENTS = frozenset(
         "ASSERT_NEGATIVE",
         "TRANCHER",
         "JOURNAL_CAUSAL",
+        "SIMULATE",
+        "EXPLORE_SUJETS",
+        "EXPLORE_WEB",
+        "PLANIFY",
+        "DRAFT_MAIL",
+        "CONFIRM_MAIL",
+        "MAIL_FOLLOW",
+        "PROSPECT",
         "QUANT_QUERY",
         "COMPUTE_ARITH",
         "ASSERT_TOOL_TRIGGER",
@@ -54,6 +62,7 @@ TOOLS = frozenset(
         "assert_negative",
         "resolve_conflict",
         "journal_causal",
+        "world_simulate",
         "quant_query",
         "compute_arith",
         "assert_tool_trigger",
@@ -117,6 +126,14 @@ ROUTE = {
     "SYSTEM_STATS": "system_stats",
     "TRANCHER": "resolve_conflict",
     "JOURNAL_CAUSAL": "journal_causal",
+    "SIMULATE": "world_simulate",
+    "EXPLORE_SUJETS": None,  # traité dans dispatch (set_sujets + start)
+    "EXPLORE_WEB": None,  # traité dans dispatch (add_web_links)
+    "PLANIFY": None,  # traité dans dispatch (world.plan)
+    "DRAFT_MAIL": None,
+    "CONFIRM_MAIL": None,
+    "MAIL_FOLLOW": None,
+    "PROSPECT": None,
 }
 
 # Déclaration UNIQUE du contrat kwargs des tools (dette 3) : une entrée par tool.
@@ -143,6 +160,8 @@ TOOL_SPECS: dict[str, dict] = {
     "assert_negative": {"req": ("user_id", "kind", "left_el", "right_el")},
     "resolve_conflict": {"req": ("user_id", "content"), "opt": ("mode",)},
     "journal_causal": {"req": ("user_id",)},
+    "world_simulate": {"req": ("user_id",), "opt": ("text", "hypothesis", "horizon_s"),
+                       "int": ("horizon_s",)},
     "quant_query": {"req": ("user_id", "mode", "set_name"), "opt": ("superset",)},
     "compute_arith": {"req": ("expression",)},
     "assert_tool_trigger": {"req": ("user_id", "condition", "tool_name")},

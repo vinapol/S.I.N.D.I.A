@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { getSystem, type SystemSnapshot } from "../../api/system";
 import {
   deletePerceptionJob,
@@ -11,9 +11,22 @@ import { AnchoredPanel } from "../AnchoredPanel/AnchoredPanel";
 import { ActionQueue } from "../ActionQueue/ActionQueue";
 import { CausalJournal } from "../CausalJournal/CausalJournal";
 import { ExplorationPanel } from "../ExplorationPanel/ExplorationPanel";
+import { ConsolidationPanel } from "../ConsolidationPanel/ConsolidationPanel";
+import { WorldStatePanel } from "../WorldStatePanel/WorldStatePanel";
+import { WorldPlansPanel } from "../WorldPlansPanel/WorldPlansPanel";
+import { MailFollowPanel } from "../MailFollowPanel/MailFollowPanel";
 import "./SysPanel.css";
 
-/** Jauge horizontale (0-100 %). */
+type TabId = "machine" | "mails" | "monde" | "errance" | "causal";
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: "machine", label: "Machine" },
+  { id: "mails", label: "Mails" },
+  { id: "monde", label: "Monde" },
+  { id: "errance", label: "Errance" },
+  { id: "causal", label: "Causal" },
+];
+
 function Gauge({ label, pct, detail }: { label: string; pct: number; detail: string }) {
   return (
     <div className="sys-gauge">
@@ -31,7 +44,6 @@ function Gauge({ label, pct, detail }: { label: string; pct: number; detail: str
   );
 }
 
-/** Heure locale courte (HH:MM:SS) depuis un ISO ou null. */
 function heure(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -40,8 +52,18 @@ function heure(iso: string | null): string {
     : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="sys-section">
+      <h4 className="sys-section-title">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
 export function SysPanel() {
   const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<TabId>("machine");
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [journal, setJournal] = useState<PerceptionJournal | null>(null);
   const [busy, setBusy] = useState(false);
@@ -72,12 +94,15 @@ export function SysPanel() {
         const j = await getPerceptionJournal();
         if (live.current) setJournal(j);
       } catch {
-        /* journal silencieux : section optionnelle */
+        /* optionnel */
       }
     }
     poll();
     pollJournal();
-    const id = setInterval(() => { poll(); pollJournal(); }, 3000);
+    const id = setInterval(() => {
+      poll();
+      pollJournal();
+    }, 3000);
     return () => {
       live.current = false;
       clearInterval(id);
@@ -137,150 +162,201 @@ export function SysPanel() {
         Système
       </button>
       {open ? (
-        <AnchoredPanel title="Machine" onClose={() => setOpen(false)}>
+        <AnchoredPanel title="Système" onClose={() => setOpen(false)}>
           {error ? <p className="tools-error">{error}</p> : null}
-          {!snap && !error ? <p className="sys-loading">mesures…</p> : null}
-          {snap ? (
-            <div className="sys-body">
-              <Gauge
-                label={`CPU (${snap.n_cores} cœurs)`}
-                pct={snap.cpu_pct}
-                detail={`${snap.cpu_pct} %`}
-              />
-              {snap.cores_pct.length > 1 ? (
-                <div className="sys-cores">
-                  {snap.cores_pct.map((c, i) => (
-                    <span
-                      key={i}
-                      className="sys-core"
-                      title={`cœur ${i + 1} : ${c} %`}
-                      style={{ opacity: 0.35 + (c / 100) * 0.65 }}
-                    >
-                      <span className="sys-core-fill" style={{ height: `${c}%` }} />
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              <Gauge
-                label="Mémoire"
-                pct={snap.ram_pct}
-                detail={`${snap.ram_used_gib} / ${snap.ram_total_gib} Gio`}
-              />
-              {snap.swap_pct > 0 ? (
-                <Gauge label="Swap" pct={snap.swap_pct} detail={`${snap.swap_pct} %`} />
-              ) : null}
-              <Gauge
-                label="Disque (~)"
-                pct={snap.disk_pct}
-                detail={`${snap.disk_used_gib} / ${snap.disk_total_gib} Gio`}
-              />
-              <p className="sys-meta">
-                charge(5 min) {snap.load5} · uptime {snap.uptime_h} h
-              </p>
-              <details className="sys-top">
-                <summary>processus les plus gourmands</summary>
-                <ul>
-                  {snap.top_mem.map((p) => (
-                    <li key={p.pid}>
-                      {p.name} <span className="sys-top-mem">{p.mem_pct} %</span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
+          <nav className="sys-tabs" aria-label="sections système">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`sys-tab${tab === t.id ? " active" : ""}`}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
 
-              <details className="sys-perception" open>
-                <summary>
-                  perception{journal?.jobs.length ? ` · ${journal.jobs.length} job(s)` : ""}
-                </summary>
-                {journal && journal.jobs.length > 0 ? (
-                  <ul className="sys-jobs">
-                    {journal.jobs.map((j) => (
-                      <li key={j.id} className="sys-job">
-                        <span className="sys-job-desc">
-                          {j.capteur} · toutes les {Math.round(j.intervalle_s / 60)} min
-                          · dernier relevé {heure(j.dernier_run)}
-                        </span>
-                        <button
-                          type="button"
-                          className="sys-btn"
-                          disabled={busy}
-                          onClick={() => onDeleteJob(j.id)}
-                        >
-                          supprimer
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="sys-job-empty">aucun job capteur configuré</p>
-                )}
-                <form className="sys-job-form" onSubmit={onSubmitJob}>
-                  <label>
-                    toutes les
-                    <input
-                      type="number" min={1} required
-                      value={formIntervalle}
-                      onChange={(e) => setFormIntervalle(e.target.value)}
+          <div className="sys-tab-body">
+            {tab === "machine" ? (
+              <div className="sys-body">
+                {!snap && !error ? <p className="sys-loading">mesures…</p> : null}
+                {snap ? (
+                  <>
+                    <Gauge
+                      label={`CPU (${snap.n_cores} cœurs)`}
+                      pct={snap.cpu_pct}
+                      detail={`${snap.cpu_pct} %`}
                     />
-                    min
-                  </label>
-                  <label>
-                    ram &gt;
-                    <input
-                      type="number" min={1} max={100} required
-                      value={formSeuilRam}
-                      onChange={(e) => setFormSeuilRam(e.target.value)}
+                    {snap.cores_pct.length > 1 ? (
+                      <div className="sys-cores">
+                        {snap.cores_pct.map((c, i) => (
+                          <span
+                            key={i}
+                            className="sys-core"
+                            title={`cœur ${i + 1} : ${c} %`}
+                            style={{ opacity: 0.35 + (c / 100) * 0.65 }}
+                          >
+                            <span className="sys-core-fill" style={{ height: `${c}%` }} />
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <Gauge
+                      label="Mémoire"
+                      pct={snap.ram_pct}
+                      detail={`${snap.ram_used_gib} / ${snap.ram_total_gib} Gio`}
                     />
-                    %
-                  </label>
-                  <label>
-                    cpu &gt;
-                    <input
-                      type="number" min={1} max={100} required
-                      value={formSeuilCpu}
-                      onChange={(e) => setFormSeuilCpu(e.target.value)}
+                    {snap.swap_pct > 0 ? (
+                      <Gauge label="Swap" pct={snap.swap_pct} detail={`${snap.swap_pct} %`} />
+                    ) : null}
+                    <Gauge
+                      label="Disque (~)"
+                      pct={snap.disk_pct}
+                      detail={`${snap.disk_used_gib} / ${snap.disk_total_gib} Gio`}
                     />
-                    %
-                  </label>
-                  <button type="submit" className="sys-btn" disabled={busy}>
-                    enregistrer
-                  </button>
-                  <button type="button" className="sys-btn" disabled={busy} onClick={onRunNow}>
-                    relever maintenant
-                  </button>
-                </form>
-                {journal && journal.mesures.length > 0 ? (
-                  <ul className="sys-mesures">
-                    {journal.mesures.slice(0, 10).map((m) => (
-                      <li key={m.id} className={m.anomalie ? "sys-mesure hot" : "sys-mesure"}>
-                        <span>
-                          {heure(m.mesure_at)} · {m.metrique} = {m.valeur} {m.unite}
-                        </span>
-                        <span className="sys-mesure-flag">
-                          {m.anomalie ? "anomalie" : ""}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                    <p className="sys-meta">
+                      charge(5 min) {snap.load5} · uptime {snap.uptime_h} h
+                    </p>
+                    <details className="sys-top">
+                      <summary>processus les plus gourmands</summary>
+                      <ul>
+                        {snap.top_mem.map((p) => (
+                          <li key={p.pid}>
+                            {p.name} <span className="sys-top-mem">{p.mem_pct} %</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </>
                 ) : null}
-              </details>
 
-              <details className="sys-causalite" open>
-                <summary>errance et exploration de code (niveau 1)</summary>
-                <ExplorationPanel />
-              </details>
+                <Section title="Perception">
+                  {journal && journal.jobs.length > 0 ? (
+                    <ul className="sys-jobs">
+                      {journal.jobs.map((j) => (
+                        <li key={j.id} className="sys-job">
+                          <span className="sys-job-desc">
+                            {j.capteur} · toutes les {Math.round(j.intervalle_s / 60)} min ·
+                            dernier relevé {heure(j.dernier_run)}
+                          </span>
+                          <button
+                            type="button"
+                            className="sys-btn"
+                            disabled={busy}
+                            onClick={() => void onDeleteJob(j.id)}
+                          >
+                            supprimer
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="sys-job-empty">aucun job capteur configuré</p>
+                  )}
+                  <form className="sys-job-form" onSubmit={onSubmitJob}>
+                    <label>
+                      toutes les
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={formIntervalle}
+                        onChange={(e) => setFormIntervalle(e.target.value)}
+                      />
+                      min
+                    </label>
+                    <label>
+                      ram &gt;
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        required
+                        value={formSeuilRam}
+                        onChange={(e) => setFormSeuilRam(e.target.value)}
+                      />
+                      %
+                    </label>
+                    <label>
+                      cpu &gt;
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        required
+                        value={formSeuilCpu}
+                        onChange={(e) => setFormSeuilCpu(e.target.value)}
+                      />
+                      %
+                    </label>
+                    <button type="submit" className="sys-btn" disabled={busy}>
+                      enregistrer
+                    </button>
+                    <button
+                      type="button"
+                      className="sys-btn"
+                      disabled={busy}
+                      onClick={() => void onRunNow()}
+                    >
+                      relever maintenant
+                    </button>
+                  </form>
+                  {journal && journal.mesures.length > 0 ? (
+                    <ul className="sys-mesures">
+                      {journal.mesures.slice(0, 10).map((m) => (
+                        <li key={m.id} className={m.anomalie ? "sys-mesure hot" : "sys-mesure"}>
+                          <span>
+                            {heure(m.mesure_at)} · {m.metrique} = {m.valeur} {m.unite}
+                          </span>
+                          <span className="sys-mesure-flag">{m.anomalie ? "anomalie" : ""}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </Section>
+              </div>
+            ) : null}
 
-              <details className="sys-causalite">
-                <summary>journal causal (règles et prédictions)</summary>
-                <CausalJournal />
-              </details>
+            {tab === "mails" ? (
+              <div className="sys-body">
+                <MailFollowPanel />
+              </div>
+            ) : null}
 
-              <details className="sys-causalite">
-                <summary>actions à valider (règles causales)</summary>
-                <ActionQueue />
-              </details>
-            </div>
-          ) : null}
+            {tab === "monde" ? (
+              <div className="sys-body">
+                <Section title="État monde">
+                  <WorldStatePanel />
+                </Section>
+                <Section title="Plans courts (HITL)">
+                  <WorldPlansPanel />
+                </Section>
+              </div>
+            ) : null}
+
+            {tab === "errance" ? (
+              <div className="sys-body">
+                <Section title="Exploration">
+                  <ExplorationPanel />
+                </Section>
+                <Section title="Consolidation">
+                  <ConsolidationPanel />
+                </Section>
+              </div>
+            ) : null}
+
+            {tab === "causal" ? (
+              <div className="sys-body">
+                <Section title="Journal causal">
+                  <CausalJournal />
+                </Section>
+                <Section title="Actions à valider">
+                  <ActionQueue />
+                </Section>
+              </div>
+            ) : null}
+          </div>
         </AnchoredPanel>
       ) : null}
     </section>

@@ -24,8 +24,9 @@ export function RelationsCandidates({ mem }: { mem: Mem }) {
         <span className="rel-cands-count">{total}</span>
       </h3>
       <p className="rel-cands-sub">
-        Relations que SINDIA propose d'après ses faits (exploration de code
-        incluse). Rien n'entre dans le graphe sans ton accord.
+        Relations proposées d'après les faits. Les redondantes (support ≥ seuil,
+        source fiable, jamais rejetées) peuvent entrer automatiquement — revue
+        via auto-accept.
       </p>
       {mem.candidates.length === 0 ? (
         <p className="rel-cands-empty">
@@ -55,6 +56,14 @@ export function RelationsCandidates({ mem }: { mem: Mem }) {
                     </>
                   )}
                 </span>
+                {(c.support ?? 1) > 1 ? (
+                  <span
+                    className="rel-cand-support"
+                    title="Occurrences observées"
+                  >
+                    ×{c.support}
+                  </span>
+                ) : null}
                 {c.source && c.source !== "user" ? (
                   <span
                     className="rel-cand-source"
@@ -63,7 +72,8 @@ export function RelationsCandidates({ mem }: { mem: Mem }) {
                     {c.source
                       .replace(/^doc:/, "📄 ")
                       .replace(/^web:/, "🌐 ")
-                      .replace(/^code:/, "⌘ ")}
+                      .replace(/^code:/, "⌘ ")
+                      .replace(/^consolidation:/, "☾ ")}
                   </span>
                 ) : null}
                 <span className="rel-cand-actions">

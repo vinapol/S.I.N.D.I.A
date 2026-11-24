@@ -1,0 +1,65 @@
+.ws-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ws-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.ws-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line, #24352c);
+  border-radius: 0.45rem;
+  background: rgba(0, 0, 0, 0.15);
+}
+
+.ws-label {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted, #8aa094);
+}
+
+.ws-val {
+  font-size: 0.8rem;
+}
+
+.ws-prov,
+.ws-muted,
+.ws-error {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted, #8aa094);
+}
+
+.ws-error {
+  color: #f0a0a0;
+}
+
+.ws-mesures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+}
+
+.ws-mesures li {
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.3rem;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ws-mesures li.hot {
+  border-color: rgba(240, 160, 160, 0.5);
+  color: #f0a0a0;
+}

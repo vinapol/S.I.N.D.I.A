@@ -260,7 +260,22 @@ def job_est_du(job: dict, now: datetime) -> bool:
     return elapsed >= float(job["intervalle_s"])
 
 
-_CAPTEURS = {"machine": collect_machine}
+def _capteurs_registry() -> dict:
+    """Registre des capteurs (lazy pour éviter import circulaire)."""
+    from perception import sensors as soft
+
+    return {
+        "machine": collect_machine,
+        "horloge": soft.collect_horloge,
+        "sindia": soft.collect_sindia,
+        "session": soft.collect_session,
+        "reseau": soft.collect_reseau,
+        "meteo": soft.collect_meteo,
+        "mail_replies": soft.collect_mail_replies,
+    }
+
+
+_CAPTEURS = None  # rempli au premier tick
 
 
 def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
@@ -279,6 +294,10 @@ def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
         ).fetchall()
     finally:
         conn.close()
+
+    global _CAPTEURS
+    if _CAPTEURS is None:
+        _CAPTEURS = _capteurs_registry()
 
     for job in jobs or []:
         job = dict(job)
@@ -354,6 +373,48 @@ def _job_iso(row: dict | None) -> dict | None:
         if row.get(key) is not None and hasattr(row[key], "isoformat"):
             row[key] = row[key].isoformat()
     return row
+
+
+def bootstrap_software_sensors(
+    user_id: str = "moise",
+    intervalle_s: int = 120,
+    include_meteo: bool | None = None,
+) -> dict:
+    """Phase 11 : active les jobs capteurs logiciels (horloge, sindia, session, reseau).
+
+    Les mesures sont rattachées à `user_id` (pour la causalité / le journal) ;
+    les événements d'anomalie restent cloisonnés sous SYSTEM_USER_ID.
+    """
+    from perception import sensors as soft
+
+    include_meteo = (
+        soft.METEO_ENABLED if include_meteo is None else bool(include_meteo)
+    )
+    created = []
+    for capteur, iv in (
+        ("horloge", intervalle_s),
+        ("sindia", max(intervalle_s, 180)),
+        ("session", intervalle_s),
+        ("reseau", max(intervalle_s, 60)),
+        # Fils mail : sync réponses Gmail (moins fréquent)
+        ("mail_replies", max(intervalle_s, 300)),
+    ):
+        res = upsert_job(
+            user_id=user_id,
+            capteur=capteur,
+            intervalle_s=iv,
+            active=True,
+        )
+        created.append({"capteur": capteur, **res})
+    if include_meteo:
+        res = upsert_job(
+            user_id=user_id,
+            capteur="meteo",
+            intervalle_s=max(intervalle_s, 600),
+            active=True,
+        )
+        created.append({"capteur": "meteo", **res})
+    return {"ok": True, "jobs": created}
 
 
 def journal(user_id: str, limit: int = 50) -> dict:

@@ -1,5 +1,6 @@
 .shell-chat {
-  max-width: 720px;
+  max-width: 960px;
+  width: 100%;
   display: grid;
   grid-template-rows: auto 1fr auto;
   gap: 1rem;

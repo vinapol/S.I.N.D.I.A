@@ -22,8 +22,24 @@
   line-height: 1.4;
 }
 
-.fact-badge {
+.fact-prov {
   margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  color: var(--muted, #9aa7b8);
+  border: 1px solid var(--line);
+}
+
+.fact-prov-user {
+  color: var(--accent, #c6f24d);
+  border-color: color-mix(in srgb, var(--accent, #c6f24d) 40%, var(--line));
+}
+
+.fact-badge {
   flex-shrink: 0;
   font-size: 0.68rem;
   letter-spacing: 0.06em;

@@ -479,14 +479,19 @@ def _reply_from_snippet(snip: dict) -> str:
     sujet = snip.get("sujet") or "code"
     desc = (snip.get("description") or "").strip()
     code = (snip.get("code") or "").strip()
+    lang = (snip.get("langage") or "python").strip() or "python"
+    # path hint pour le bouton « Écrire » du chat
+    safe = re.sub(r"[^\w\-]+", "_", sujet.casefold())[:40] or "snippet"
+    path_hint = f"snippets/{safe}.{ 'py' if lang.startswith('py') else lang}"
     lines = [
         f"Snippet validé par exécution (Niveau 2 — sujet : {sujet}).",
+        f"Fichier suggéré : `{path_hint}`",
         "",
     ]
     if desc:
         lines.append(desc)
         lines.append("")
-    lines.append("```python")
+    lines.append(f"```{lang}")
     lines.append(code)
     lines.append("```")
     return "\n".join(lines)
@@ -500,18 +505,37 @@ def dispatch(
 ) -> dict:
     user_id = payload.get("user_id", "moise")
 
+    # Assistance code multi-projets (HITL)
+    if message:
+        try:
+            from session.code_edit import handle_code_assist, is_code_assist_utterance
+
+            if intent == "ASSIST_CODE" or is_code_assist_utterance(message):
+                return handle_code_assist(user_id, message)
+        except Exception:
+            pass
+
     # Priorité : snippets de code prouvés (N2) avant le LLM générique
     if intent in {"CHITCHAT", "RECALL"} and message and _CODE_SNIPPET_ASK.search(message):
         try:
             from exploration.snippet_store import find_matching_snippets
 
-            hits = find_matching_snippets(user_id, message, limit=1, min_score=2)
+            hits = find_matching_snippets(user_id, message, limit=3, min_score=2)
             if hits:
+                parts = [_reply_from_snippet(hits[0])]
+                for extra in hits[1:]:
+                    created = extra.get("created_at") or ""
+                    parts.append(
+                        f"\n---\nAutre snippet ({extra.get('sujet')}"
+                        f"{', prouvé ' + str(created)[:10] if created else ''}):\n"
+                    )
+                    parts.append(_reply_from_snippet(extra))
                 return {
                     "ok": True,
-                    "reply": _reply_from_snippet(hits[0]),
+                    "reply": "\n".join(parts),
                     "source": "exploration:level2",
                     "snippet_id": hits[0].get("id"),
+                    "snippet_ids": [h.get("id") for h in hits],
                     "deterministic": True,
                 }
         except Exception:
@@ -520,6 +544,156 @@ def dispatch(
     if intent == "CHITCHAT" and _PERSONAL_RECALL.search(message or ""):
         intent = "RECALL"
         payload = {**payload, "query": payload.get("query") or message}
+
+    # Phase 12 — simulation même si le LLM a classé CHITCHAT
+    if intent in {"CHITCHAT", "RECALL", "SIMULATE"} and message:
+        from world.simulate import is_simulate_utterance
+
+        if intent == "SIMULATE" or is_simulate_utterance(message):
+            intent = "SIMULATE"
+            payload = {
+                **payload,
+                "text": payload.get("text") or message,
+                "user_id": user_id,
+            }
+
+    # Errance ciblée : « explore le sujet X »
+    if intent == "EXPLORE_SUJETS":
+        from exploration import engine as exploration_engine
+
+        sujets = payload.get("sujets") or []
+        if isinstance(sujets, str):
+            sujets = [sujets]
+        st = exploration_engine.set_sujets(list(sujets))
+        if not st.get("active"):
+            st = exploration_engine.start(sujets=list(sujets))
+        labels = ", ".join(st.get("sujets") or []) or "(aucun)"
+        return {
+            "ok": True,
+            "reply": (
+                f"Errance recentrée sur : {labels}. "
+                f"{st.get('total_remaining', 0)} fichier(s) restant(s) "
+                f"dans le périmètre "
+                f"({st.get('total_discovered', 0)} découvert(s))."
+            ),
+            "exploration": st,
+            "deterministic": True,
+        }
+
+    # Assistante — brouillon mail / confirmation / prospection
+    if intent == "DRAFT_MAIL":
+        from session.assist import build_mail_draft
+
+        return build_mail_draft(message, user_id=user_id)
+
+    if intent == "CONFIRM_MAIL":
+        from session.assist import confirm_mail_send
+
+        return confirm_mail_send(user_id=user_id, message=message)
+
+    if intent == "MAIL_FOLLOW":
+        from memory.mail_threads import (
+            due_relances,
+            format_due_reply,
+            list_threads,
+            sync_replies,
+        )
+
+        sync = sync_replies(user_id)
+        replied_rows = sync.get("data") or []
+        parts: list[str] = []
+        if replied_rows:
+            bits = [
+                f"{r.get('subject')} ({r.get('reply_from') or 'réponse'})"
+                for r in replied_rows[:4]
+            ]
+            parts.append(
+                f"{len(replied_rows)} nouvelle{'s' if len(replied_rows) > 1 else ''} "
+                f"réponse{'s' if len(replied_rows) > 1 else ''} : " + "; ".join(bits) + "."
+            )
+
+        due = due_relances(user_id)
+        if due.get("count"):
+            parts.append(format_due_reply(due))
+
+        if parts:
+            return {
+                "ok": True,
+                "reply": " ".join(parts),
+                "relances": due,
+                "sync": sync,
+                "deterministic": True,
+            }
+
+        listed = list_threads(user_id, limit=8)
+        rows = listed.get("data") or []
+        if not rows:
+            return {
+                "ok": True,
+                "reply": "Aucun fil mail suivi pour l'instant. Envoie un brouillon pour en ouvrir un.",
+                "threads": listed,
+                "sync": sync,
+                "deterministic": True,
+            }
+        bits = [
+            f"{r.get('subject')} → {r.get('to_addr') or r.get('to')} "
+            f"[{r.get('statut')}]"
+            for r in rows[:5]
+        ]
+        return {
+            "ok": True,
+            "reply": "Fils suivis : " + "; ".join(bits) + ".",
+            "threads": listed,
+            "relances": due,
+            "sync": sync,
+            "deterministic": True,
+        }
+
+    if intent == "PROSPECT":
+        from session.assist import prospect_assist
+
+        return prospect_assist(user_id, message)
+
+    # Phase 15 — plan court HITL
+    if intent == "PLANIFY":
+        from world.plan import format_plan_reply, propose_plan
+
+        goal = payload.get("goal") or payload.get("content") or message
+        res = propose_plan(user_id, str(goal))
+        return {
+            "ok": bool(res.get("ok")),
+            "reply": format_plan_reply(res),
+            "plan": res.get("data") or res,
+            "deterministic": True,
+            **({} if res.get("ok") else {"error": res.get("error")}),
+        }
+
+    # Errance web : « explore https://… » / collage d'URL
+    if intent == "EXPLORE_WEB":
+        from exploration import engine as exploration_engine
+        from exploration.web_wander import extract_urls_from_text
+
+        urls = payload.get("urls") or []
+        if isinstance(urls, str):
+            urls = [urls]
+        if not urls:
+            urls = extract_urls_from_text(
+                str(payload.get("content") or message or "")
+            )
+        st = exploration_engine.add_web_links(list(urls), start_if_idle=True)
+        added = int(st.get("links_added") or 0)
+        web = st.get("web") or {}
+        return {
+            "ok": True,
+            "reply": (
+                f"{added} lien(s) ajouté(s) à l'errance web "
+                f"({web.get('pending', 0)} en file, "
+                f"{web.get('done', 0)} déjà lus). "
+                "Je parcours les pages et j'extrais des faits sourcés."
+            ),
+            "exploration": st,
+            "deterministic": True,
+        }
 
     decision = route_task(intent, payload)
     if not decision["ok"]:
@@ -546,6 +720,12 @@ def dispatch(
             memory_facts = []
 
         memory_facts = _graph_context(user_id, message) + memory_facts
+        try:
+            from world.state import context_lines_for_recall
+
+            memory_facts = context_lines_for_recall(user_id, message) + memory_facts
+        except Exception:
+            pass
 
         if _AUTO_INFER:
             for tool in _triggered_of_message(user_id, message, payload):

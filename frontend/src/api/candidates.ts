@@ -7,6 +7,8 @@ export type RelationCandidate = {
   statut: "pending" | "accepted" | "rejected";
   fact_id: string | null;
   source: string;
+  support?: number;
+  auto_accepted?: boolean;
   created_at?: string;
   decided_at?: string | null;
 };

@@ -346,6 +346,27 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         for k in ("content", "query", "child", "parent", "element", "set_name"):
             out[k] = None
 
+    # Phase 15 — plan court
+    from world.plan import extract_goal, is_plan_utterance
+
+    if is_plan_utterance(msg):
+        intent = "PLANIFY"
+        out["goal"] = extract_goal(msg)
+        out["text"] = msg
+        out["content"] = msg
+        out["query"] = None
+
+    # Phase 12 — simulation « et si… »
+    if re.match(
+        r"(?i)^\s*(?:et\s+si\b|simule(?:r)?\b|simulation\b|"
+        r"que\s+se\s+passe[- ]t[- ]il\s+si\b)",
+        msg,
+    ):
+        intent = "SIMULATE"
+        out["text"] = msg
+        out["content"] = msg
+        out["query"] = None
+
     out = _force_set_symbols(msg, intent, out)
     return intent, out
 
@@ -591,6 +612,140 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         r"(?i)\b(parles?|parlez|mentionnes?|dis|parle[sz]?)\b", msg
     ):
         return "JOURNAL_CAUSAL", _nulled()
+
+    # Organisation — agenda
+    if re.match(
+        r"(?i)^\s*(?:qu['’]est[- ]ce\s+que\s+j['’]ai|"
+        r"montre[- ]moi\s+(?:mon\s+)?agenda|"
+        r"(?:liste|voir)\s+(?:mon\s+)?agenda|"
+        r"mes\s+(?:rdv|rendez[- ]vous|cr[eé]neaux)|"
+        r"aujourd['’]hui\s+dans\s+l['’]agenda|"
+        r"cette\s+semaine\s+(?:dans\s+l['’]agenda|pour\s+moi))\b",
+        msg,
+    ) or re.match(r"(?i)^\s*(?:mon\s+)?agenda\s*\??\s*$", msg):
+        days = 7 if re.search(r"(?i)semaine", msg) else 1
+        return "LIST_AGENDA", _nulled(days=days, content=msg, query=None)
+
+    if re.match(
+        r"(?i)^\s*(?:bloque|ajoute|cr[eé]e)\s+(?:un\s+)?(?:cr[eé]neau|rdv|"
+        r"rendez[- ]vous|[eé]v[eé]nement)\b",
+        msg,
+    ):
+        from datetime import timedelta
+
+        from core.horloge import maintenant
+
+        title = re.sub(
+            r"(?i)^\s*(?:bloque|ajoute|cr[eé]e)\s+(?:un\s+)?(?:cr[eé]neau|rdv|"
+            r"rendez[- ]vous|[eé]v[eé]nement)\s*(?:pour\s+|:\s*)?",
+            "",
+            msg,
+        ).strip() or msg
+        start = (
+            maintenant() + timedelta(days=1)
+        ).replace(hour=10, minute=0, second=0, microsecond=0).isoformat()
+        return "CREATE_EVENT", _nulled(
+            title=title[:120], start=start, minutes=60, content=msg, query=None
+        )
+
+    # Relances mail dues (horloge propre)
+    if re.search(
+        r"(?i)\b(?:relances?(?:\s+[àa]\s+faire)?|mails?\s+[àa]\s+relancer|"
+        r"suivre\s+(?:mes\s+)?mails?|fils?\s+mail)\b",
+        msg,
+    ):
+        return "MAIL_FOLLOW", _nulled(content=msg, query=None)
+
+    # Mail HITL — brouillon puis confirmation
+    if re.match(
+        r"(?i)^\s*(?:envoie|envoyez|envoie[- ]le|envoie[- ]le[- ]moi|"
+        r"confirme(?:r)?\s+l['’]?envoi|confirme(?:r)?\s+l['’]?envoi|"
+        r"ok\s+envoie)\s*"
+        r"(?:[àa]\s+[\w.+-]+@[\w.-]+\.\w+)?\s*\.?\s*$",
+        msg,
+    ):
+        return "CONFIRM_MAIL", _nulled(content=msg, query=None)
+
+    # Correction d'adresse sur brouillon existant
+    if re.search(
+        r"(?i)\b(?:destinataire|adresse)\s+(?:est\s+|:\s*)?"
+        r"[\w.+-]+@[\w.-]+\.\w+",
+        msg,
+    ) or re.fullmatch(r"[\w.+-]+@[\w.-]+\.\w+", msg.strip()):
+        return "DRAFT_MAIL", _nulled(content=msg, text=msg, query=None)
+
+    if re.search(
+        r"(?i)\b(?:r[eé]dige|r[eé]diger|[eé]cris|[eé]crire|pr[eé]pare)\b"
+        r".{0,40}\b(?:mail|e-?mail|courriel)\b"
+        r"|\b(?:mail|e-?mail|courriel)\b.{0,20}\b(?:[àa]|pour)\b"
+        r"|(?:propos(?:e|er)|g[eé]n[eè]re(?:r)?)\s+(?:moi\s+)?(?:un\s+)?"
+        r"(?:texte|mail|message).{0,40}\b(?:prospect|relance|envoyer)\b"
+        r"|\b(?:prospection|relance)\b.{0,40}\b(?:texte|mail|envoyer|propos)\b",
+        msg,
+    ):
+        return "DRAFT_MAIL", _nulled(content=msg, text=msg, query=None)
+
+    # Prospection (listes / pipeline — pas rédaction de texte)
+    if re.search(
+        r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
+        r"pipeline|relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
+        msg,
+    ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
+        return "PROSPECT", _nulled(content=msg, text=msg, query=None)
+
+    # Phase 15 — « prépare un plan pour… » / « planifie… »
+    from world.plan import extract_goal, is_plan_utterance
+
+    if is_plan_utterance(msg):
+        return "PLANIFY", _nulled(
+            goal=extract_goal(msg), text=msg, content=msg, query=None
+        )
+
+    # Phase 12 — « et si… » / « simule… » → SIMULATE
+    if re.match(
+        r"(?i)^\s*(?:et\s+si\b|simule(?:r)?\b|simulation\b|"
+        r"que\s+se\s+passe[- ]t[- ]il\s+si\b)",
+        msg,
+    ):
+        return "SIMULATE", _nulled(text=msg, content=msg, query=None)
+
+    # Errance web : liens http(s) + verbe d'errance / « lis ce lien »
+    from exploration.web_wander import extract_urls_from_text
+
+    urls_in_msg = extract_urls_from_text(msg)
+    if urls_in_msg and re.search(
+        r"(?i)\b(?:explore(?:r)?|errance|erre|parcours|visite|lis|lire|"
+        r"ouvre|ouvrir|ajoute(?:r)?|mets?|ing[eè]re)\b",
+        msg,
+    ):
+        return "EXPLORE_WEB", _nulled(urls=urls_in_msg, content=msg, query=None)
+    # Message qui n'est qu'une (ou plusieurs) URL(s)
+    if urls_in_msg and re.match(
+        r"(?i)^\s*(?:https?://\S+|www\.\S+)(?:\s+(?:https?://\S+|www\.\S+))*\s*$",
+        msg.strip(),
+    ):
+        return "EXPLORE_WEB", _nulled(urls=urls_in_msg, content=msg, query=None)
+
+    # Errance : « explore le sujet X » / « errance sur Y, Z »
+    m_expl = re.match(
+        r"(?i)^\s*(?:explore(?:r)?|errance)\s+"
+        r"(?:(?:le|la|les|du|de\s+la|des)\s+)?(?:sujet[s]?\s+)?"
+        r"(?:sur\s+)?(.+)$",
+        msg.strip(),
+    )
+    if m_expl:
+        raw = m_expl.group(1).strip().rstrip(".!?")
+        # Si le reste contient encore des URLs, prioriser web
+        more_urls = extract_urls_from_text(raw)
+        if more_urls:
+            return "EXPLORE_WEB", _nulled(urls=more_urls, content=msg, query=None)
+        sujets = [
+            p.strip()
+            for p in re.split(r"[,;/]| et ", raw)
+            if p.strip() and len(p.strip()) > 1
+        ]
+        if sujets:
+            return "EXPLORE_SUJETS", _nulled(sujets=sujets, content=msg, query=None)
 
     # Tranchage conversationnel (garde/retire) — « note que » reste mémoire.
     if not _REMEMBER_RE.search(msg):

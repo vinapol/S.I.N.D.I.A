@@ -34,6 +34,7 @@ export function AppMain({ a }: { a: Ctrl }) {
       pendingFile={a.chat.pendingFile}
       setPendingFile={a.chat.setPendingFile}
       onSubmit={(e) => void a.chat.submit(e)}
+      onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
     />
   );
 }

@@ -1,0 +1,87 @@
+.mail-follow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  font-size: 0.78rem;
+}
+
+.mail-follow-sub,
+.mail-follow-empty,
+.mail-follow-err {
+  margin: 0;
+  color: var(--muted);
+}
+
+.mail-follow-err {
+  color: var(--danger, #c2554f);
+}
+
+.mail-follow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.mail-follow-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 0.5rem;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+
+.mail-follow-due li {
+  border-color: color-mix(in srgb, var(--accent, #8ea86b) 45%, var(--line));
+}
+
+.mail-follow-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.mail-follow-main strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-follow-main em {
+  font-style: normal;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.mail-follow-meta {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.mail-follow-actions {
+  display: flex;
+  gap: 0.3rem;
+  align-items: start;
+}
+
+.mail-follow-actions button {
+  font: inherit;
+  font-size: 0.68rem;
+  padding: 0.15rem 0.4rem;
+  border-radius: 0.3rem;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.mail-follow-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -438,13 +438,87 @@ Implémenté :
   compteurs et historique récent.
 - **Tests** : `tests/test_code_exploration.py` (7 tests, tous verts).
 
-### Phase 10 — Consolidation (« sommeil ») (~1 session)
-- Job périodique : déduplication, merge des symboles proches (norm_symbol
-  déjà là), généralisations proposées (X ⊆ Y vu N fois → candidate), règles
-  jamais vérifiées → confiance qui s'érode lentement.
-- Toujours humain-in-the-loop : rien n'est détruit sans validation.
-- **Critère fin :** une nuit de mesures ne gonfle plus la base ; la mémoire
-  devient plus propre, pas plus grosse.
+### Phase 10 — Consolidation (« sommeil ») — FAIT (24/11/2026)
+- Module `memory/consolidation.py` + scheduler `consolidation_scheduler.py`
+  (lifespan FastAPI, actif seulement si flag `active` dans
+  `data/consolidation_state.json`).
+- Migration 0011 : table `consolidation_proposals` (kinds `dedup_retract`,
+  `symbol_merge`, statut pending/accepted/rejected) — HITL strict.
+- Un tour (`step`) : (1) doublons exacts de faits → propositions dédup ;
+  (2) symboles graphe non canoniques vs `norm_symbol` → propositions merge ;
+  (3) relations vues ≥ `CONSOLIDATION_MIN_SUPPORT` fois →
+  `relation_candidates` source `consolidation:generalize:N` ;
+  (4) règles causales actives sans verdict depuis `CONSOLIDATION_ERODE_DAYS`
+  → érosion `confiance` (−delta), soft-désactivation sous floor (pas de DELETE).
+- API : `GET/POST /memory/consolidation` (status, start, stop, step) +
+  proposals accept/reject. UI : `ConsolidationPanel` dans le panneau Système.
+- Tests : `tests/test_consolidation.py` (clés dédup, supports, HITL, start/stop).
+- **Critère fin :** la boucle propose / érode sans gonfler la base ; seules
+  les acceptations humaines rétractent des faits ou fusionnent des symboles.
+
+### Priorité 0 — Voix JARVIS / FRIDAY — FAIT (24/11/2026)
+- Kokoro local : profils `friday` (défaut, `ff_siwis` FR) et `jarvis`
+  (`bm_george` EN, EQ plus sombre, tempo 0.98).
+- `lang_code` déduit du préfixe de voix (`ff_` → `f`) ; nettoyage des fences
+  markdown avant synthèse.
+- `.env` / `.env.example` : `TTS_PROFILE=friday` ; banque d'écoute
+  `python -m voice.bank_samples`.
+- Multi-agent : hors scope volontaire sur machine locale.
+
+### Phase 11 — Boucle prédiction + capteurs logiciels — FAIT (24/11/2026)
+- Capteurs logiciels (`perception/sensors.py`) : `horloge`, `sindia`,
+  `session`, `reseau`, `meteo` (kill-switch `METEO_SENSOR_ENABLED`).
+- Bootstrap : `POST /perception/sensors/bootstrap` enregistre les jobs.
+- Règles `predire` : seuil `PREDICTION_MIN_CONFIANCE` (défaut 0.30).
+- Journal causal : `stats_regles` (taux de réussite) + UI CausalJournal.
+- **Critère fin :** ≥ 3 familles de capteurs ; prédictions jugées ajustent
+  la confiance ; UI expose les taux par règle.
+
+### Phase 12 — Simulateur d'état (« que se passe-t-il si… ») — FAIT (24/11/2026)
+- Module `world/simulate.py` : parse hypothèse FR (`et si le cpu dépasse 90`),
+  charge mesures + règles en lecture seule, dry-run via `declenchee`, timeline
+  + confiance agrégée, `persisted=False` toujours.
+- Intent `SIMULATE` (fast_path + correct_intent + dispatch) → tool
+  `world_simulate` ; API `POST /world/simulate` ; proxy Vite `/world`.
+- Seuil `PREDICTION_MIN_CONFIANCE` respecté en simulation ; indices graphe
+  optionnels.
+- Tests : `tests/test_world_simulate.py`.
+- **Critère fin :** « et si le CPU dépasse 90 % » → timeline sans polluer `facts`.
+
+### Phase 13 — HITL progressif (confiance → auto-accept) — FAIT (24/11/2026)
+- Migration 0012 : `relation_candidates.support` + `auto_accepted` ;
+  `causal_candidates.auto_accepted`.
+- `memory/auto_accept.py` : seuils env (`HITL_AUTO_ACCEPT`,
+  `HITL_AUTO_MIN_SUPPORT=3`, `HITL_AUTO_MIN_SOURCE=0.85`,
+  `HITL_AUTO_CAUSAL_MIN_OCC=5`, `HITL_AUTO_CAUSAL_MIN_TAUX=0.85`).
+- Propose relations : ON CONFLICT pending → incrément `support` ;
+  `consolidation:generalize:N` initialise le support à N.
+- Hooks : `create_memory` + `causality.learn.observer` + balayage en fin
+  de `consolidation.step` ; API `GET/POST /memory/auto-accept` (+ `/log`).
+- UI : badge support `×N` sur « À valider ».
+- Tests : `tests/test_auto_accept.py`.
+- **Critère fin :** candidates redondantes (support/taux) entrent sans clic
+  si source fiable et jamais rejetées ; kill switch off = 100 % manuel.
+
+### Phase 14 — État unifié monde / machine / code — FAIT (24/11/2026)
+- Module `world/state.py` : snapshot lecture seule (mesures système,
+  faits annotés, snippets passed, exploration, graphe, règles causales).
+- Provenances (`code` / `machine` / `web` / `user`…) +
+  `context_lines_for_recall` injecté dans recall + chitchat.
+- Narration recall structurée « Code : … · Machine : … · Mémoire : … ».
+- API `GET /world/state` ; UI `WorldStatePanel` dans le panneau Système.
+- Tests : `tests/test_world_state.py`.
+- **Critère fin :** recall / état exposent clairement code et machine.
+
+### Phase 15 — Contrefactuel et planification courte — FAIT (24/11/2026)
+- Module `world/plan.py` + migration 0013 `world_plans` (HITL pending/
+  accepted/rejected).
+- Intent `PLANIFY` (« prépare un plan pour… ») ; scénarios machine / code /
+  mixte ; 1–2 pas max ; simulation Phase 12 pour le volet machine.
+- API `GET/POST /world/plans` + accept/reject ; UI `WorldPlansPanel`.
+- Kill switch `WORLD_PLAN_ACTIVE` ; tests `tests/test_world_plan.py`.
+- **Critère fin :** un but machine et un but code produisent un plan
+  auditable, rien ne s'exécute sans acceptation.
 
 ### Avant tout cela
 - COMMIT : tout ce lot (Phases 6 incluses, 265 tests, spatial, UI relations)

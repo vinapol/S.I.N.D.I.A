@@ -171,5 +171,5 @@ POST /exploration/challenges/{id}/retry  # relance manuellement un exercice
 | Niveau | Nom | Statut | LLM requis | Écriture graphe | Intervention humaine |
 |--------|-----|--------|-----------|-----------------|---------------------|
 | 1 | Cartographie structurelle | **FAIT** | Non | Via `pending` | Validation candidates |
-| 2 | Exécution & rétention | À faire | Oui (coder) | Non | Kill switch + plafond |
-| 3 | Auto-extension de tools | Futur | Oui | Oui (tool registry) | Validation humaine |
+| 2 | Exécution & rétention | **FAIT** (curriculum SQL Python+TS, ~118 challenges) | Oui (coder) | Non | Kill switch + plafond journalier |
+| 3 | Assist code multi-projets HITL + git GH/GL | **FAIT** (local HITL ; remotes prêts) | Oui | Via projet actif | Validation humaine |

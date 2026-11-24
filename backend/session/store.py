@@ -118,6 +118,7 @@ def list_for_user(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
             SELECT id, user_id, title, turns, created_at, updated_at
             FROM conversations
             WHERE user_id = %s
+              AND jsonb_array_length(COALESCE(turns, '[]'::jsonb)) > 0
             ORDER BY updated_at DESC
             LIMIT %s
             """,

@@ -75,18 +75,19 @@ def save_snippet(
     except Exception as exc:
         return {"ok": False, "id": None, "error": str(exc)}
 
-    # Indexation RAG uniquement pour les snippets validés
+    # Indexation RAG uniquement pour les snippets validés (code complet)
     if verdict == "passed" and snippet_id:
         try:
             from memory.create_memory import create_memory  # noqa: PLC0415
+            lang_tag = f"lang:{(langage or 'python').lower()}"
             fact_content = (
-                f"[Snippet validé] Sujet : {sujet}. "
-                f"Description : {description} "
-                f"Code (Python) : {code[:400]}"
+                f"[Snippet validé] Langage : {langage}. Sujet : {sujet}. "
+                f"Description : {description}\n"
+                f"Code ({langage}) :\n{code}"
             )
             create_memory(
                 content=fact_content,
-                tags=["code", "snippet", sujet],
+                tags=["code", "snippet", sujet, lang_tag, str(langage or "python")],
                 user_id=user_id,
                 source=source,
                 confiance=0.95,
@@ -102,9 +103,10 @@ def list_snippets(
     user_id: str,
     sujet: str | None = None,
     verdict: str | None = "passed",
+    langage: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Liste les snippets persistés, filtrés optionnellement par sujet et verdict.
+    """Liste les snippets persistés, filtrés optionnellement par sujet/langage/verdict.
 
     Returns:
         {"ok": bool, "snippets": list[dict], "error": str | None}
@@ -121,6 +123,9 @@ def list_snippets(
             if verdict:
                 conditions.append("verdict = %s")
                 params.append(verdict)
+            if langage:
+                conditions.append("langage = %s")
+                params.append(langage)
             where = " AND ".join(conditions)
             params.append(limit)
             rows = conn.execute(
@@ -182,18 +187,95 @@ def find_matching_snippets(
     limit: int = 3,
     min_score: int = 2,
 ) -> list[dict[str, Any]]:
-    """Retrouve des snippets *passed* pertinents pour une question en langage naturel.
+    """Retrouve des snippets *passed* : RAG sémantique d'abord, lexical en secours."""
+    semantic = find_snippets_semantic(user_id, query, limit=limit)
+    if semantic:
+        return semantic
+    return find_snippets_lexical(user_id, query, limit=limit, min_score=min_score)
 
-    Score déterministe : recouvrement de tokens (query ∩ description/sujet/code).
-    """
+
+def find_snippets_semantic(
+    user_id: str,
+    query: str,
+    *,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """Recall vectoriel des faits `[Snippet validé]` puis jointure SQL."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    try:
+        from memory.recall_memory import recall_memory
+
+        out = recall_memory(
+            user_id=user_id,
+            query=q,
+            tags=["snippet", "code"],
+        )
+        facts = out.get("data") or []
+    except Exception:
+        return []
+
+    # Map description → snippet SQL
+    listed = list_snippets(user_id=user_id, verdict="passed", limit=200)
+    by_desc = {
+        str(s.get("description") or "").strip(): s
+        for s in (listed.get("snippets") or [])
+    }
+    hits: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for f in facts:
+        content = str(f.get("content") or "")
+        if "[Snippet validé]" not in content and "snippet" not in (
+            t.casefold() for t in (f.get("tags") or []) if isinstance(t, str)
+        ):
+            # encore accepter source exploration:level2
+            if f.get("source") != "exploration:level2":
+                continue
+        # extraire description après "Description :"
+        desc = ""
+        if "Description :" in content:
+            desc = content.split("Description :", 1)[1]
+            if "\nCode" in desc:
+                desc = desc.split("\nCode", 1)[0]
+            desc = desc.strip()
+        snip = by_desc.get(desc) if desc else None
+        if not snip:
+            # fallback : match partiel
+            for d, s in by_desc.items():
+                if d and d in content:
+                    snip = s
+                    break
+        if not snip:
+            continue
+        sid = str(snip.get("id"))
+        if sid in seen:
+            continue
+        seen.add(sid)
+        enriched = dict(snip)
+        enriched["_score"] = f.get("score")
+        hits.append(enriched)
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def find_snippets_lexical(
+    user_id: str,
+    query: str,
+    *,
+    limit: int = 3,
+    min_score: int = 2,
+) -> list[dict[str, Any]]:
+    """Score déterministe : recouvrement de tokens (query ∩ description/sujet/code)."""
     import re
 
     q = (query or "").casefold()
-    # Mots vides / génériques : ne doivent pas départager les snippets
     stop = {
         "montre", "donner", "donne", "affiche", "code", "fonction", "python",
         "snippet", "comment", "pour", "dans", "avec", "une", "des", "les",
         "mon", "ton", "que", "qui", "quoi", "valid", "valide", "ecris", "écris",
+        "react", "typescript",
     }
     tokens = {
         t for t in re.split(r"\W+", q) if len(t) > 2 and t not in stop
@@ -201,10 +283,9 @@ def find_matching_snippets(
     if not tokens:
         return []
 
-    # Indices utiles : noms de fonctions demandés explicitement
     def_names = set(re.findall(r"\b([a-z_][a-z0-9_]{2,})\b", q)) - stop
 
-    listed = list_snippets(user_id=user_id, verdict="passed", limit=100)
+    listed = list_snippets(user_id=user_id, verdict="passed", limit=200)
     if not listed.get("ok"):
         return []
 
@@ -218,19 +299,18 @@ def find_matching_snippets(
         desc_words = set(re.split(r"\W+", desc))
         code_words = set(re.split(r"\W+", code.casefold()))
 
-        # Description pèse plus que le corps du code (évite les faux positifs)
         score = 3 * len(tokens & desc_words) + len(tokens & code_words)
         if sujet and sujet in tokens:
             score += 2
 
-        # Bonus fort : nom de fonction explicitement demandé
         for name in def_names:
-            if re.search(rf"\bdef\s+{re.escape(name)}\b", code):
+            if re.search(rf"\bdef\s+{re.escape(name)}\b", code) or re.search(
+                rf"\bfunction\s+{re.escape(name)}\b", code
+            ):
                 score += 5
             if name in desc_words:
                 score += 2
 
-        # Bonus phrases clés
         if "occurrence" in q and "occurrence" in desc:
             score += 4
         if "aplat" in q and "aplat" in desc:
@@ -270,10 +350,11 @@ def backfill_facts(user_id: str = "moise") -> dict[str, Any]:
         try:
             from memory.create_memory import create_memory
 
+            lang = snip.get("langage") or "python"
             fact_content = (
-                f"[Snippet validé] Sujet : {snip.get('sujet')}. "
-                f"Description : {snip.get('description')} "
-                f"Code (Python) : {(snip.get('code') or '')[:400]}"
+                f"[Snippet validé] Langage : {lang}. Sujet : {snip.get('sujet')}. "
+                f"Description : {snip.get('description')}\n"
+                f"Code ({lang}) :\n{snip.get('code') or ''}"
             )
             res = create_memory(
                 content=fact_content,

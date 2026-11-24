@@ -70,19 +70,20 @@ def test_extraction_negation_et_texte_non_structure_ne_proposent_rien():
 # ---------------------------------------------------------------- proposal
 
 def test_propose_candidates_insere_et_retourne_les_ids(monkeypatch):
-    conn = FakeConn(rows=[{"id": "c1"}])
+    conn = FakeConn(rows=[{"id": "c1", "support": 1}])
     out = rc.propose_candidates(conn, "moise", "f1", "les dauphins sont des poissons")
     assert len(out) == 1
     assert out[0]["id"] == "c1"
     insert_sql, insert_params = conn.queries[0]
-    assert "relation_candidates" in insert_sql and "DO NOTHING" in insert_sql
+    assert "relation_candidates" in insert_sql and "DO UPDATE" in insert_sql
     assert insert_params[0] == "moise"
     assert insert_params[1] == "subset"
     assert insert_params[5] == "f1"
 
 
-def test_propose_candidates_doublon_ne_revient_pas(monkeypatch):
-    conn = FakeConn(rows=[])  # ON CONFLICT DO NOTHING → pas de RETURNING
+def test_propose_candidates_doublon_sans_returning(monkeypatch):
+    # WHERE statut=pending échoue (ex. ligne absente) → pas de RETURNING
+    conn = FakeConn(rows=[])
     out = rc.propose_candidates(conn, "moise", "f1", "dauphin mange poisson")
     assert out == []
 

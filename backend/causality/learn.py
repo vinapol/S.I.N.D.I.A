@@ -237,7 +237,20 @@ def _observation_interne(
         return {"ok": False, "error": str(e)}
     finally:
         conn.close()
-    return {"ok": True, "proposees": proposees}
+
+    # Phase 13 — auto-accept des corrélations très solides
+    auto_ids: list[str] = []
+    if proposees:
+        try:
+            from memory.auto_accept import try_auto_accept_causal
+
+            for p in proposees:
+                ar = try_auto_accept_causal(user_id, p["id"])
+                if ar.get("accepted"):
+                    auto_ids.append(p["id"])
+        except Exception:
+            pass
+    return {"ok": True, "proposees": proposees, "auto_accepted": auto_ids}
 
 
 # --------------------------------------------------------------------- file

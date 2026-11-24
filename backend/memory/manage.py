@@ -24,7 +24,17 @@ def list_facts(
     limit: int = 200,
     include_expired: bool = False,
     conflit: bool | None = None,
+    provenance: str | None = None,
+    q: str | None = None,
+    sort: str = "recent",
 ) -> dict:
+    """Liste les faits, annotés `provenance`, filtrables / triables.
+
+    provenance : user|code|machine|web|doc|causal|… ou moi/all
+    sort : recent (défaut) | confidence
+    """
+    from world.state import annotate_provenances
+
     conn = get_connection()
     try:
         filtre_vivant = (
@@ -36,6 +46,8 @@ def list_facts(
             """
         )
         filtre_conflit = " AND conflit" if conflit else ""
+        # Plus large si on filtre côté app (sinon on rate des « moi »)
+        fetch_limit = max(limit, 500) if (provenance or q) else limit
         rows = conn.execute(
             f"""
             SELECT id, content, tags, created_at, updated_at, user_id,
@@ -44,9 +56,40 @@ def list_facts(
             ORDER BY updated_at DESC NULLS LAST, created_at DESC
             LIMIT %s
             """,
-            (user_id, limit),
+            (user_id, fetch_limit),
         ).fetchall()
-        return {"ok": True, "data": [_iso(r) for r in rows]}
+        data = annotate_provenances([_iso(r) for r in rows])
+
+        want = (provenance or "").strip().casefold()
+        if want in {"moi", "me", "perso", "personnel"}:
+            want = "user"
+        if want and want not in {"", "all", "tout", "*"}:
+            data = [r for r in data if str(r.get("provenance") or "") == want]
+
+        query = (q or "").strip().casefold()
+        if query:
+            data = [
+                r
+                for r in data
+                if query in str(r.get("content") or "").casefold()
+                or query in str(r.get("source") or "").casefold()
+                or any(query in str(t).casefold() for t in (r.get("tags") or []))
+            ]
+
+        if (sort or "recent").casefold() in {"confidence", "confiance", "conf"}:
+            data.sort(
+                key=lambda r: (
+                    -float(r.get("confiance") or 0.0),
+                    str(r.get("updated_at") or r.get("created_at") or ""),
+                )
+            )
+        else:
+            data.sort(
+                key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""),
+                reverse=True,
+            )
+
+        return {"ok": True, "data": data[:limit], "count": len(data[:limit])}
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:

@@ -24,9 +24,15 @@ export function useMemoryState() {
   const [factsFilter, setFactsFilter] = useState<{
     includeExpired: boolean;
     onlyConflicts: boolean;
+    provenance: string;
+    q: string;
+    sort: "recent" | "confidence";
   }>({
     includeExpired: false,
     onlyConflicts: false,
+    provenance: "user", // « Moi » par défaut — souvenirs personnels
+    q: "",
+    sort: "recent",
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

@@ -27,6 +27,9 @@ export default defineConfig({
       "/sessions": { target: backendUrl, changeOrigin: true },
       "/memory": { target: backendUrl, changeOrigin: true },
       "/exploration": { target: backendUrl, changeOrigin: true },
+      "/world": { target: backendUrl, changeOrigin: true },
+      "/files": { target: backendUrl, changeOrigin: true },
+      "/assist": { target: backendUrl, changeOrigin: true },
     },
   },
 });

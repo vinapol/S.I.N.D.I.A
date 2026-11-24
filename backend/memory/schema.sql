@@ -137,6 +137,8 @@ CREATE TABLE IF NOT EXISTS relation_candidates (
         CHECK (statut IN ('pending', 'accepted', 'rejected')),
     fact_id UUID,
     source TEXT NOT NULL DEFAULT 'user',
+    support INT NOT NULL DEFAULT 1 CHECK (support >= 1),
+    auto_accepted BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TIMESTAMP
 );
@@ -144,6 +146,9 @@ CREATE INDEX IF NOT EXISTS relation_candidates_user_statut_idx
     ON relation_candidates (user_id, statut);
 CREATE UNIQUE INDEX IF NOT EXISTS relation_candidates_uniques_idx
     ON relation_candidates (user_id, kind, gauche, rel, droite, statut);
+CREATE INDEX IF NOT EXISTS relation_candidates_auto_idx
+    ON relation_candidates (user_id, auto_accepted, statut)
+    WHERE auto_accepted = TRUE;
 
 -- Migration 0004 — Phase 3 : perception (boucle capteurs)
 -- Jobs configurables (intervalle, capteur, seuils déclaratifs JSONB).
@@ -263,6 +268,7 @@ CREATE TABLE IF NOT EXISTS causal_candidates (
         CHECK (statut IN ('pending', 'accepted', 'rejected')),
     rule_id UUID,
     source TEXT NOT NULL DEFAULT 'learn:mesures',
+    auto_accepted BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TIMESTAMP
 );
@@ -270,6 +276,9 @@ CREATE INDEX IF NOT EXISTS causal_candidates_user_statut_idx
     ON causal_candidates (user_id, statut);
 CREATE UNIQUE INDEX IF NOT EXISTS causal_candidates_paire_statut_idx
     ON causal_candidates (user_id, metrique_a, metrique_b, statut);
+CREATE INDEX IF NOT EXISTS causal_candidates_auto_idx
+    ON causal_candidates (user_id, auto_accepted, statut)
+    WHERE auto_accepted = TRUE;
 
 -- Migration 0009 — Phase 8 : temps propre et événements.
 -- events = observations ponctuelles datées (anomalies capteurs, événements de
@@ -340,8 +349,83 @@ CREATE TABLE IF NOT EXISTS code_challenges (
     tentatives  INT         NOT NULL DEFAULT 0,
     snippet_id  UUID        REFERENCES code_snippets(id),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    langage     TEXT        NOT NULL DEFAULT 'python',
+    pack        TEXT        NOT NULL DEFAULT 'builtin',
+    slug        TEXT,
+    project_agnostic BOOLEAN NOT NULL DEFAULT TRUE,
+    tags        TEXT[]      NOT NULL DEFAULT '{}',
+    source_project_id UUID
 );
 
 CREATE INDEX IF NOT EXISTS idx_code_challenges_statut
     ON code_challenges (statut);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_code_challenges_slug
+    ON code_challenges (slug) WHERE slug IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS code_projects (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    root_path       TEXT NOT NULL,
+    stack           TEXT NOT NULL DEFAULT 'fullstack'
+                    CHECK (stack IN ('python', 'react', 'fullstack')),
+    targets         TEXT[] NOT NULL DEFAULT '{}',
+    test_cmd        TEXT,
+    lint_cmd        TEXT,
+    ignore_globs    TEXT[] NOT NULL DEFAULT '{}',
+    active          BOOLEAN NOT NULL DEFAULT FALSE,
+    remote_provider TEXT
+                    CHECK (remote_provider IS NULL OR remote_provider IN ('github', 'gitlab')),
+    remote_url      TEXT,
+    default_branch  TEXT NOT NULL DEFAULT 'main',
+    clone_path      TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_projects_user ON code_projects (user_id);
+
+CREATE TABLE IF NOT EXISTS code_challenge_daily (
+    user_id     TEXT NOT NULL,
+    day         DATE NOT NULL DEFAULT CURRENT_DATE,
+    count       INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
+-- Migration 0011 — Phase 10 : propositions de consolidation (HITL).
+CREATE TABLE IF NOT EXISTS consolidation_proposals (
+    id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     TEXT        NOT NULL,
+    kind        TEXT        NOT NULL
+                CHECK (kind IN ('dedup_retract', 'symbol_merge')),
+    fingerprint TEXT        NOT NULL,
+    payload     JSONB       NOT NULL DEFAULT '{}',
+    statut      TEXT        NOT NULL DEFAULT 'pending'
+                CHECK (statut IN ('pending', 'accepted', 'rejected')),
+    source      TEXT        NOT NULL DEFAULT 'consolidation',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, fingerprint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_consolidation_proposals_user_statut
+    ON consolidation_proposals (user_id, statut);
+
+-- Migration 0013 — Phase 15 : plans courts HITL
+CREATE TABLE IF NOT EXISTS world_plans (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    scenario TEXT NOT NULL DEFAULT 'organisation'
+        CHECK (scenario IN ('machine', 'code', 'mixte', 'organisation', 'mail', 'prospection')),
+    steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+    simulation JSONB,
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'accepted', 'rejected', 'executed')),
+    source TEXT NOT NULL DEFAULT 'plan:v1',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS world_plans_user_statut_idx
+    ON world_plans (user_id, statut, created_at DESC);

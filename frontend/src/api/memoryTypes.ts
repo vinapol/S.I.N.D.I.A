@@ -6,6 +6,7 @@ export type Fact = {
   updated_at?: string;
   conflit?: boolean;
   source?: string;
+  provenance?: string;
   confiance?: number;
   valid_from?: string;
   valid_until?: string | null;

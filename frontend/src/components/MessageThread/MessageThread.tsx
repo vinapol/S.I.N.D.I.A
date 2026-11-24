@@ -3,9 +3,13 @@ import type { Msg } from "../../types/chat";
 import { MessageBubble } from "../MessageBubble/MessageBubble";
 import "./MessageThread.css";
 
-type Props = { messages: Msg[]; loading: boolean };
+type Props = {
+  messages: Msg[];
+  loading: boolean;
+  onMailExchange?: (ex: { userText: string; reply: string }) => void;
+};
 
-export function MessageThread({ messages, loading }: Props) {
+export function MessageThread({ messages, loading, onMailExchange }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -14,7 +18,11 @@ export function MessageThread({ messages, loading }: Props) {
   return (
     <main className="thread" aria-live="polite">
       {messages.map((msg) => (
-        <MessageBubble key={msg.id} msg={msg} />
+        <MessageBubble
+          key={msg.id}
+          msg={msg}
+          onMailExchange={onMailExchange}
+        />
       ))}
       {loading ? (
         <MessageBubble

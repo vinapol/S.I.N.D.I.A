@@ -1,0 +1,33 @@
+export type WorldPlan = {
+  id: string;
+  goal: string;
+  scenario: string;
+  steps: Array<{ kind?: string; label?: string; confiance?: number }>;
+  statut: string;
+  created_at?: string;
+};
+
+export async function listWorldPlans(
+  userId = "moise",
+  statut = "pending",
+): Promise<{ ok: boolean; data?: WorldPlan[]; error?: string }> {
+  const res = await fetch(
+    `/world/plans?user_id=${encodeURIComponent(userId)}&statut=${statut}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function decideWorldPlan(
+  id: string,
+  accept: boolean,
+  userId = "moise",
+) {
+  const action = accept ? "accept" : "reject";
+  const res = await fetch(
+    `/world/plans/${encodeURIComponent(id)}/${action}?user_id=${encodeURIComponent(userId)}`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}

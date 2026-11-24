@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createSession } from "../api/index";
+import { newSessionId } from "../session";
 import type { SidebarTab } from "../types/chat";
 import type { Msg } from "../types/chat";
 
@@ -18,9 +18,8 @@ export function useAppNav(o: Opts) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   async function onNewChat() {
-    const res = await createSession();
-    if (!res.ok || !res.data?.id) return;
-    o.adopt(res.data.id);
+    // Brouillon local uniquement — la ligne Postgres n'apparaît qu'au 1er message.
+    o.adopt(newSessionId());
     o.setMessages([]);
     o.setPendingFile(null);
     o.setInput("");

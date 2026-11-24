@@ -207,3 +207,53 @@
   color: inherit;
   opacity: 0.8;
 }
+
+/* Onglets — panneau Système découpé */
+.sys-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0 0 0.65rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.sys-tab {
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 0.35rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sys-tab:hover {
+  color: var(--ink);
+}
+
+.sys-tab.active {
+  color: var(--ink);
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--line) 28%, transparent);
+}
+
+.sys-tab-body {
+  min-height: 8rem;
+}
+
+.sys-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sys-section-title {
+  margin: 0.15rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}

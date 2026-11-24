@@ -13,6 +13,7 @@ type Props = {
   pendingFile: File | null;
   setPendingFile: (f: File | null) => void;
   onSubmit: (e: FormEvent) => void;
+  onMailExchange?: (ex: { userText: string; reply: string }) => void;
 };
 
 export function ChatView(p: Props) {
@@ -23,7 +24,11 @@ export function ChatView(p: Props) {
           session {p.sessionId.slice(0, 8)}
         </p>
       </header>
-      <MessageThread messages={p.messages} loading={p.loading} />
+      <MessageThread
+        messages={p.messages}
+        loading={p.loading}
+        onMailExchange={p.onMailExchange}
+      />
       <ChatComposer
         input={p.input}
         setInput={p.setInput}

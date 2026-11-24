@@ -22,7 +22,17 @@ async def exploration_loop() -> None:
     while True:
         try:
             if engine.is_active():
-                await asyncio.to_thread(engine.step)
+                # Priorité aux liens web pending, sinon fichiers locaux
+                st = engine._load_state()
+                web_pending = sum(
+                    1
+                    for e in (st.get("web_links") or [])
+                    if e.get("statut") == "pending"
+                )
+                if web_pending:
+                    await asyncio.to_thread(engine.step_web)
+                else:
+                    await asyncio.to_thread(engine.step)
             if engine.is_level2_active():
                 await asyncio.to_thread(engine.step_challenge)
         except asyncio.CancelledError:

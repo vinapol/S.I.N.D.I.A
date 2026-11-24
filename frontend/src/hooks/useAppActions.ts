@@ -1,6 +1,7 @@
 import { useState, type MouseEvent } from "react";
-import { createSession, deleteDocument, deleteSession } from "../api/index";
+import { deleteDocument, deleteSession } from "../api/index";
 import type { DocumentDetail } from "../api/documents";
+import { newSessionId } from "../session";
 
 type Opts = {
   sessionId: string;
@@ -35,11 +36,8 @@ export function useAppActions(o: Opts) {
       if (p.kind === "session") {
         await deleteSession(p.id);
         if (p.id === o.sessionId) {
-          const res = await createSession();
-          if (res.ok && res.data?.id) {
-            o.adopt(res.data.id);
-            o.setMessages([]);
-          }
+          o.adopt(newSessionId());
+          o.setMessages([]);
         }
         await o.refresh();
       } else {

@@ -1,0 +1,604 @@
+[
+  {
+    "slug": "ts-sum",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export a function `sum(a: number, b: number): number` that returns a+b.",
+    "assertions": "assert(sum(1, 2) === 3);\nassert(sum(-1, 1) === 0);\nassert(sum(0, 0) === 0);",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-clamp",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `clamp(x, lo, hi)` number bounded in [lo, hi].",
+    "assertions": "assert(clamp(5, 0, 10) === 5);\nassert(clamp(-1, 0, 10) === 0);\nassert(clamp(99, 0, 10) === 10);",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-unique",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `unique(arr)` preserving first-seen order.",
+    "assertions": "assert(JSON.stringify(unique([1, 2, 1, 3])) === JSON.stringify([1, 2, 3]));\nassert(JSON.stringify(unique([])) === '[]');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-group-by",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `groupBy(arr, keyFn)` → Record<string, typeof arr>.",
+    "assertions": "const g = groupBy(['a', 'bb', 'c'], s => String(s.length));\nassert(JSON.stringify(g['1']) === JSON.stringify(['a', 'c']));\nassert(JSON.stringify(g['2']) === JSON.stringify(['bb']));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-debounce-fn",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `once(fn)` that calls fn only on first invocation and returns cached result afterwards.",
+    "assertions": "let n = 0;\nconst f = once(() => { n += 1; return n; });\nassert(f() === 1);\nassert(f() === 1);\nassert(n === 1);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-pick",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `pick(obj, keys)` shallow pick.",
+    "assertions": "assert(JSON.stringify(pick({a:1,b:2,c:3}, ['a','c'])) === JSON.stringify({a:1,c:3}));\nassert(JSON.stringify(pick({}, ['x'])) === '{}');",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-omit",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `omit(obj, keys)` shallow omit.",
+    "assertions": "assert(JSON.stringify(omit({a:1,b:2}, ['a'])) === JSON.stringify({b:2}));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-deep-equal",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `deepEqual(a, b)` deep equality for JSON-like values.",
+    "assertions": "assert(deepEqual({a:[1]}, {a:[1]}) === true);\nassert(deepEqual({a:1}, {a:2}) === false);\nassert(deepEqual(null, null) === true);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-format-date",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `formatISODate(d: Date)` → 'YYYY-MM-DD' UTC.",
+    "assertions": "assert(formatISODate(new Date(Date.UTC(2026, 10, 24))) === '2026-11-24');",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-parse-query",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `parseQuery(qs)` parse 'a=1&b=2' (no ?) into Record<string,string>.",
+    "assertions": "assert(JSON.stringify(parseQuery('a=1&b=2')) === JSON.stringify({a:'1',b:'2'}));\nassert(JSON.stringify(parseQuery('')) === '{}');",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-classnames",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `cx(...parts)` join truthy string parts with space.",
+    "assertions": "assert(cx('a', false && 'b', 'c') === 'a c');\nassert(cx() === '');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-range",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `range(n)` → [0..n-1].",
+    "assertions": "assert(JSON.stringify(range(3)) === JSON.stringify([0,1,2]));\nassert(JSON.stringify(range(0)) === '[]');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-chunk",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `chunk(arr, size)`.",
+    "assertions": "assert(JSON.stringify(chunk([1,2,3,4,5], 2)) === JSON.stringify([[1,2],[3,4],[5]]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-memoize",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `memoize(fn)` for unary string/number args.",
+    "assertions": "let calls = 0;\nconst f = memoize((x) => { calls++; return x * 2; });\nassert(f(2) === 4);\nassert(f(2) === 4);\nassert(calls === 1);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-safe-json",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `safeJsonParse(s, fallback)` returns parsed or fallback.",
+    "assertions": "assert(safeJsonParse('{\"a\":1}', null).a === 1);\nassert(safeJsonParse('nope', 42) === 42);",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-is-plain-object",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `isPlainObject(v)` true for plain objects only (not arrays/null).",
+    "assertions": "assert(isPlainObject({}) === true);\nassert(isPlainObject([]) === false);\nassert(isPlainObject(null) === false);",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-capitalize",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `capitalize(s)`.",
+    "assertions": "assert(capitalize('hello') === 'Hello');\nassert(capitalize('') === '');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-truncate",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `truncate(s, max)` add '…' if longer than max (max>=1).",
+    "assertions": "assert(truncate('hello', 5) === 'hello');\nassert(truncate('hello world', 5) === 'hello…');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-array-move",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `arrayMove(arr, from, to)` immutable move.",
+    "assertions": "assert(JSON.stringify(arrayMove([1,2,3,4], 0, 2)) === JSON.stringify([2,3,1,4]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-diff-keys",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `diffKeys(a, b)` keys where a[k] !== b[k] (shallow).",
+    "assertions": "const d = diffKeys({a:1,b:2}, {a:1,b:3,c:4}).sort();\nassert(JSON.stringify(d) === JSON.stringify(['b','c']));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-pipeline",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `pipe(x, ...fns)` left-to-right function pipeline.",
+    "assertions": "assert(pipe(1, x => x + 1, x => x * 2) === 4);",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-retry-sync",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `retrySync(fn, n)` retry fn up to n times until no throw.",
+    "assertions": "let i = 0;\nconst r = retrySync(() => { i++; if (i < 3) throw new Error('x'); return 'ok'; }, 5);\nassert(r === 'ok');\nassert(i === 3);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-slugify",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `slugify(s)` lower, spaces to '-', strip non alnum/- .",
+    "assertions": "assert(slugify('Hello World!') === 'hello-world');",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-get-path",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `getPath(obj, path)` path 'a.b.0' ; undefined if missing.",
+    "assertions": "assert(getPath({a:{b:[9]}}, 'a.b.0') === 9);\nassert(getPath({}, 'a') === undefined);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-set-path",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 3,
+    "pack": "react-core",
+    "description": "Export `setPath(obj, path, value)` immutable set nested path creating objects.",
+    "assertions": "const o = setPath({}, 'a.b', 1);\nassert(o.a.b === 1);",
+    "tags": [
+      "utils",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-intersperse",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `intersperse(arr, sep)` insert sep between elements.",
+    "assertions": "assert(JSON.stringify(intersperse([1,2,3], 0)) === JSON.stringify([1,0,2,0,3]));\nassert(JSON.stringify(intersperse([], 0)) === '[]');",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-partition",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `partition(arr, pred)` → [pass, fail].",
+    "assertions": "const [a,b] = partition([1,2,3,4], x => x % 2 === 0);\nassert(JSON.stringify(a) === JSON.stringify([2,4]));\nassert(JSON.stringify(b) === JSON.stringify([1,3]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-compact",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `compact(arr)` remove null/undefined.",
+    "assertions": "assert(JSON.stringify(compact([1,null,2,undefined])) === JSON.stringify([1,2]));",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-last",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `last(arr)` last element or undefined.",
+    "assertions": "assert(last([1,2,3]) === 3);\nassert(last([]) === undefined);",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-nth",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `nth(arr, i)` support negative index.",
+    "assertions": "assert(nth([1,2,3], -1) === 3);\nassert(nth([1,2,3], 0) === 1);",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-sort-by",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `sortBy(arr, keyFn)` immutable ascending sort by key.",
+    "assertions": "assert(JSON.stringify(sortBy([{n:2},{n:1}], x => x.n)) === JSON.stringify([{n:1},{n:2}]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-uniq-by",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `uniqBy(arr, keyFn)`.",
+    "assertions": "assert(JSON.stringify(uniqBy([{id:1},{id:1},{id:2}], x => x.id)) === JSON.stringify([{id:1},{id:2}]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-delay-promise",
+    "langage": "typescript",
+    "sujet": "async",
+    "difficulte": 3,
+    "pack": "react-async",
+    "description": "Export async `sleep(ms)` that resolves after ms (use short ms in tests).",
+    "assertions": "const t0 = Date.now();\nawait sleep(20);\nassert(Date.now() - t0 >= 15);",
+    "tags": [
+      "async",
+      "d3"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-map-values",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `mapValues(obj, fn)`.",
+    "assertions": "assert(JSON.stringify(mapValues({a:1,b:2}, v => v*2)) === JSON.stringify({a:2,b:2}));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-invert",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `invert(obj)` swap keys/values (values must be strings).",
+    "assertions": "assert(JSON.stringify(invert({a:'1',b:'2'})) === JSON.stringify({'1':'a','2':'b'}));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-ensure-array",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `ensureArray(v)` wrap non-array in array.",
+    "assertions": "assert(JSON.stringify(ensureArray(1)) === JSON.stringify([1]));\nassert(JSON.stringify(ensureArray([1])) === JSON.stringify([1]));",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-truthy-count",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `countTruthy(arr)`.",
+    "assertions": "assert(countTruthy([0,1,false,'',2]) === 2);",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-merge-shallow",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `merge(a, b)` shallow merge objects.",
+    "assertions": "assert(JSON.stringify(merge({a:1},{a:2,b:3})) === JSON.stringify({a:2,b:3}));",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-flatten1",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `flatten1(arr)` flatten one level.",
+    "assertions": "assert(JSON.stringify(flatten1([[1],[2,3]])) === JSON.stringify([1,2,3]));",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-includes-all",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `includesAll(arr, subset)`.",
+    "assertions": "assert(includesAll([1,2,3], [1,3]) === true);\nassert(includesAll([1,2], [1,4]) === false);",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-zip",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `zip(a, b)` pairs until shortest length.",
+    "assertions": "assert(JSON.stringify(zip([1,2], ['a','b','c'])) === JSON.stringify([[1,'a'],[2,'b']]));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-object-entries-map",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 2,
+    "pack": "react-core",
+    "description": "Export `fromEntries(entries)` like Object.fromEntries.",
+    "assertions": "assert(JSON.stringify(fromEntries([['a',1],['b',2]])) === JSON.stringify({a:1,b:2}));",
+    "tags": [
+      "utils",
+      "d2"
+    ],
+    "project_agnostic": true
+  },
+  {
+    "slug": "ts-pad",
+    "langage": "typescript",
+    "sujet": "utils",
+    "difficulte": 1,
+    "pack": "react-core",
+    "description": "Export `padStart(s, len, ch)` simple pad (ch length 1).",
+    "assertions": "assert(padStart('5', 3, '0') === '005');\nassert(padStart('hi', 2, '0') === 'hi');",
+    "tags": [
+      "utils",
+      "d1"
+    ],
+    "project_agnostic": true
+  }
+]

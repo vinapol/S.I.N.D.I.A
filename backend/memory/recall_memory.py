@@ -41,6 +41,39 @@ def _evenements_rescents(user_id: str, limit: int = 20) -> list[dict]:
     ]
 
 
+_STOP_FR = {
+    "quel",
+    "quelle",
+    "quels",
+    "quelles",
+    "est",
+    "sont",
+    "mon",
+    "ma",
+    "mes",
+    "ton",
+    "ta",
+    "tes",
+    "son",
+    "sa",
+    "ses",
+    "comment",
+    "quoi",
+    "donc",
+    "pour",
+    "avec",
+    "dans",
+    "plus",
+    "tout",
+    "tous",
+    "une",
+    "des",
+    "les",
+    "qui",
+    "que",
+}
+
+
 def _sql_recall(
     user_id: str,
     tags: list[str] | None,
@@ -58,8 +91,33 @@ def _sql_recall(
         sql += " AND tags && %s"
         params.append(tags)
     if query:
-        sql += " AND content ILIKE %s"
-        params.append(f"%{query}%")
+        tokens = [
+            t
+            for t in re.split(r"\W+", query.casefold())
+            if len(t) > 2 and t not in _STOP_FR
+        ]
+        # Identité : forcer le rappel des tags dédiés
+        identity = any(
+            t in {"nom", "appelle", "prenom", "prénom", "identite", "identité"}
+            for t in tokens
+        ) or bool(re.search(r"(?i)\b(nom|appelle|pr[eé]nom|identit)", query or ""))
+        if identity:
+            sql += " AND (tags && %s OR content ILIKE %s OR content ILIKE %s OR content ILIKE %s)"
+            params.extend(
+                (
+                    ["identité", "nom", "prénom"],
+                    "%appelle%",
+                    "%prénom%",
+                    "%identité%",
+                )
+            )
+        elif tokens:
+            clauses = " OR ".join(["content ILIKE %s"] * len(tokens[:6]))
+            sql += f" AND ({clauses})"
+            params.extend(f"%{t}%" for t in tokens[:6])
+        else:
+            sql += " AND content ILIKE %s"
+            params.append(f"%{query}%")
     sql += " ORDER BY created_at DESC LIMIT 50"
     try:
         rows = conn.execute(sql, params).fetchall()
@@ -72,19 +130,52 @@ def _rerank(rows: list[dict], query: str) -> list[dict]:
     q = (query or "").casefold()
     tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
 
+    identity_q = any(
+        t in q for t in ("nom", "appelle", "prénom", "prenom", "identité", "identite")
+    )
+
     def key(row: dict) -> float:
         content = (row.get("content") or "").casefold()
+        source = str(row.get("source") or "").casefold()
+        tags = {str(t).casefold() for t in (row.get("tags") or [])}
         score = float(row.get("score") or 0.0)
         score += sum(0.12 for t in tokens if t in content)
         # indices forts pour identité / sport
-        if any(t in q for t in ("nom", "appelle")) and (
-            "appelle" in content or "nom" in content
+        if identity_q and (
+            "identité" in content
+            or "identite" in content
+            or "on m'appelle" in content
+            or "je m'appelle" in content
+            or "1er prénom" in content
+            or "2ème prénom" in content
+            or "2eme prenom" in content
+            or tags.intersection({"identité", "identite", "nom", "prénom", "prenom"})
+            or "techer" in content
         ):
-            score += 0.35
+            score += 0.55
+            if source in {"user", "sql"} or source.startswith("user"):
+                score += 0.25
+        elif identity_q and (
+            source.startswith("code:") or source.startswith("exploration")
+        ):
+            # Évite « Appelle Ollama… » qui vole le top sur « comment je m'appelle »
+            score -= 0.4
         if "sport" in q and any(
             w in content for w in ("sport", "basket", "foot", "yoga", "tennis")
         ):
             score += 0.25
+        # Boost projet actif (faits tagués project:<id>)
+        try:
+            from session.projects import get_active_project
+
+            proj = get_active_project(str(row.get("user_id") or "moise"))
+            if proj and f"project:{proj['id']}" in tags:
+                score += 0.35
+        except Exception:
+            pass
+        if "snippet" in tags or source == "exploration:level2":
+            if any(t in q for t in ("code", "fonction", "snippet", "montre")):
+                score += 0.2
         return score
 
     return sorted(rows, key=key, reverse=True)
@@ -174,8 +265,21 @@ def recall_memory(
 
             merged = _rerank(list(fusion), query)
             merged = filter_winners(merged)
+            # Phase 14 — contexte machine/code + provenances
+            try:
+                from world.state import context_lines_for_recall, group_by_provenance
+
+                merged = list(merged) + context_lines_for_recall(user_id, query)
+                by_prov = group_by_provenance(merged)
+            except Exception:
+                by_prov = {}
             if merged:
-                return {"ok": True, "data": merged, "mode": "rag"}
+                return {
+                    "ok": True,
+                    "data": merged,
+                    "mode": "rag",
+                    "by_provenance": {k: len(v) for k, v in by_prov.items()},
+                }
         except Exception as e:
             rag_error = str(e)
 
@@ -183,7 +287,19 @@ def recall_memory(
         rows = filter_winners(
             _sql_recall(user_id, tags, query) + _evenements_rescents(user_id)
         )
-        out: dict = {"ok": True, "data": rows, "mode": "sql"}
+        try:
+            from world.state import context_lines_for_recall, group_by_provenance
+
+            rows = list(rows) + context_lines_for_recall(user_id, query)
+            by_prov = group_by_provenance(rows)
+        except Exception:
+            by_prov = {}
+        out: dict = {
+            "ok": True,
+            "data": rows,
+            "mode": "sql",
+            "by_provenance": {k: len(v) for k, v in by_prov.items()},
+        }
         if rag_error:
             out["rag_warning"] = rag_error
         return out

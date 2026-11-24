@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 from datetime import datetime, timedelta
 
 from causality.clock import Horloge, HorlogeReelle
@@ -17,6 +18,9 @@ from db import get_connection
 # Ajustement de confiance par verdict de prédiction (borné [0, 1])
 DELTA_VERDICT = {"correcte": +0.05, "fausse": -0.15}
 DELTA_INDETERMINE = 0.0
+
+# Phase 11 : ne déclencher les règles `predire` qu'au-dessus de ce seuil.
+PREDICTION_MIN_CONFIANCE = float(os.getenv("PREDICTION_MIN_CONFIANCE", "0.30"))
 
 # Outils exécutables d'office par une règle : lecture/consultation (aucun
 # effet hors SINDIA). Tout le reste passe par la file d'actions, sauf si le
@@ -232,6 +236,12 @@ def evaluer(
 
         for regle in regles or []:
             regle = dict(regle)
+            # Phase 11 : les prédictions ne partent que si la règle est assez fiable.
+            if (
+                regle.get("action_kind") == "predire"
+                and float(regle.get("confiance") or 0.0) < PREDICTION_MIN_CONFIANCE
+            ):
+                continue
             dernieres = conn.execute(
                 """
                 SELECT anomalie FROM mesures
@@ -532,8 +542,54 @@ def upsert_approbation(user_id: str, tool_name: str, approuve: bool) -> dict:
 
 # ---------------------------------------------------------------- journal
 
+def stats_regles(user_id: str) -> list[dict]:
+    """Taux de réussite des prédictions par règle (Phase 11 journal UI)."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT r.id::text AS rule_id,
+                   r.metrique,
+                   r.confiance,
+                   r.active,
+                   COUNT(p.id) FILTER (WHERE p.verdict IS NOT NULL) AS jugees,
+                   COUNT(p.id) FILTER (WHERE p.verdict = 'correcte') AS correctes,
+                   COUNT(p.id) FILTER (WHERE p.verdict = 'fausse') AS fausses,
+                   COUNT(p.id) FILTER (WHERE p.verdict IS NULL) AS en_attente
+            FROM causal_rules r
+            LEFT JOIN predictions p ON p.rule_id = r.id AND p.user_id = r.user_id
+            WHERE r.user_id = %s
+            GROUP BY r.id, r.metrique, r.confiance, r.active
+            ORDER BY r.confiance DESC
+            """,
+            (user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows or []:
+        d = dict(r) if not isinstance(r, dict) else dict(r)
+        jugees = int(d.get("jugees") or 0)
+        correctes = int(d.get("correctes") or 0)
+        taux = round(correctes / jugees, 3) if jugees else None
+        out.append(
+            {
+                "rule_id": str(d["rule_id"]),
+                "metrique": d.get("metrique"),
+                "confiance": round(float(d.get("confiance") or 0.0), 3),
+                "active": bool(d.get("active")),
+                "jugees": jugees,
+                "correctes": correctes,
+                "fausses": int(d.get("fausses") or 0),
+                "en_attente": int(d.get("en_attente") or 0),
+                "taux_reussite": taux,
+            }
+        )
+    return out
+
+
 def journal(user_id: str) -> dict:
-    """Journal causal : règles (avec confiance), prédictions, actions."""
+    """Journal causal : règles (avec confiance), prédictions, actions, stats."""
     conn = get_connection()
     try:
         regles = conn.execute(
@@ -567,6 +623,10 @@ def journal(user_id: str) -> dict:
             "regles": [_regle_iso(r) for r in regles or []],
             "predictions": [_prediction_iso(p) for p in predictions or []],
             "actions": [_action_iso(a) for a in actions or []],
+            "stats_regles": stats_regles(user_id),
+            "prediction_min_confiance": PREDICTION_MIN_CONFIANCE,
+            "causal_learn_active": os.getenv("CAUSAL_LEARN_ACTIVE", "1")
+            not in ("", "0", "false", "False"),
         },
     }
 

@@ -51,6 +51,26 @@ def journal_causal(user_id: str = "") -> dict:
     return _causal_journal(user_id=user_id or "moise")
 
 
+def world_simulate(
+    user_id: str = "",
+    text: str | None = None,
+    hypothesis: dict | None = None,
+    horizon_s: int | None = None,
+) -> dict:
+    """Phase 12 — simulation « et si… » sans écriture mémoire."""
+    from world.simulate import format_simulation_reply, simulate
+
+    res = simulate(
+        user_id=user_id or "moise",
+        hypothesis=hypothesis,
+        text=text,
+        horizon_s=horizon_s,
+    )
+    out = dict(res)
+    out["reply"] = format_simulation_reply(res)
+    return out
+
+
 from tools.inference_tools import (
     assert_instance,
     assert_negative,
@@ -108,6 +128,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "mcp_call": mcp_call,
     "system_stats": system_stats,
     "journal_causal": journal_causal,
+    "world_simulate": world_simulate,
 }
 
 
@@ -158,6 +179,7 @@ TOOL_META: dict[str, str] = {
     "mcp_call": "Exécuter un outil d'un serveur MCP",
     "system_stats": "État de la machine (CPU, RAM, disque, charge)",
     "journal_causal": "Journal causal — règles, prédictions (verdict), actions en attente",
+    "world_simulate": "Simuler une hypothèse (et si…) sans écrire en mémoire",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")

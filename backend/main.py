@@ -44,12 +44,13 @@ from session.history import (
     get_history,
     list_conversations,
 )
-from session import store as session_store
 from tools.inference_tools import derive_graph
 from contextlib import asynccontextmanager
 from perception import engine as perception_engine
 from perception import scheduler as perception_scheduler
 from exploration import scheduler as exploration_scheduler
+from memory import consolidation as consolidation_engine
+from memory import consolidation_scheduler
 from voice.tts import OUTPUT_DIR as TTS_OUTPUT_DIR, resolve_audio_path, speak
 from tools.registry import set_enabled, tool_catalog
 from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, mcp_servers
@@ -62,7 +63,10 @@ async def _lifespan(app: FastAPI):
     perception_scheduler.start()
     # Niveau 1 : boucle d'errance et d'exploration autonome de code
     exploration_scheduler.start()
+    # Phase 10 : consolidation (« sommeil »)
+    consolidation_scheduler.start()
     yield
+    consolidation_scheduler.stop()
     exploration_scheduler.stop()
     perception_scheduler.stop()
 
@@ -190,7 +194,8 @@ def health():
 
 @app.post("/chat")
 def chat(body: ChatRequest):
-    session_store.ensure(body.session_id, user_id=body.user_id)
+    # Pas d'ensure ici : une conversation vide ne doit pas apparaître
+    # tant qu'aucun tour n'est enregistré (append_turn s'en charge).
     history = get_history(body.session_id)
 
     parsed = parse(body.message, user_id=body.user_id)
@@ -255,6 +260,336 @@ def tts_audio(filename: str):
     )
 
 
+class FileWriteBody(BaseModel):
+    user_id: str = Field(default="moise")
+    path: str
+    content: str
+    append: bool = False
+
+
+@app.post("/files/write")
+def files_write(body: FileWriteBody):
+    """Écrit un fichier local (HITL depuis l'éditeur de code du chat)."""
+    from tools.file_ops import create_file
+
+    return create_file(
+        user_id=body.user_id,
+        path=body.path,
+        content=body.content,
+        append=body.append,
+    )
+
+
+@app.get("/assist/themes")
+def assist_themes():
+    """Playbooks métier (organisation, mail, prospection)."""
+    from session.themes import themes_status
+
+    return themes_status()
+
+
+@app.post("/assist/themes/apply")
+def assist_themes_apply(user_id: str = "moise"):
+    """Applique les sujets d'errance métier au moteur d'exploration."""
+    from session.themes import apply_themes_to_exploration
+
+    return apply_themes_to_exploration(user_id)
+
+
+class MailSendBody(BaseModel):
+    user_id: str = "moise"
+    to: str | None = None
+    subject: str | None = None
+    body: str | None = None
+    panel: str | None = None  # texte brut du panneau brouillon
+
+
+@app.post("/assist/mail/send")
+def assist_mail_send(body: MailSendBody):
+    """Envoi HITL depuis le bouton Envoyer (prend en compte les edits du panneau)."""
+    from session.assist import confirm_mail_send, parse_draft_panel
+
+    to, subject, content = body.to, body.subject, body.body
+    if body.panel:
+        parsed = parse_draft_panel(body.panel)
+        to = to or parsed.get("to") or None
+        subject = subject if subject is not None else parsed.get("subject")
+        content = content if content is not None else parsed.get("body")
+    return confirm_mail_send(
+        user_id=body.user_id,
+        to=to,
+        subject=subject,
+        body=content,
+    )
+
+
+@app.get("/assist/mail/threads")
+def assist_mail_threads(user_id: str = "moise", statut: str | None = None, limit: int = 30):
+    from memory.mail_threads import list_threads
+
+    return list_threads(user_id, statut=statut, limit=limit)
+
+
+@app.get("/assist/mail/relances")
+def assist_mail_relances(user_id: str = "moise", limit: int = 20):
+    """Relances dues selon l'horloge propre (SINDIA_NOW / maintenant)."""
+    from memory.mail_threads import due_relances
+
+    return due_relances(user_id, limit=limit)
+
+
+@app.post("/assist/mail/sync")
+def assist_mail_sync(user_id: str = "moise"):
+    """Détecte les réponses Gmail sur les fils suivis → statut replied."""
+    from memory.mail_threads import sync_replies
+
+    return sync_replies(user_id)
+
+
+class MailThreadAction(BaseModel):
+    user_id: str = "moise"
+    days: int = 2
+
+
+@app.post("/assist/mail/threads/{thread_id}/snooze")
+def assist_mail_snooze(thread_id: str, body: MailThreadAction):
+    from memory.mail_threads import snooze
+
+    return snooze(body.user_id, thread_id, days=body.days)
+
+
+@app.post("/assist/mail/threads/{thread_id}/close")
+def assist_mail_close(thread_id: str, user_id: str = "moise"):
+    from memory.mail_threads import close_thread
+
+    return close_thread(user_id, thread_id)
+
+
+# --- Multi-projets + code HITL + git remotes ---
+
+
+class ProjectBody(BaseModel):
+    user_id: str = "moise"
+    name: str
+    root_path: str
+    stack: str = "fullstack"
+    targets: list[str] | None = None
+    test_cmd: str | None = None
+    lint_cmd: str | None = None
+    ignore_globs: list[str] | None = None
+    remote_provider: str | None = None
+    remote_url: str | None = None
+    default_branch: str = "main"
+    activate: bool = False
+
+
+@app.get("/assist/projects")
+def assist_projects_list(user_id: str = "moise"):
+    from session.projects import default_sindia_project, list_projects
+
+    default_sindia_project(user_id)
+    return list_projects(user_id)
+
+
+@app.post("/assist/projects")
+def assist_projects_create(body: ProjectBody):
+    from session.projects import create_project
+
+    return create_project(
+        user_id=body.user_id,
+        name=body.name,
+        root_path=body.root_path,
+        stack=body.stack,
+        targets=body.targets,
+        test_cmd=body.test_cmd,
+        lint_cmd=body.lint_cmd,
+        ignore_globs=body.ignore_globs,
+        remote_provider=body.remote_provider,
+        remote_url=body.remote_url,
+        default_branch=body.default_branch,
+        activate=body.activate,
+    )
+
+
+@app.post("/assist/projects/{project_id}/activate")
+def assist_projects_activate(project_id: str, user_id: str = "moise"):
+    from session.projects import activate_project
+
+    return activate_project(user_id, project_id)
+
+
+@app.delete("/assist/projects/{project_id}")
+def assist_projects_delete(project_id: str, user_id: str = "moise"):
+    from session.projects import delete_project
+
+    return delete_project(user_id, project_id)
+
+
+class CodeApplyBody(BaseModel):
+    user_id: str = "moise"
+    path: str | None = None
+    content: str | None = None
+    message: str = ""
+
+
+@app.post("/assist/code/propose")
+def assist_code_propose(body: CodeApplyBody):
+    from session.code_edit import propose_edit
+
+    return propose_edit(
+        body.user_id, body.message or "patch", path=body.path, content=body.content
+    )
+
+
+@app.post("/assist/code/compose")
+def assist_code_compose(body: CodeApplyBody):
+    """Plan → snippets → squelette HITL (assemblage)."""
+    from session.code_compose import compose_proposal
+
+    return compose_proposal(
+        body.user_id, body.message or "compose", path=body.path
+    )
+
+
+@app.post("/assist/code/compose/retry")
+def assist_code_compose_retry(user_id: str = "moise"):
+    from session.code_compose import retry_compose_after_tests
+
+    return retry_compose_after_tests(user_id)
+
+
+@app.post("/assist/code/apply-test")
+def assist_code_apply_test(user_id: str = "moise"):
+    from session.code_compose import apply_and_test
+
+    return apply_and_test(user_id)
+
+
+@app.post("/assist/code/apply")
+def assist_code_apply(user_id: str = "moise"):
+    from session.code_edit import apply_pending
+
+    return apply_pending(user_id)
+
+
+@app.post("/assist/code/discard")
+def assist_code_discard(user_id: str = "moise"):
+    from session.code_edit import discard_pending
+
+    return discard_pending(user_id)
+
+
+@app.post("/assist/code/test")
+def assist_code_test(user_id: str = "moise"):
+    from session.code_edit import run_project_tests
+
+    return run_project_tests(user_id)
+
+
+class GitTokenBody(BaseModel):
+    provider: str  # github | gitlab
+    token: str
+
+
+@app.get("/assist/git/status")
+def assist_git_status():
+    from session.git_remote import token_status
+
+    return token_status()
+
+
+@app.post("/assist/git/token")
+def assist_git_token(body: GitTokenBody):
+    from session.git_remote import set_token
+
+    return set_token(body.provider, body.token)
+
+
+@app.get("/assist/git/repos")
+def assist_git_repos(provider: str = "github", limit: int = 30):
+    from session.git_remote import list_repos
+
+    return list_repos(provider, limit=limit)
+
+
+class GitCloneBody(BaseModel):
+    provider: str
+    clone_url: str
+    name: str | None = None
+    user_id: str = "moise"
+    default_branch: str = "main"
+    activate: bool = True
+
+
+@app.post("/assist/git/clone")
+def assist_git_clone(body: GitCloneBody):
+    from session.git_remote import clone_repo
+
+    return clone_repo(
+        body.provider,
+        clone_url=body.clone_url,
+        name=body.name,
+        user_id=body.user_id,
+        default_branch=body.default_branch,
+        activate=body.activate,
+    )
+
+
+class GitPRBody(BaseModel):
+    user_id: str = "moise"
+    branch: str
+    title: str
+    body: str = ""
+    commit_message: str = "chore: patch SINDIA"
+    push: bool = True
+    open_mr: bool = True
+
+
+@app.post("/assist/git/pr")
+def assist_git_pr(body: GitPRBody):
+    """HITL : branche + commit + push optionnel + PR/MR."""
+    from session.git_remote import create_branch_commit_push, open_merge_request
+
+    step = create_branch_commit_push(
+        body.user_id,
+        branch=body.branch,
+        commit_message=body.commit_message,
+        push=body.push,
+    )
+    if not step.get("ok"):
+        return step
+    if not body.open_mr:
+        return step
+    mr = open_merge_request(
+        body.user_id,
+        title=body.title,
+        body=body.body,
+        head_branch=body.branch,
+    )
+    return {"ok": mr.get("ok") and step.get("ok"), "git": step, "mr": mr}
+
+
+@app.post("/exploration/challenges/derive")
+def exploration_derive(user_id: str = "moise", limit: int = 5):
+    from exploration.derived_challenges import derive_from_project
+
+    return derive_from_project(user_id, limit=limit)
+
+
+@app.get("/exploration/bench")
+def exploration_bench(user_id: str = "moise"):
+    from exploration.derived_challenges import run_bench
+
+    return run_bench(user_id)
+
+
+@app.post("/exploration/curriculum/seed")
+def exploration_curriculum_seed(force: bool = False):
+    from exploration.code_challenges import seed_curriculum
+
+    return seed_curriculum(force=force)
+
+
 @app.get("/tools")
 def tools_list():
     return {"ok": True, "tools": tool_catalog()}
@@ -272,6 +607,7 @@ class McpServerCreate(BaseModel):
     name: str
     commande: list[str] = Field(default_factory=list)
     url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
     env: dict[str, str] = Field(default_factory=dict)
     timeout: float | None = None
 
@@ -287,7 +623,14 @@ def mcp_servers_list():
 
 @app.post("/mcp/servers")
 def mcp_server_create(body: McpServerCreate):
-    result = mcp_save(body.name, body.commande, body.env, body.timeout, url=body.url)
+    result = mcp_save(
+        body.name,
+        body.commande,
+        body.env,
+        body.timeout,
+        url=body.url,
+        headers=body.headers or None,
+    )
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "serveur refusé"))
     return result
@@ -417,7 +760,17 @@ def memory_ingest(req: MemoryIngestRequest):
 
 class ExplorationStartRequest(BaseModel):
     targets: list[str] | None = None
+    sujets: list[str] | None = None
     interval_s: int | None = None
+
+
+class ExplorationSujetsRequest(BaseModel):
+    sujets: list[str] = Field(default_factory=list)
+
+
+class ExplorationLinksRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list)
+    start: bool = True
 
 
 @app.get("/exploration")
@@ -430,8 +783,19 @@ def exploration_get_status():
 def exploration_start_api(req: ExplorationStartRequest | None = None):
     from exploration import engine as exploration_engine
     targets = req.targets if req else None
+    sujets = req.sujets if req else None
     interval_s = req.interval_s if req else None
-    return exploration_engine.start(targets=targets, interval_s=interval_s)
+    return exploration_engine.start(
+        targets=targets, interval_s=interval_s, sujets=sujets
+    )
+
+
+@app.post("/exploration/sujets")
+def exploration_set_sujets(req: ExplorationSujetsRequest):
+    """Désigne les sujets d'errance (filtre N1 fichiers + N2 challenges)."""
+    from exploration import engine as exploration_engine
+
+    return exploration_engine.set_sujets(req.sujets)
 
 
 @app.post("/exploration/stop")
@@ -444,6 +808,20 @@ def exploration_stop_api():
 def exploration_step_api(user_id: str = "moise"):
     from exploration import engine as exploration_engine
     return exploration_engine.step(user_id=user_id)
+
+
+@app.post("/exploration/links")
+def exploration_add_links(req: ExplorationLinksRequest):
+    """Ajoute des URLs à la file d'errance web."""
+    from exploration import engine as exploration_engine
+
+    return exploration_engine.add_web_links(req.urls, start_if_idle=req.start)
+
+
+@app.post("/exploration/step-web")
+def exploration_step_web_api(user_id: str = "moise"):
+    from exploration import engine as exploration_engine
+    return exploration_engine.step_web(user_id=user_id)
 
 
 @app.post("/exploration/reset")
@@ -496,11 +874,14 @@ def exploration_snippets_list_api(
     user_id: str = "moise",
     sujet: str | None = None,
     verdict: str | None = "passed",
+    langage: str | None = None,
     limit: int = 50,
 ):
     """Liste les snippets persistés (par défaut uniquement les snippets validés)."""
     from exploration.snippet_store import list_snippets
-    return list_snippets(user_id=user_id, sujet=sujet, verdict=verdict, limit=limit)
+    return list_snippets(
+        user_id=user_id, sujet=sujet, verdict=verdict, langage=langage, limit=limit
+    )
 
 
 @app.post("/exploration/challenges/retry/{challenge_id}")
@@ -564,11 +945,17 @@ def memory_facts_list(
     user_id: str = "moise",
     include_expired: bool = False,
     conflit: bool | None = None,
+    provenance: str | None = None,
+    q: str | None = None,
+    sort: str = "recent",
 ):
     return list_facts(
         user_id=user_id,
         include_expired=include_expired,
         conflit=conflit,
+        provenance=provenance,
+        q=q,
+        sort=sort,
     )
 
 
@@ -636,6 +1023,91 @@ def memory_candidates_accept(candidate_id: str, user_id: str = "moise"):
 def memory_candidates_reject(candidate_id: str, user_id: str = "moise"):
     """Rejette une candidate : archivée, rien n'est écrit dans le graphe."""
     return decide_candidate(user_id=user_id, candidate_id=candidate_id, accept=False)
+
+
+# --- Phase 13 : HITL progressif (auto-accept) ---------------------------------
+
+
+@app.get("/memory/auto-accept")
+def memory_auto_accept_status():
+    """Kill switch + seuils d'auto-accept."""
+    from memory import auto_accept
+
+    return auto_accept.status()
+
+
+@app.post("/memory/auto-accept/sweep")
+def memory_auto_accept_sweep(user_id: str = "moise", limit: int = 50):
+    """Balaye les pending éligibles (support / taux / source)."""
+    from memory import auto_accept
+
+    return auto_accept.sweep(user_id, limit=limit)
+
+
+@app.get("/memory/auto-accept/log")
+def memory_auto_accept_log(
+    user_id: str = "moise",
+    kind: str = "relation",
+    limit: int = 50,
+):
+    """Revue a posteriori des acceptations automatiques."""
+    from memory import auto_accept
+
+    return auto_accept.list_auto_accepted(user_id, kind=kind, limit=limit)
+
+
+# --- Phase 10 : consolidation (« sommeil ») ---------------------------------
+
+
+class ConsolidationStart(BaseModel):
+    user_id: str = Field(default="moise")
+    interval_s: int | None = Field(default=None, ge=30)
+
+
+@app.get("/memory/consolidation")
+def consolidation_status_api():
+    return consolidation_engine.status()
+
+
+@app.post("/memory/consolidation/start")
+def consolidation_start_api(body: ConsolidationStart | None = None):
+    body = body or ConsolidationStart()
+    return consolidation_engine.start(
+        user_id=body.user_id, interval_s=body.interval_s
+    )
+
+
+@app.post("/memory/consolidation/stop")
+def consolidation_stop_api():
+    return consolidation_engine.stop()
+
+
+@app.post("/memory/consolidation/step")
+def consolidation_step_api(user_id: str = "moise"):
+    return consolidation_engine.step(user_id=user_id)
+
+
+@app.get("/memory/consolidation/proposals")
+def consolidation_proposals_list(
+    user_id: str = "moise", statut: str = "pending", limit: int = 50
+):
+    return consolidation_engine.list_proposals(
+        user_id=user_id, statut=statut, limit=limit
+    )
+
+
+@app.post("/memory/consolidation/proposals/{proposal_id}/accept")
+def consolidation_proposal_accept(proposal_id: str, user_id: str = "moise"):
+    return consolidation_engine.decide_proposal(
+        user_id=user_id, proposal_id=proposal_id, accept=True
+    )
+
+
+@app.post("/memory/consolidation/proposals/{proposal_id}/reject")
+def consolidation_proposal_reject(proposal_id: str, user_id: str = "moise"):
+    return consolidation_engine.decide_proposal(
+        user_id=user_id, proposal_id=proposal_id, accept=False
+    )
 
 
 @app.get("/memory/relations")
@@ -758,6 +1230,23 @@ def perception_run(body: PerceptionJobBaseRun):
     }
 
 
+class PerceptionBootstrap(BaseModel):
+    user_id: str = Field(default="moise")
+    intervalle_s: int = Field(default=120, ge=30)
+    include_meteo: bool | None = None
+
+
+@app.post("/perception/sensors/bootstrap")
+def perception_sensors_bootstrap(body: PerceptionBootstrap | None = None):
+    """Phase 11 : active les capteurs logiciels (horloge, sindia, session, reseau)."""
+    body = body or PerceptionBootstrap()
+    return perception_engine.bootstrap_software_sensors(
+        user_id=body.user_id,
+        intervalle_s=body.intervalle_s,
+        include_meteo=body.include_meteo,
+    )
+
+
 @app.delete("/perception/{job_id}")
 def perception_job_delete(job_id: str, user_id: str = "moise"):
     return perception_engine.delete_job(user_id=user_id, job_id=job_id)
@@ -796,6 +1285,76 @@ class ToolApproval(BaseModel):
     user_id: str = Field(default="moise")
     tool_name: str
     approuve: bool = True
+
+
+# --- Phase 12 : simulateur « et si… » --------------------------------------
+
+
+class WorldSimulateBody(BaseModel):
+    user_id: str = Field(default="moise")
+    text: str | None = None
+    hypothesis: dict | None = None
+    horizon_s: int | None = Field(default=None, ge=0)
+
+
+@app.post("/world/simulate")
+def world_simulate_api(body: WorldSimulateBody):
+    """Projette les conséquences d'une hypothèse — aucune écriture mémoire."""
+    from world.simulate import format_simulation_reply, simulate
+
+    res = simulate(
+        user_id=body.user_id,
+        hypothesis=body.hypothesis,
+        text=body.text,
+        horizon_s=body.horizon_s,
+    )
+    out = dict(res)
+    out["reply"] = format_simulation_reply(res)
+    return out
+
+
+@app.get("/world/state")
+def world_state_api(user_id: str = "moise"):
+    """Phase 14 — snapshot unifié machine / mémoire / code / graphe."""
+    from world.state import get_world_state
+
+    return get_world_state(user_id)
+
+
+class WorldPlanBody(BaseModel):
+    user_id: str = Field(default="moise")
+    goal: str
+
+
+@app.get("/world/plans")
+def world_plans_list(user_id: str = "moise", statut: str = "pending"):
+    from world.plan import list_plans
+
+    return list_plans(user_id, statut=statut)
+
+
+@app.post("/world/plans")
+def world_plans_create(body: WorldPlanBody):
+    from world.plan import format_plan_reply, propose_plan
+
+    res = propose_plan(body.user_id, body.goal)
+    out = dict(res)
+    out["reply"] = format_plan_reply(res)
+    return out
+
+
+@app.post("/world/plans/{plan_id}/accept")
+def world_plans_accept(plan_id: str, user_id: str = "moise"):
+    from world.plan import decide_plan
+
+    return decide_plan(user_id, plan_id, accept=True)
+
+
+@app.post("/world/plans/{plan_id}/reject")
+def world_plans_reject(plan_id: str, user_id: str = "moise"):
+    from world.plan import decide_plan
+
+    return decide_plan(user_id, plan_id, accept=False)
 
 
 @app.get("/causality")

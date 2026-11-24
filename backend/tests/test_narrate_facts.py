@@ -47,6 +47,37 @@ def test_templates_drive_sans_llm(monkeypatch):
     assert "2 fichiers" in out and "budget" in out
 
 
+def test_agenda_passe_par_llm(monkeypatch):
+    """Agenda : formulation LLM (pas de gabarit), chiffres vérifiés."""
+    spoken = (
+        "Cette semaine tu as six rendez-vous. Les Daily se tiennent "
+        "le matin à 10 heures du mercredi 25 novembre au lundi 30, "
+        "puis mardi 1er décembre Weekly Sales à midi trente."
+    )
+    monkeypatch.setattr(
+        n, "client_for", lambda role: (_StubClient(spoken), "modele_test")
+    )
+    res = {
+        "ok": True,
+        "count": 6,
+        "data": [
+            {"summary": "Daily", "start": "2026-11-25T10:00:00+01:00"},
+            {"summary": "Daily", "start": "2026-11-30T10:00:00+01:00"},
+            {"summary": "Weekly Sales", "start": "2026-12-01T12:30:00+01:00"},
+        ],
+    }
+    out = n.narrate(
+        "qu'est-ce que j'ai de prévu cette semaine ?",
+        task="agenda_list",
+        result=res,
+    )
+    assert out == spoken
+    assert "Mercredi 25 novembre à 10 heures : Daily" not in out
+    sanitized = n._sanitize(res)
+    assert sanitized["data"][0].get("jour") == "mercredi"
+    assert "heure" in sanitized["data"][0]
+
+
 def test_template_sheets_append(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("client LLM appelé pour un tool de données")
