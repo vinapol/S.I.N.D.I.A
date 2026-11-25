@@ -57,8 +57,21 @@ _FILL_RE = re.compile(
     r"mets?\s+[àa]\s+jour\s+le\s+graphe|alimente\s+le\s+graphe)\b"
 )
 _CREATE_FILE_RE = re.compile(
-    r"(?i)^\s*(?:cr[ée](?:[ée]z?|er|[ée])\s+(?:un\s+|le\s+|nouveau\s+)?fichier|"
-    r"[ée]cris?\s+(?:dans|sur)\s+(?:le\s+fichier\s+|fichier\s+))"
+    r"(?i)\b(?:"
+    r"cr[ée](?:[ée]z?|er|[ée])\s+(?:moi\s+)?(?:un\s+|le\s+|nouveau\s+)?"
+    r"(?:fichier|script|module)(?:\s+(?:python|texte|txt|markdown|md|json))?"
+    r"|"
+    r"(?:g[ée]n[èe]re|fais|fait)\s+(?:moi\s+)?(?:un\s+)?"
+    r"(?:fichier|script)(?:\s+(?:python|texte|txt|\.py|\.txt))?"
+    r"|"
+    r"[ée]cris?\s+(?:moi\s+)?(?:dans|sur|un)\s+(?:le\s+fichier\s+|fichier\s+|un\s+fichier\s+)?"
+    r"|"
+    r"sauvegarde\s+(?:[çc]a\s+|ceci\s+)?(?:dans|en)\s+(?:un\s+)?fichier"
+    r")"
+)
+_CREATE_FILE_PATH_RE = re.compile(
+    r"(?i)(~/[\w./\-]+|/[\w./\-]+|"
+    r"[\w./\-]+\.(?:py|txt|md|json|ts|tsx|js|jsx|css|html|csv|sh|yml|yaml|toml))"
 )
 _READ_FILE_RE = re.compile(r"(?i)\b(lis|ouvre|affiche)\s+(?:le\s+|la\s+)?fichier\b")
 _LIST_FILES_RE = re.compile(r"(?i)\b(liste|liste-moi|lister)\s+(?:les\s+fichiers|le\s+dossier|mon\s+dossier|le\s+contenu)")
@@ -263,8 +276,18 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         if m and not out.get("query"):
             out["query"] = m.group(1).strip()
 
-    if _CREATE_FILE_RE.match(msg) and intent in {"CHITCHAT", "REMEMBER", "SAVE_DOCUMENT"}:
+    if _CREATE_FILE_RE.search(msg) and intent in {
+        "CHITCHAT",
+        "REMEMBER",
+        "SAVE_DOCUMENT",
+        "RECALL",
+        "ASSIST_CODE",
+    }:
         intent = "CREATE_FILE"
+        if not out.get("path"):
+            pm = _CREATE_FILE_PATH_RE.search(msg)
+            if pm:
+                out["path"] = pm.group(1)
     elif _READ_FILE_RE.search(msg) and intent in {"CHITCHAT", "READ_DOCUMENT", "RECALL"}:
         intent = "READ_LOCAL_FILE"
     elif _LIST_FILES_RE.search(msg) and intent in {"CHITCHAT", "LIST_DOCUMENTS", "RECALL"}:
@@ -772,6 +795,14 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             msg,
         ):
             return "TRANCHER", _nulled(content=msg, query=None, mode="retire")
+
+    # Création / écriture de fichier — sans LLM (évite JSON cassé du parse)
+    if _CREATE_FILE_RE.search(msg):
+        out = _nulled(content=msg, text=msg, query=None)
+        pm = _CREATE_FILE_PATH_RE.search(msg)
+        if pm:
+            out["path"] = pm.group(1)
+        return "CREATE_FILE", out
 
     # « note que… » / « retiens que… » → REMEMBER (+ date FR relative)
     if _REMEMBER_RE.search(msg):

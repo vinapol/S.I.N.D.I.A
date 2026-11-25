@@ -422,6 +422,15 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
 
     call_args = prepare_args(task, args)
 
+    # Projet actif → tag mémoire (boucle pro : faits rattachés au projet)
+    pid = args.get("project_id")
+    if task == "create_memory" and pid:
+        tags = list(call_args.get("tags") or [])
+        ptag = f"project:{pid}"
+        if ptag not in tags:
+            tags.append(ptag)
+        call_args["tags"] = tags
+
     # Routage guidé par le graphe : assertion déjà dérivable → pas d'écriture.
     if _already_known(task, call_args):
         result = _known_result(task, call_args)
@@ -505,6 +514,24 @@ def dispatch(
 ) -> dict:
     user_id = payload.get("user_id", "moise")
 
+    # Création réelle de fichier (écrit sur disque, pas seulement un fence)
+    if intent == "CREATE_FILE" and message:
+        try:
+            from session.file_create import handle_create_file
+
+            return handle_create_file(
+                user_id,
+                message,
+                path=payload.get("path"),
+                content=payload.get("content"),
+            )
+        except Exception as exc:
+            return {
+                "ok": False,
+                "reply": f"Création de fichier impossible : {exc}",
+                "source": "file_create",
+            }
+
     # Assistance code multi-projets (HITL)
     if message:
         try:
@@ -584,12 +611,20 @@ def dispatch(
     if intent == "DRAFT_MAIL":
         from session.assist import build_mail_draft
 
-        return build_mail_draft(message, user_id=user_id)
+        return build_mail_draft(
+            message,
+            user_id=user_id,
+            project_id=payload.get("project_id"),
+        )
 
     if intent == "CONFIRM_MAIL":
         from session.assist import confirm_mail_send
 
-        return confirm_mail_send(user_id=user_id, message=message)
+        return confirm_mail_send(
+            user_id=user_id,
+            message=message,
+            project_id=payload.get("project_id"),
+        )
 
     if intent == "MAIL_TRIAGE":
         from session.mail_triage import format_triage_reply, run_triage

@@ -187,7 +187,11 @@ def _llm_draft(
         return f"# Erreur génération : {exc}\n"
 
 
-def apply_pending(user_id: str) -> dict[str, Any]:
+def apply_pending(
+    user_id: str,
+    *,
+    skip_learn: bool = False,
+) -> dict[str, Any]:
     prop = _PENDING.get(user_id)
     if not prop:
         return {"ok": False, "error": "aucune proposition en attente"}
@@ -197,13 +201,32 @@ def apply_pending(user_id: str) -> dict[str, Any]:
         return {"ok": False, "error": "chemin invalide"}
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(prop["new_content"], encoding="utf-8")
+    nbytes = len(prop["new_content"].encode("utf-8"))
     _PENDING.pop(user_id, None)
-    return {
+    out = {
         "ok": True,
         "path": prop["path"],
         "project_id": prop.get("project_id"),
-        "bytes": len(prop["new_content"].encode("utf-8")),
+        "bytes": nbytes,
     }
+    if not skip_learn:
+        try:
+            from world.loop_learn import record_outcome
+
+            record_outcome(
+                user_id,
+                "code",
+                {
+                    "ok": True,
+                    "action": "patch appliqué",
+                    "path": prop["path"],
+                    "note": f"{nbytes} octets",
+                },
+                project_id=prop.get("project_id"),
+            )
+        except Exception:
+            pass
+    return out
 
 
 def discard_pending(user_id: str) -> dict[str, Any]:

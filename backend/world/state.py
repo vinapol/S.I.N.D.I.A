@@ -15,11 +15,16 @@ SYSTEM_USER = os.getenv("PERCEPTION_SYSTEM_USER_ID", "sindia-system")
 DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
 
 
-def provenance_of(source: str | None) -> str:
+def provenance_of(source: str | None, tags: list | None = None) -> str:
     """Classe une source en provenance lisible."""
+    tagset = {str(t).casefold() for t in (tags or [])}
+    if "moise.pro" in tagset or "brand:moise.pro" in tagset:
+        return "moise.pro"
     s = (source or "").strip().casefold()
     if not s:
         return "user"
+    if "moise.pro" in s or "site-offre" in s:
+        return "moise.pro"
     if s.startswith("code:") or s.startswith("exploration"):
         return "code"
     if s.startswith("capteur:") or s == SYSTEM_USER.casefold():
@@ -40,8 +45,10 @@ def provenance_of(source: str | None) -> str:
 def annotate_provenances(rows: list[dict]) -> list[dict]:
     """Ajoute `provenance` à chaque ligne (in-place + return)."""
     for r in rows:
-        if "provenance" not in r:
-            r["provenance"] = provenance_of(str(r.get("source") or ""))
+        r["provenance"] = provenance_of(
+            str(r.get("source") or ""),
+            list(r.get("tags") or []),
+        )
     return rows
 
 

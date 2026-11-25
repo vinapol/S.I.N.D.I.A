@@ -73,6 +73,39 @@ def test_read_page_page_quasi_vide():
     assert not out["ok"] and "quasi vide" in out["error"]
 
 
+def test_read_page_spa_fallback_from_js_bundle():
+    html = """
+    <html><head>
+      <title>Moïse Techer — Offres</title>
+      <meta name="description" content="Sites WordPress entre 100 et 500 €." />
+      <script type="module" src="/assets/index.js"></script>
+    </head><body><div id="root"></div></body></html>
+    """
+    js = (
+        'const t="Je livre des sites WordPress entre 100 et 500 €, '
+        'ou un site personnalisé chiffré sur devis.";'
+        'const u="function(){return 1}";'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/index.js"):
+            return httpx.Response(
+                200,
+                text=js,
+                headers={"content-type": "application/javascript"},
+            )
+        return httpx.Response(
+            200, html=html, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    out = read_page("moise", "https://exemple.fr/site/", transport=_mock(handler))
+    assert out["ok"], out
+    assert out.get("spa") is True
+    body = out["data"][0]["text"]
+    assert "WordPress" in body and "500" in body
+
+
+
 # ------------------------------------------------------------------ plan_next
 
 def test_web_search_plans_read_page_filtre_junk():

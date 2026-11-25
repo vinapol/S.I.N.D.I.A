@@ -122,6 +122,10 @@ class ChatRequest(BaseModel):
     user_id: str = Field(default="moise")
     session_id: str = Field(default="default")
     voice: bool = Field(default=False, description="Synthétiser la réponse (Pocket TTS)")
+    project_id: str | None = Field(
+        default=None,
+        description="Scope projet pour une nouvelle session (sinon hors projet)",
+    )
 
 
 class TTSRequest(BaseModel):
@@ -132,6 +136,7 @@ class TTSRequest(BaseModel):
 class SessionCreate(BaseModel):
     user_id: str = Field(default="moise")
     title: str | None = None
+    project_id: str | None = None
 
 
 class FactCreate(BaseModel):
@@ -339,7 +344,13 @@ def auth_change_password(body: AuthPasswordBody, request: Request):
 def chat(body: ChatRequest):
     # Pas d'ensure ici : une conversation vide ne doit pas apparaître
     # tant qu'aucun tour n'est enregistré (append_turn s'en charge).
+    from session import store as session_store
+    from session.projects import context_for_chat
+
     history = get_history(body.session_id)
+    sess = session_store.get(body.session_id)
+    # Session existante garde son project_id ; sinon body.project_id (scope UI)
+    project_id = (sess or {}).get("project_id") or body.project_id
 
     # Titre IA en parallèle du parse/dispatch (1er message seulement)
     title_fut = None
@@ -352,11 +363,24 @@ def chat(body: ChatRequest):
     if not parsed.get("ok"):
         return {"ok": False, "stage": "input", **parsed}
 
+    # Contexte projet injecté dans l'historique pour le dispatch / recall
+    hist_for_dispatch = list(history or [])
+    ctx = context_for_chat(body.user_id, project_id=project_id)
+    if ctx:
+        hist_for_dispatch = [
+            {"role": "system", "content": ctx},
+            *hist_for_dispatch,
+        ]
+        payload = parsed.get("payload") or {}
+        if isinstance(payload, dict) and project_id:
+            payload = {**payload, "project_id": project_id}
+            parsed["payload"] = payload
+
     result = dispatch(
         parsed["intent"],
         parsed["payload"],
         body.message,
-        history=history,
+        history=hist_for_dispatch,
     )
 
     reply = result.get("reply") or result.get("message") or ""
@@ -376,6 +400,7 @@ def chat(body: ChatRequest):
         intent=parsed["intent"],
         user_id=body.user_id,
         title=conv_title,
+        project_id=project_id,
     )
     if reply:
         append_turn(
@@ -384,6 +409,7 @@ def chat(body: ChatRequest):
             str(reply),
             intent=parsed["intent"],
             user_id=body.user_id,
+            project_id=project_id,
         )
 
     # Voix : uniquement si demandé, phrase valide, jamais le JSON brut
@@ -589,7 +615,9 @@ def assist_mail_triage_reject(user_id: str = "moise"):
 class ProjectBody(BaseModel):
     user_id: str = "moise"
     name: str
-    root_path: str
+    kind: str = "code"  # pro | code
+    description: str | None = None
+    root_path: str | None = None
     stack: str = "fullstack"
     targets: list[str] | None = None
     test_cmd: str | None = None
@@ -616,6 +644,8 @@ def assist_projects_create(body: ProjectBody):
     return create_project(
         user_id=body.user_id,
         name=body.name,
+        kind=body.kind,
+        description=body.description,
         root_path=body.root_path,
         stack=body.stack,
         targets=body.targets,
@@ -627,6 +657,19 @@ def assist_projects_create(body: ProjectBody):
         default_branch=body.default_branch,
         activate=body.activate,
     )
+
+
+@app.post("/assist/projects/deactivate")
+@app.post("/assist/projects/clear")
+def assist_projects_clear(user_id: str = "moise"):
+    """Désélectionne le projet actif → historique de base.
+
+    Deux chemins (deactivate + clear) : évite le 405 quand
+    `/assist/projects/{project_id}` capture `clear` avant reload.
+    """
+    from session.projects import clear_active_project
+
+    return clear_active_project(user_id)
 
 
 @app.post("/assist/projects/{project_id}/activate")
@@ -879,13 +922,26 @@ def system_status():
 
 
 @app.get("/sessions")
-def sessions_list(user_id: str = "moise"):
-    return list_conversations(user_id=user_id)
+def sessions_list(
+    user_id: str = "moise",
+    project_id: str | None = None,
+    scope: str = "base",
+):
+    """scope=base → hors projet ; scope=project&project_id=… → chats du projet."""
+    if project_id:
+        scope = "project"
+    return list_conversations(
+        user_id=user_id, project_id=project_id, scope=scope
+    )
 
 
 @app.post("/sessions")
 def sessions_create(body: SessionCreate):
-    return create_conversation(user_id=body.user_id, title=body.title)
+    return create_conversation(
+        user_id=body.user_id,
+        title=body.title,
+        project_id=body.project_id,
+    )
 
 
 @app.get("/sessions/{session_id}")

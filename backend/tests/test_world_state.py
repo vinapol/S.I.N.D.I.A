@@ -11,6 +11,11 @@ def test_provenance_of():
     assert ws.provenance_of("web:https://x") == "web"
     assert ws.provenance_of("user") == "user"
     assert ws.provenance_of("exploration:level2") == "code"
+    assert (
+        ws.provenance_of("web:https://vinapol.github.io/site-offre/")
+        == "moise.pro"
+    )
+    assert ws.provenance_of("web:https://x", tags=["moise.pro"]) == "moise.pro"
 
 
 def test_group_by_provenance():

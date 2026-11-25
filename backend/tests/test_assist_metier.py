@@ -36,7 +36,7 @@ def test_build_mail_draft_and_confirm_sans_adresse_valide(tmp_path, monkeypatch)
     monkeypatch.setattr(
         assist_mod,
         "compose_mail_llm",
-        lambda goal, to="": (
+        lambda goal, to="", **kw: (
             "Bonjour",
             "Bonjour,\n\nJe voulais simplement te dire bonjour.\n\nBien cordialement,\nMoïse",
         ),
@@ -61,7 +61,7 @@ def test_patch_destinataire_puis_pret(tmp_path, monkeypatch):
     monkeypatch.setattr(
         assist_mod,
         "compose_mail_llm",
-        lambda goal, to="": (
+        lambda goal, to="", **kw: (
             "Bonjour",
             "Bonjour,\n\nHello.\n\nBien cordialement,\nMoïse",
         ),
@@ -104,7 +104,7 @@ def test_confirm_avec_panel_edite(tmp_path, monkeypatch):
     monkeypatch.setattr(
         assist_mod,
         "compose_mail_llm",
-        lambda goal, to="": ("Old", "Old body"),
+        lambda goal, to="", **kw: ("Old", "Old body"),
     )
     assist_mod.build_mail_draft("rédige un mail", user_id="test-mail")
 
@@ -135,7 +135,7 @@ def test_meta_pas_dans_le_corps(tmp_path, monkeypatch):
 
     monkeypatch.setattr(md, "_DIR", tmp_path)
 
-    def fake_compose(goal, to=""):
+    def fake_compose(goal, to="", **kw):
         assert "proposer" in goal.casefold() or "prospection" in goal.casefold()
         return (
             "Prise de contact",
@@ -165,3 +165,43 @@ def test_themes_status():
     st = themes_status()
     assert st["ok"] is True
     assert "organisation" in st["sujets"]
+
+
+def test_parse_mail_prospection_site_pas_objet_email():
+    """Ne pas coller « pour un site… @mail » comme objet ; ancrer le fallback."""
+    msg = (
+        "je dois écrire un mail de prospection pour un site personnalisées "
+        "à teckvinapol@gmail.com, tu peux en écrire un?"
+    )
+    p = assist_mod.parse_mail_request(msg)
+    assert p["to"] == "teckvinapol@gmail.com"
+    assert "@" not in p["subject"]
+    assert "teckvinapol" not in p["subject"].casefold()
+    assert "site" in p["subject"].casefold() or p["subject"] == "Proposition de site web"
+    subj, body = assist_mod._fallback_mail(msg)
+    assert "WordPress" in body or "site" in body.casefold()
+    assert "meuble" not in body.casefold()
+    assert "teck" not in body.casefold()
+    assert "@" not in subj
+
+
+def test_build_mail_ne_ecrase_pas_avec_consigne_pour(tmp_path, monkeypatch):
+    from memory import mail_drafts as md
+
+    monkeypatch.setattr(md, "_DIR", tmp_path)
+
+    def fake_compose(goal, to="", **kw):
+        return (
+            "Proposition de site web",
+            "Bonjour,\n\nSite WordPress 100-500 €.\n\nBien cordialement,\nMoïse",
+        )
+
+    monkeypatch.setattr(assist_mod, "compose_mail_llm", fake_compose)
+    out = assist_mod.build_mail_draft(
+        "mail de prospection pour un site personnalisé à alice@x.com",
+        user_id="test-mail",
+    )
+    assert out["draft"]["to"] == "alice@x.com"
+    assert out["draft"]["subject"] == "Proposition de site web"
+    assert "alice@" not in out["draft"]["subject"]
+    assert "meuble" not in out["draft"]["body"].casefold()

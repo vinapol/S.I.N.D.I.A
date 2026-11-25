@@ -176,6 +176,25 @@ def _rerank(rows: list[dict], query: str) -> list[dict]:
         if "snippet" in tags or source == "exploration:level2":
             if any(t in q for t in ("code", "fonction", "snippet", "montre")):
                 score += 0.2
+        # Offres / tarifs (faits web FR+EN du site)
+        if any(t in q for t in ("offre", "offres", "propose", "tarif", "devis", "wordpress")):
+            if source.startswith("web:") or any(
+                w in content
+                for w in (
+                    "wordpress",
+                    "€",
+                    "euro",
+                    "devis",
+                    "personnalis",
+                    "custom site",
+                    "priced",
+                    "sites wordpress",
+                )
+            ):
+                score += 0.55
+            # Bruit canal (offres Codeur / pubs) ≠ tes offres site
+            if source.startswith("channel:") or content.startswith(("[mail]", "[slack]")):
+                score -= 0.45
         return score
 
     return sorted(rows, key=key, reverse=True)
@@ -212,7 +231,12 @@ def _backfill_horodatage(rows: list[dict]) -> None:
             rows.remove(r)
             continue
         for k in ("created_at", "updated_at", "source", "confiance"):
-            if not r.get(k):
+            cur = r.get(k)
+            # Qdrant pose souvent source=rag : écraser par la source SQL réelle
+            if not cur or (
+                k == "source"
+                and str(cur).casefold() in {"rag", "sql", "qdrant"}
+            ):
                 r[k] = t[k]
 
 
@@ -248,7 +272,8 @@ def recall_memory(
                 if hid not in by_id:
                     h = dict(h)
                     h["score"] = h.get("score", 0.55)
-                    h["source"] = "sql"
+                    # garder la vraie source (web:/code:/…) pour la provenance
+                    h.setdefault("via", "sql")
                     by_id[hid] = h
 
             # Le payload Qdrant ne porte pas d'horodatage : sans backfill,

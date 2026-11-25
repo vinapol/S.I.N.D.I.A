@@ -23,11 +23,25 @@ __all__ = ["parse", "get_llm_client", "SYSTEM_PROMPT"]
 
 
 def _extract_json(text: str) -> dict:
-    text = text.strip()
+    text = (text or "").strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # LLM parfois coupe / oublie des virgules — tente le 1er objet {...}
+        m = re.search(r"\{.*\}", text, flags=re.S)
+        if not m:
+            raise
+        blob = m.group(0)
+        try:
+            return json.loads(blob)
+        except json.JSONDecodeError:
+            # Virgules finales, guillemets simples grossiers
+            fixed = re.sub(r",\s*}", "}", blob)
+            fixed = re.sub(r",\s*]", "]", fixed)
+            return json.loads(fixed)
 
 
 def _normalize_payload(intent: str, payload: dict) -> dict:
@@ -107,6 +121,18 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         raw = response.choices[0].message.content or ""
         data = _extract_json(raw)
     except Exception as e:
+        # Filet : patterns déterministes même si le JSON LLM est cassé
+        rescued, payload = correct_intent(message, "CHITCHAT", {})
+        if rescued != "CHITCHAT":
+            payload = _normalize_payload(rescued, payload)
+            payload["user_id"] = user_id
+            return {
+                "ok": True,
+                "intent": rescued,
+                "payload": payload,
+                "parse_rescue": True,
+                "parse_error": str(e),
+            }
         return {"ok": False, "error": f"parse failed: {e}"}
 
     intent = data.get("intent")
@@ -116,6 +142,16 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
 
     payload["user_id"] = user_id
     if intent not in INTENTS:
+        rescued, payload2 = correct_intent(message, "CHITCHAT", {})
+        if rescued != "CHITCHAT":
+            payload2 = _normalize_payload(rescued, payload2)
+            payload2["user_id"] = user_id
+            return {
+                "ok": True,
+                "intent": rescued,
+                "payload": payload2,
+                "parse_rescue": True,
+            }
         return {"ok": False, "error": f"invalid intent: {intent!r}", "raw": data}
 
     intent, payload = correct_intent(message, intent, payload)

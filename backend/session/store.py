@@ -18,25 +18,39 @@ def _iso(value: Any) -> str | None:
     return str(value)
 
 
-def ensure(session_id: str, user_id: str = "moise", title: str | None = None) -> dict[str, Any]:
+def _select_cols() -> str:
+    return "id, user_id, title, turns, project_id, created_at, updated_at"
+
+
+def ensure(
+    session_id: str,
+    user_id: str = "moise",
+    title: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT id, user_id, title, turns, created_at, updated_at FROM conversations WHERE id = %s",
+            f"SELECT {_select_cols()} FROM conversations WHERE id = %s",
             (session_id,),
         ).fetchone()
         if row:
             return _row(row)
         conn.execute(
             """
-            INSERT INTO conversations (id, user_id, title, turns)
-            VALUES (%s, %s, %s, '[]'::jsonb)
+            INSERT INTO conversations (id, user_id, title, turns, project_id)
+            VALUES (%s, %s, %s, '[]'::jsonb, %s)
             """,
-            (session_id, user_id, (title or "Nouvelle conversation").strip()),
+            (
+                session_id,
+                user_id,
+                (title or "Nouvelle conversation").strip(),
+                project_id,
+            ),
         )
         conn.commit()
         row = conn.execute(
-            "SELECT id, user_id, title, turns, created_at, updated_at FROM conversations WHERE id = %s",
+            f"SELECT {_select_cols()} FROM conversations WHERE id = %s",
             (session_id,),
         ).fetchone()
         return _row(row)
@@ -44,8 +58,17 @@ def ensure(session_id: str, user_id: str = "moise", title: str | None = None) ->
         conn.close()
 
 
-def create(user_id: str = "moise", title: str | None = None) -> dict[str, Any]:
-    return ensure(str(uuid4()), user_id=user_id, title=title)
+def create(
+    user_id: str = "moise",
+    title: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    return ensure(
+        str(uuid4()),
+        user_id=user_id,
+        title=title,
+        project_id=project_id,
+    )
 
 
 def load(session_id: str) -> list[dict[str, Any]]:
@@ -71,8 +94,12 @@ def save(
     *,
     user_id: str = "moise",
     title: str | None = None,
+    project_id: str | None = None,
 ) -> None:
-    ensure(session_id, user_id=user_id)
+    # Ne pas écraser project_id existant si None passé au save quotidien
+    existing = get(session_id)
+    if existing is None:
+        ensure(session_id, user_id=user_id, project_id=project_id)
     conn = get_connection()
     try:
         if title:
@@ -110,30 +137,71 @@ def delete(session_id: str) -> None:
         conn.close()
 
 
-def list_for_user(user_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def list_for_user(
+    user_id: str,
+    limit: int = 50,
+    *,
+    project_id: str | None = None,
+    scope: str = "base",
+) -> list[dict[str, Any]]:
+    """Liste exclusive :
+    - scope=base (défaut) → project_id IS NULL
+    - scope=project + project_id → WHERE project_id = %s
+    """
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
-            SELECT id, user_id, title, turns, created_at, updated_at
-            FROM conversations
-            WHERE user_id = %s
-              AND jsonb_array_length(COALESCE(turns, '[]'::jsonb)) > 0
-            ORDER BY updated_at DESC
-            LIMIT %s
-            """,
-            (user_id, limit),
-        ).fetchall()
+        if scope == "project" and project_id:
+            rows = conn.execute(
+                f"""
+                SELECT {_select_cols()}
+                FROM conversations
+                WHERE user_id = %s
+                  AND project_id::text = %s
+                  AND jsonb_array_length(COALESCE(turns, '[]'::jsonb)) > 0
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (user_id, project_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT {_select_cols()}
+                FROM conversations
+                WHERE user_id = %s
+                  AND project_id IS NULL
+                  AND jsonb_array_length(COALESCE(turns, '[]'::jsonb)) > 0
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
         out = []
         for row in rows:
             item = _row(row)
             turns = item.pop("turns", [])
             preview = ""
+            first_user = ""
+            for t in turns:
+                if t.get("role") == "user" and t.get("content"):
+                    first_user = str(t["content"]).strip()
+                    break
             for t in reversed(turns):
                 if t.get("role") == "user" and t.get("content"):
                     preview = str(t["content"]).strip()
                     break
-            item["preview"] = preview[:120]
+            from session.title_gen import fallback_title
+
+            nice = fallback_title(first_user or preview)
+            title = (item.get("title") or "").strip()
+            if (
+                not title
+                or title == "Nouvelle conversation"
+                or "https://" in title.casefold()
+                or "http://" in title.casefold()
+            ):
+                item["title"] = nice
+            item["preview"] = nice[:120]
             item["turn_count"] = len(turns)
             out.append(item)
         return out
@@ -145,7 +213,7 @@ def get(session_id: str) -> dict[str, Any] | None:
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT id, user_id, title, turns, created_at, updated_at FROM conversations WHERE id = %s",
+            f"SELECT {_select_cols()} FROM conversations WHERE id = %s",
             (session_id,),
         ).fetchone()
         return _row(row) if row else None
@@ -157,11 +225,13 @@ def _row(row: dict[str, Any]) -> dict[str, Any]:
     turns = row.get("turns") or []
     if isinstance(turns, str):
         turns = json.loads(turns)
+    pid = row.get("project_id")
     return {
         "id": str(row["id"]),
         "user_id": row["user_id"],
         "title": row["title"],
         "turns": list(turns),
+        "project_id": str(pid) if pid else None,
         "created_at": _iso(row.get("created_at")),
         "updated_at": _iso(row.get("updated_at")),
     }

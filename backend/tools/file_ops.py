@@ -25,12 +25,34 @@ def _max_read_chars() -> int:
     return int(os.getenv("FILE_READ_MAX_CHARS", "9000"))
 
 
-def _resolve(path: str) -> Path:
+def _active_code_root(user_id: str | None) -> Path | None:
+    if not user_id:
+        return None
+    try:
+        from session.projects import get_active_project
+
+        proj = get_active_project(user_id)
+        if not proj or (proj.get("kind") or "code") != "code":
+            return None
+        root = proj.get("root_path")
+        if not root:
+            return None
+        p = Path(root)
+        return p if p.is_dir() else None
+    except Exception:
+        return None
+
+
+def _resolve(path: str, user_id: str | None = None) -> Path:
+    """Chemin absolu. Relatif → racine projet code actif, sinon cwd."""
     p = (path or "").strip()
     exp = Path(p).expanduser()
-    if not exp.is_absolute():
-        exp = Path.cwd() / exp
-    return Path(os.path.normpath(str(exp)))
+    if exp.is_absolute():
+        return Path(os.path.normpath(str(exp)))
+    root = _active_code_root(user_id)
+    if root is not None:
+        return Path(os.path.normpath(str(root / exp)))
+    return Path(os.path.normpath(str(Path.cwd() / exp)))
 
 
 def _guard(path: Path) -> str | None:
@@ -46,8 +68,11 @@ def create_file(
     content: str,
     append: bool = False,
 ) -> dict[str, Any]:
-    """Écrit `content` dans `path` (crée les dossiers parents)."""
-    p = _resolve(path)
+    """Écrit `content` dans `path` (crée les dossiers parents).
+
+    Chemins relatifs : sous le projet code actif si présent.
+    """
+    p = _resolve(path, user_id=user_id)
     err = _guard(p)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
@@ -74,6 +99,7 @@ def create_file(
         "bytes": p.stat().st_size if p.exists() else len(content),
         "append": bool(append),
         "truncated": truncated,
+        "project_root": str(_active_code_root(user_id) or "") or None,
     }
 
 

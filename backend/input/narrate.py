@@ -27,6 +27,9 @@ symboles ∈ ⊆, noms d'intents/tools, dates ISO (2026-11-25T10:00), et surtout
 les énumérations télégraphiques du type « Jour à X heures : Titre. Jour… ».
 Pour un agenda : regroupe (ex. plusieurs Daily le matin), synthétise, varie
 la tournure — 2 à 4 phrases fluides, pas une liste collée.
+Pour un rappel mémoire : réponds à la question en 2–4 phrases utiles ;
+déduplique les doublons FR/EN, fusionne tarifs et offres, pas de liste
+« Mémoire (N) : a ; b ; c » ni de dump brut.
 Heures en français parlé (« dix heures », « midi trente »).
 UNIQUEMENT les faits du JSON : n'invente ni événement ni chiffre.
 Si vide ou en échec, dis-le clairement.
@@ -60,6 +63,7 @@ def _sanitize(result: dict[str, Any]) -> dict[str, Any]:
                         "path", "name", "kind", "size", "mtime",
                         "chars", "bytes", "append", "truncated",
                         "condition", "conclusion", "exception", "via_rules",
+                        "provenance", "source", "confiance",
                     )
                     if k in row and row[k] is not None
                 }
@@ -302,6 +306,7 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             f"disque {result.get('disk_pct')} %, charge(5 min) {result.get('load5')}."
         )
     if task == "recall_memory":
+        # Template de secours (vide / vérif chiffres / LLM down)
         return _recall_reply(question, result)
     if task == "resolve_conflict":
         corrige = str(result.get("enregistre") or "").strip()
@@ -550,18 +555,23 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
             return f"Rien {label}."
     elif not rows:
         return "Mémoire vide : rien d'enregistré."
-    rows.sort(key=lambda r: _fait_dt(r) or datetime.min, reverse=True)
+    # Garder le ranking recall (RAG/boost) s'il y a des scores ; sinon récence
+    if not any(isinstance(r.get("score"), (int, float)) for r in rows):
+        rows.sort(key=lambda r: _fait_dt(r) or datetime.min, reverse=True)
 
-    # Phase 14 — structurer code / machine / reste
+    # Phase 14 — structurer code / machine / reste (web|doc|user → autre)
     def _prov(r: dict) -> str:
-        p = r.get("provenance")
-        if p:
-            return str(p)
+        p = str(r.get("provenance") or "").casefold()
+        if p == "code":
+            return "code"
+        if p == "machine":
+            return "machine"
         src = str(r.get("source") or "").casefold()
         if src.startswith("code:") or src.startswith("exploration"):
             return "code"
         if src.startswith("capteur:"):
             return "machine"
+        # web / doc / user / causal / sql / … → narrés dans le bloc Mémoire
         return "autre"
 
     buckets: dict[str, list[str]] = {"code": [], "machine": [], "autre": []}
@@ -571,39 +581,65 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
         bit = str(r.get("content") or "").strip()
         if moment and not bit.startswith("["):
             bit = f"{bit} — {moment}"
-        buckets.setdefault(_prov(r), buckets.get(_prov(r), [])).append(bit)
+        buckets[_prov(r)].append(bit)
 
-    has_structured = bool(buckets.get("code") or buckets.get("machine"))
-    parts: list[str] = []
-    if buckets.get("code"):
-        parts.append("Code : " + "; ".join(buckets["code"][:3]))
-    if buckets.get("machine"):
-        parts.append("Machine : " + "; ".join(buckets["machine"][:3]))
-    autres = buckets.get("autre") or []
-    if autres:
-        # Format historique si pas de mix code/machine (tests Phase 6)
-        take = 5 if not has_structured else 4
-        parts.append(
-            f"Mémoire ({len(rows)}) : " + "; ".join(autres[:take])
+    q_cf = (question or "").casefold()
+    want_code = any(
+        w in q_cf
+        for w in (
+            "code",
+            "fonction",
+            "fichier",
+            "module",
+            "snippet",
+            "cpu",
+            "ram",
+            "machine",
+            "capteur",
         )
+    )
+    autres = buckets.get("autre") or []
+    # Hors question code/machine : ne pas noyer les faits web/user sous le contexte code
+    show_code = want_code or not autres
+    has_structured = show_code and bool(
+        buckets.get("code") or buckets.get("machine")
+    )
+    parts: list[str] = []
+    if show_code and buckets.get("code"):
+        parts.append("Code : " + "; ".join(buckets["code"][:3]))
+    if show_code and buckets.get("machine"):
+        parts.append("Machine : " + "; ".join(buckets["machine"][:3]))
+    if autres:
+        # Dédupliquer FR/EN / horodatages avant synthèse
+        seen: set[str] = set()
+        uniq: list[str] = []
+        for bit in autres:
+            core = re.sub(r"\s*—\s*(il y a .+|à .+|hier .+|le \d.+)$", "", bit).strip()
+            key = re.sub(r"\s+", " ", core.casefold())
+            if len(key) < 6 or key in seen:
+                continue
+            seen.add(key)
+            uniq.append(core)
+        take = 4 if not has_structured else 3
+        joined = " ; ".join(uniq[:take])
+        if has_structured:
+            parts.append(f"Mémoire : {joined}")
+        else:
+            # Repli sans LLM : phrases collées, pas « Mémoire (N) : dump »
+            extra = len(uniq) - take
+            suffix = f" (+{extra} autres)." if extra > 0 else "."
+            return joined + suffix
     if not parts:
         return "Mémoire vide : rien d'enregistré."
     if len(rows) > 5:
-        more = (
-            f" et {len(rows) - 5} autres"
-            if not has_structured
-            else f" (+{len(rows) - 5} autres)"
-        )
+        more = f" (+{len(rows) - 5} autres)"
     else:
         more = ""
-    sep = " · " if has_structured else ""
-    if has_structured:
-        return " · ".join(parts) + more
-    # Un seul bloc mémoire : pas de séparateur superflu
-    return parts[0] + (f"{more}." if more else ".")
+    return " · ".join(parts) + more
 
 # Tools narrés sans LLM (exactitude > style). Agenda / mail / listes
-# conversationnelles passent par le LLM + vérificateur de chiffres.
+# conversationnelles — et recall_memory quand il y a des faits —
+# passent par le LLM + vérificateur de chiffres.
 TEMPLATE_TOOLS = {
     "drive_list",
     "sheets_read",
@@ -615,7 +651,6 @@ TEMPLATE_TOOLS = {
     "resolve_conflict",
     "journal_causal",
     "world_simulate",
-    "recall_memory",
     "deduce_pair",
 }
 
@@ -644,6 +679,8 @@ def _fact_fallback(task: str | None, result: dict[str, Any], question: str | Non
         data = [r for r in (result.get("data") or []) if isinstance(r, dict)]
         count = int(result.get("count", len(data)) or 0)
         return _agenda_human_reply(data, count, question)
+    if task == "recall_memory":
+        return _recall_reply(question, result)
     t = _template_reply(task or "", result, question) if task in TEMPLATE_TOOLS else None
     if t:
         return t
@@ -660,19 +697,26 @@ def _verify_facts(narration: str, task: str | None, result: dict[str, Any], ques
     Compare chaque nombre cité par la narration au JSON du résultat.
     Fidèle → narration conservée ; un seul chiffre inventé → repli déterministe.
     """
+    # Recall : reformulation orale — on tolère 1–20 (ex. « 2 offres ») ;
+    # seuls les gros chiffres hors JSON font basculer vers le template.
+    soft_recall = task == "recall_memory"
     allowed = _allowed_numbers(result)
     # « 1er » n'est pas un chiffre inventé — ordinal de date
     scan = re.sub(r"\b1er\b", "premier", narration or "", flags=re.IGNORECASE)
     for m in _NUMBER_RE.finditer(scan):
         num = m.group(0).strip()
         norm = num.replace(" ", "").replace(",", "")
-        if num not in allowed and norm not in allowed:
-            try:
-                if str(int(norm)) in allowed:
-                    continue
-            except ValueError:
-                pass
-            return _fact_fallback(task, result, question)
+        if num in allowed or norm in allowed:
+            continue
+        try:
+            iv = int(norm)
+            if str(iv) in allowed:
+                continue
+            if soft_recall and 1 <= iv <= 20:
+                continue
+        except ValueError:
+            pass
+        return _fact_fallback(task, result, question)
     return narration
 
 
@@ -686,6 +730,29 @@ def narrate(
     if not result.get("ok"):
         err = str(result.get("error") or "cause inconnue")
         return f"Échec : {err}"
+
+    # Recall : vide → template ; plage → ne garder que les faits dans la fenêtre
+    if task == "recall_memory":
+        rows = [r for r in (result.get("data") or []) if isinstance(r, dict)]
+        if not rows:
+            return _recall_reply(user_message, result)
+        from core.horloge import maintenant as _maintenant
+
+        plage = _plage(user_message, _maintenant())
+        if plage is not None:
+            debut, fin, label = plage
+            rows = [
+                r
+                for r in rows
+                if (
+                    (dt := _fait_dt(r)) is not None
+                    and dt >= debut
+                    and (fin is None or dt < fin)
+                )
+            ]
+            if not rows:
+                return f"Rien {label}."
+            result = {**result, "data": rows}
 
     # Tools de données : narration template, déterministe
     if task in TEMPLATE_TOOLS:
@@ -705,11 +772,14 @@ def narrate(
         "données": _sanitize(result),
     }
     # Un peu plus de latitude pour la formulation (les faits restent vérifiés)
-    temp = 0.45 if task in {"agenda_list", "mail_list"} else 0.2
+    temp = 0.45 if task in {"agenda_list", "mail_list", "recall_memory"} else 0.2
+    # Recall : timeout court — si Ollama est saturé, repli template
+    timeout = 45.0 if task == "recall_memory" else 90.0
     try:
         r = client.chat.completions.create(
             model=model,
             temperature=temp,
+            timeout=timeout,
             messages=[
                 {"role": "system", "content": PERSONA_PROMPT},
                 {"role": "system", "content": NARRATE_SYSTEM},
@@ -726,5 +796,7 @@ def narrate(
             return text
         return _verify_facts(text, task, result, user_message)
     except Exception as e:
+        if task == "recall_memory":
+            return _recall_reply(user_message, result)
         # Dernier recours minimal (pas une phrase marketing)
         return str(result.get("error") or e)

@@ -25,8 +25,9 @@ def append_turn(
     intent: str | None = None,
     user_id: str = "moise",
     title: str | None = None,
+    project_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    store.ensure(session_id, user_id=user_id)
+    store.ensure(session_id, user_id=user_id, project_id=project_id)
     turns = store.load(session_id)
     turn: dict[str, Any] = {"role": role, "content": content}
     if intent:
@@ -65,9 +66,21 @@ def delete_conversation(session_id: str) -> dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
-def list_conversations(user_id: str) -> dict[str, Any]:
+def list_conversations(
+    user_id: str,
+    *,
+    project_id: str | None = None,
+    scope: str = "base",
+) -> dict[str, Any]:
     try:
-        return {"ok": True, "data": store.list_for_user(user_id)}
+        return {
+            "ok": True,
+            "data": store.list_for_user(
+                user_id, project_id=project_id, scope=scope
+            ),
+            "scope": scope,
+            "project_id": project_id if scope == "project" else None,
+        }
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -82,8 +95,17 @@ def get_conversation(session_id: str) -> dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
-def create_conversation(user_id: str, title: str | None = None) -> dict[str, Any]:
+def create_conversation(
+    user_id: str,
+    title: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any]:
     try:
-        return {"ok": True, "data": store.create(user_id=user_id, title=title)}
+        return {
+            "ok": True,
+            "data": store.create(
+                user_id=user_id, title=title, project_id=project_id
+            ),
+        }
     except Exception as e:
         return {"ok": False, "error": str(e)}

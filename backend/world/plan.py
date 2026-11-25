@@ -426,7 +426,28 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
     if len(goal) < 3:
         return {"ok": False, "error": "objectif trop court"}
     scenario = detect_scenario(goal)
+    # Amélioration : leçons du domaine (tâche → résultat → synthèse → prior)
+    prior_hint_txt = ""
+    try:
+        from world.loop_learn import load_prior, prior_hint
+
+        domain = (
+            scenario
+            if scenario in {"mail", "code", "prospection", "organisation", "plan"}
+            else "plan"
+        )
+        prior_hint_txt = prior_hint(load_prior(user_id, domain, limit=8), max_items=3)
+    except Exception:
+        prior_hint_txt = ""
+
     steps, sim = build_steps(user_id, goal, scenario)
+    if prior_hint_txt and steps:
+        first = dict(steps[0])
+        label = first.get("label") or first.get("kind") or ""
+        first["prior_hint"] = prior_hint_txt
+        if "prior :" not in label.casefold():
+            first["label"] = f"{label} (prior : leçons du domaine)"
+        steps = [first, *steps[1:]]
 
     conn = get_connection()
     try:
@@ -455,19 +476,19 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
     finally:
         conn.close()
 
-    return {
-        "ok": True,
-        "data": {
-            "id": plan_id,
-            "user_id": user_id,
-            "goal": goal,
-            "scenario": scenario,
-            "steps": steps,
-            "simulation": sim,
-            "statut": "pending",
-            "created_at": created,
-        },
+    data = {
+        "id": plan_id,
+        "user_id": user_id,
+        "goal": goal,
+        "scenario": scenario,
+        "steps": steps,
+        "simulation": sim,
+        "statut": "pending",
+        "created_at": created,
     }
+    if prior_hint_txt:
+        data["prior_hint"] = prior_hint_txt
+    return {"ok": True, "data": data}
 
 
 def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
@@ -590,6 +611,32 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
         statut = "executed"
     elif executed and not executed.get("ok"):
         statut = "accepted"  # accepté mais action Gmail échouée
+
+    # Boucle learn : synthèse du plan → mémoire → améliore le prochain propose
+    try:
+        from world.loop_learn import record_outcome
+
+        scenario = row.get("scenario") or "plan"
+        domain = (
+            scenario
+            if scenario in {"mail", "code", "prospection", "organisation", "plan"}
+            else "plan"
+        )
+        ok_exec = bool(not executed or executed.get("ok"))
+        record_outcome(
+            user_id,
+            domain,
+            {
+                "ok": ok_exec and accept,
+                "scenario": scenario,
+                "goal": row.get("goal"),
+                "steps_done": len(steps or []),
+                "kind": "plan_decide",
+            },
+            extra_tags=["plan", "hitl"],
+        )
+    except Exception:
+        pass
 
     return {
         "ok": True if not executed or executed.get("ok") else False,

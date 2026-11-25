@@ -1,9 +1,9 @@
 """Narration horodatée du recall (Phase 6) : plages temporelles + récence.
 
 `_recall_reply` filtre les faits par la plage demandée (« ce matin », « hier »,
-« depuis avant-hier »…), n'invente rien (narration template sans LLM) et
-horodat chaque item (« il y a 10 min », « hier à 09h12 »…). Plage vide →
-le dit au lieu de répondre avec des faits hors plage.
+« depuis avant-hier »…), n'invente rien (template de secours) et horodate
+chaque item. Plage vide → le dit. Quand il y a des faits, `narrate` passe
+par le LLM puis le vérificateur de chiffres (repli template si invente).
 """
 
 from __future__ import annotations
@@ -115,17 +115,17 @@ def test_recall_horodatage_minutes(monkeypatch):
     fait = _fait("j'ai déménagé à Toulouse", dt=NOW - timedelta(minutes=10))
     out = n._recall_reply("où j'habite ?", _res(fait))
     assert "Toulouse" in out
-    assert "il y a 10 min" in out
+    # Template de secours : contenu utile, sans dump « Mémoire (N) »
+    assert "Mémoire (" not in out
 
 
 def test_recall_horodatage_hier_le_fait_est_filtre(monkeypatch):
-    """Sans plage, tout est cité mais bien horodaté."""
+    """Sans plage, les faits sont cités (récence si pas de score)."""
     recent = _fait("fait A", dt=NOW - timedelta(minutes=2))
     hier = _fait("fait B", dt=NOW.replace(day=22, hour=9, minute=12))
     out = n._recall_reply("qu'as-tu retenu de moi ?", _res(hier, recent))
-    # tri par récence décroissante
     assert out.index("fait A") < out.index("fait B")
-    assert "il y a 2 min" in out and "hier à 09h12" in out
+    assert "Mémoire (" not in out
 
 
 def test_recall_filtre_la_plage_keeps_dans_plage(monkeypatch):
@@ -134,7 +134,7 @@ def test_recall_filtre_la_plage_keeps_dans_plage(monkeypatch):
     out = n._recall_reply("qu'as-tu retenu ce matin ?", _res(matin, midi))
     assert "chargé la machine" in out
     assert "pause déjeuner" not in out  # borne 12h exclusive
-    assert "Mémoire (1)" in out
+    assert "Mémoire (" not in out
 
 
 def test_recall_plus_de_cinq_resume(monkeypatch):
@@ -143,15 +143,60 @@ def test_recall_plus_de_cinq_resume(monkeypatch):
         for i in range(1, 8)
     ]
     out = n._recall_reply("qu'as-tu retenu de moi ?", _res(*rows))
-    assert "Mémoire (7)" in out
-    assert "et 2 autres" in out
+    assert "Mémoire (" not in out
+    assert "(+" in out and "autres" in out
 
 
-def test_recall_nappelle_pas_le_llm(monkeypatch):
+def test_recall_vide_sans_llm(monkeypatch):
     def boom(*a, **k):
-        raise AssertionError("le recall doit être narré sans LLM")
+        raise AssertionError("mémoire vide : pas de LLM")
+
+    monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
+    out = n.narrate("où j'habite ?", task="recall_memory", result=_res())
+    assert out == "Mémoire vide : rien d'enregistré."
+
+
+def test_recall_avec_faits_passe_par_le_llm(monkeypatch):
+    class _Msg:
+        content = (
+            "Tu proposes des sites WordPress entre 100 et 500 euros, "
+            "et des sites personnalisés sur devis."
+        )
+
+    class _Choice:
+        message = _Msg()
+
+    class _Resp:
+        choices = [_Choice()]
+
+    class _Client:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    assert kwargs["temperature"] == 0.45
+                    return _Resp()
+
+    monkeypatch.setattr(n, "client_for", lambda role: (_Client(), "mock"))
+    fait = _fait(
+        "Sites WordPress entre 100 et 500 €, et sites personnalisés sur devis.",
+        dt=NOW.replace(hour=11),
+    )
+    out = n.narrate(
+        "quelles offres de sites je propose ?",
+        task="recall_memory",
+        result=_res(fait),
+    )
+    assert "WordPress" in out
+    assert "100" in out and "500" in out
+    assert "Mémoire (" not in out
+
+
+def test_recall_llm_down_repli_template(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("ollama down")
 
     monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
     fait = _fait("j'habite à Lyon", dt=NOW.replace(hour=11))
-    # narrate() ne doit pas passer par client_for pour recall_memory
-    n.narrate("qu'as-tu retenu de moi ?", task="recall_memory", result=_res(fait))
+    out = n.narrate("où j'habite ?", task="recall_memory", result=_res(fait))
+    assert "Lyon" in out

@@ -20,6 +20,7 @@ def test_guard_from_chitchat():
 
 def test_create_and_read(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tools.file_ops._active_code_root", lambda _uid: None)
     out = create_file("u", "notes/todo.md", "acheter du pain")
     assert out["ok"], out
     p = tmp_path / "notes" / "todo.md"
@@ -30,8 +31,19 @@ def test_create_and_read(tmp_path: Path, monkeypatch):
     assert r["data"][0]["text"].startswith("acheter du pain")
 
 
+def test_create_relative_under_active_project(tmp_path: Path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setattr("tools.file_ops._active_code_root", lambda _uid: root)
+    out = create_file("u", "src/hello.py", "print(1)")
+    assert out["ok"], out
+    assert Path(out["path"]) == root / "src" / "hello.py"
+    assert (root / "src" / "hello.py").read_text().startswith("print")
+
+
 def test_append(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tools.file_ops._active_code_root", lambda _uid: None)
     f = str(tmp_path / "journal.txt")
     assert create_file("u", f, "ligne 1")["ok"]
     out = create_file("u", f, "ligne 2", append=True)
@@ -66,6 +78,7 @@ def test_refuse_dir_and_missing(tmp_path: Path, monkeypatch):
 
 def test_write_cap(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("tools.file_ops._active_code_root", lambda _uid: None)
     monkeypatch.setenv("FILE_TOOL_MAX_CHARS", "100")
     out = create_file("u", "cap.txt", "a" * 500)
     assert out["ok"] and out["truncated"] is True

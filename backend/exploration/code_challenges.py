@@ -138,6 +138,19 @@ def ensure_schema(conn: Any) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_code_projects_user ON code_projects (user_id)"
         )
+        # 0019 — projets unifiés pro/code (idempotent)
+        conn.execute(
+            "ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'code'"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS description TEXT"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects ALTER COLUMN root_path DROP NOT NULL"
+        )
+        conn.execute(
+            "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS project_id UUID"
+        )
         conn.commit()
         _SCHEMA_READY = True
     except Exception:

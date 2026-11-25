@@ -118,11 +118,14 @@ CREATE TABLE IF NOT EXISTS conversations (
     user_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT 'Nouvelle conversation',
     turns JSONB NOT NULL DEFAULT '[]'::jsonb,
+    project_id UUID,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS conversations_user_updated_idx
     ON conversations (user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS conversations_user_project_updated_idx
+    ON conversations (user_id, project_id, updated_at DESC);
 -- Migration 0003 — auto-alimentation du graphe : file de validation
 -- Chaque fait structuré (fact content) propose des relations candidates ;
 -- seul l'accept écrit dans les tables de relations (subset/instance/pair).
@@ -368,7 +371,10 @@ CREATE TABLE IF NOT EXISTS code_projects (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         TEXT NOT NULL,
     name            TEXT NOT NULL,
-    root_path       TEXT NOT NULL,
+    kind            TEXT NOT NULL DEFAULT 'code'
+                    CHECK (kind IN ('pro', 'code')),
+    description     TEXT,
+    root_path       TEXT,
     stack           TEXT NOT NULL DEFAULT 'fullstack'
                     CHECK (stack IN ('python', 'react', 'fullstack')),
     targets         TEXT[] NOT NULL DEFAULT '{}',
@@ -386,6 +392,8 @@ CREATE TABLE IF NOT EXISTS code_projects (
 );
 
 CREATE INDEX IF NOT EXISTS idx_code_projects_user ON code_projects (user_id);
+CREATE INDEX IF NOT EXISTS idx_code_projects_user_kind ON code_projects (user_id, kind);
+CREATE INDEX IF NOT EXISTS idx_code_projects_user_active ON code_projects (user_id, active);
 
 CREATE TABLE IF NOT EXISTS code_challenge_daily (
     user_id     TEXT NOT NULL,

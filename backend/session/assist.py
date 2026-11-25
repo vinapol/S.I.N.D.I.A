@@ -25,14 +25,20 @@ _META_RE = re.compile(
 )
 
 _MAIL_COMPOSE_SYSTEM = """
-Tu rédiges un brouillon d'e-mail professionnel en français pour Moïse.
+Tu rédiges un brouillon d'e-mail professionnel en français pour Moïse Techer
+(intégrateur / sites web — WordPress et sites personnalisés).
 Réponds UNIQUEMENT avec un JSON valide, sans markdown :
 {"subject":"…","body":"…"}
 Règles :
 - body : commence par « Bonjour, », termine par « Bien cordialement,\\nMoïse »
 - 4 à 8 phrases utiles ; ne recopie JAMAIS la demande utilisateur telle quelle
 - si prospection / relance : ton clair, valeur courte, call-to-action léger
-- subject : 3 à 8 mots, professionnel, pas une question
+- subject : 3 à 8 mots, professionnel, pas une question, JAMAIS d'adresse e-mail
+- N'invente JAMAIS de métier (meubles, teck, etc.) à partir du local-part
+  de l'adresse destinataire
+- Si la demande parle de site / web / WordPress : utilise UNIQUEMENT les
+  offres du contexte mémoire (tarifs, WordPress, site personnalisé sur devis)
+- Interdit d'inventer un autre business que celui du contexte / de la demande
 """
 
 
@@ -77,17 +83,98 @@ def parse_mail_request(message: str) -> dict[str, str]:
     mp = _MAIL_POUR_RE.search(msg)
     if mp:
         cand = mp.group(1).strip()
-        if not _is_meta_instruction(cand):
-            hint = cand
-            subject = cand.split(".")[0][:80].strip()
+        # « pour un site… à email@… » = sujet métier, pas l'objet du mail
+        cand_no_mail = _EMAIL_RE.sub("", cand)
+        cand_no_mail = re.sub(
+            r"(?i)\b(tu\s+peux(?:\s+en)?(?:\s+[ée]crire)?(?:\s+un)?\??|"
+            r"peux[- ]tu.*|s'il\s+te\s+pla[îi]t)\b.*$",
+            "",
+            cand_no_mail,
+        )
+        cand_no_mail = re.sub(r"\s+[àa]\s*[,;]?\s*$", "", cand_no_mail)
+        cand_no_mail = cand_no_mail.strip(" ,;—-?")
+        topic_like = bool(
+            re.search(
+                r"(?i)\b(site|sites|wordpress|offre|offres|web|prospection|"
+                r"relance|devis|personnalis)",
+                cand_no_mail,
+            )
+        )
+        if _is_meta_instruction(cand) or "@" in cand or topic_like or len(cand) > 70:
+            hint = cand_no_mail or msg
         else:
-            hint = msg
-    if re.search(r"(?i)\bprospect|relance", msg) and not subject:
+            hint = cand_no_mail or msg
+            subject = cand_no_mail.split(".")[0][:80].strip()
+    if re.search(r"(?i)\bsite|wordpress|personnalis", msg) and re.search(
+        r"(?i)\bprospect|relance|mail", msg
+    ):
+        if not subject:
+            subject = "Proposition de site web"
+    elif re.search(r"(?i)\bprospect|relance", msg) and not subject:
         subject = "Prise de contact"
     return {"to": to, "subject": subject, "hint": hint}
 
 
+def _offer_memory_context(user_id: str = "moise") -> str:
+    """Faits offres (moise.pro / site) pour ancrer la rédaction."""
+    try:
+        from memory.recall_memory import recall_memory
+
+        out = recall_memory(
+            user_id=user_id,
+            query="offres sites WordPress personnalisé devis 100 500",
+        )
+    except Exception:
+        return ""
+    seen: set[str] = set()
+    bits: list[str] = []
+    for row in out.get("data") or []:
+        if not isinstance(row, dict):
+            continue
+        content = str(row.get("content") or "").strip()
+        if len(content) < 12:
+            continue
+        src = str(row.get("source") or "").casefold()
+        tags = {str(t).casefold() for t in (row.get("tags") or [])}
+        blob = content.casefold()
+        if not (
+            "moise.pro" in tags
+            or "site-offre" in src
+            or "wordpress" in blob
+            or "personnalis" in blob
+            or "custom site" in blob
+            or "€" in content
+            or "devis" in blob
+        ):
+            continue
+        key = re.sub(r"\s+", " ", blob)
+        if key in seen:
+            continue
+        seen.add(key)
+        bits.append(content)
+        if len(bits) >= 6:
+            break
+    if not bits:
+        return (
+            "- Sites WordPress entre 100 et 500 € selon pages et contenu.\n"
+            "- Sites personnalisés sur devis (quand le thème WordPress ne suffit pas)."
+        )
+    return "\n".join(f"- {b}" for b in bits)
+
+
 def _fallback_mail(goal: str) -> tuple[str, str]:
+    if re.search(r"(?i)site|wordpress|personnalis", goal or ""):
+        return (
+            "Proposition de site web",
+            "Bonjour,\n\n"
+            "Je me permets de vous écrire au sujet d'un site web sur mesure. "
+            "Je propose des sites WordPress (environ 100 à 500 € selon le nombre "
+            "de pages) et des sites personnalisés sur devis lorsque le parcours "
+            "ou l'identité le demandent.\n\n"
+            "Seriez-vous disponible pour un court échange afin de voir ce qui "
+            "conviendrait à votre projet ?\n\n"
+            "Bien cordialement,\nMoïse",
+        )
     if re.search(r"(?i)prospect|relance", goal or ""):
         return (
             "Prise de contact",
@@ -130,29 +217,53 @@ def _parse_compose_json(raw: str) -> tuple[str, str] | None:
     return subject[:120], body
 
 
-def compose_mail_llm(goal: str, to: str = "") -> tuple[str, str]:
+def compose_mail_llm(
+    goal: str,
+    to: str = "",
+    *,
+    user_id: str = "moise",
+    hint: str = "",
+) -> tuple[str, str]:
     """Rédige objet + corps via LLM (repli déterministe si échec)."""
     try:
         from input.models import client_for
 
+        offers = _offer_memory_context(user_id)
         client, model = client_for("chitchat")
         r = client.chat.completions.create(
             model=model,
-            temperature=0.5,
+            temperature=0.35,
+            timeout=45.0,
             messages=[
                 {"role": "system", "content": _MAIL_COMPOSE_SYSTEM},
                 {
                     "role": "user",
                     "content": (
                         f"Demande utilisateur : {goal}\n"
-                        f"Destinataire : {to or '(à préciser plus tard)'}"
+                        f"Sujet / angle : {hint or '(déduire de la demande)'}\n"
+                        f"Destinataire : {to or '(à préciser plus tard)'}\n"
+                        "Important : le destinataire n'indique PAS le métier "
+                        "de Moïse — ignore le local-part de l'e-mail.\n"
+                        f"Offres / faits mémoire à utiliser :\n{offers}"
                     ),
                 },
             ],
         )
         parsed = _parse_compose_json(r.choices[0].message.content or "")
         if parsed:
-            return parsed
+            subject, body = parsed
+            # Garde-fous post-LLM
+            if "@" in subject or _EMAIL_RE.search(subject):
+                subject = (
+                    "Proposition de site web"
+                    if re.search(r"(?i)site|wordpress|personnalis", goal)
+                    else "Prise de contact"
+                )
+            if re.search(r"(?i)\b(meuble|teck|furniture|teak)\b", body) and re.search(
+                r"(?i)site|wordpress|web|personnalis", goal
+            ):
+                return _fallback_mail(goal)
+            return subject, body
     except Exception:
         pass
     return _fallback_mail(goal)
@@ -178,7 +289,12 @@ def _format_draft_reply(to: str, subject: str, body: str, *, need_to: bool) -> s
     )
 
 
-def build_mail_draft(message: str, user_id: str = "moise") -> dict[str, Any]:
+def build_mail_draft(
+    message: str,
+    user_id: str = "moise",
+    *,
+    project_id: str | None = None,
+) -> dict[str, Any]:
     # Si un brouillon existe et que le message ne fait que corriger l'adresse
     existing = get_draft(user_id)
     only_email = _EMAIL_RE.fullmatch((message or "").strip())
@@ -193,6 +309,8 @@ def build_mail_draft(message: str, user_id: str = "moise") -> dict[str, Any]:
     elif only_email:
         patch_to = (message or "").strip()
 
+    pid = project_id or (existing or {}).get("project_id")
+
     if existing and patch_to and _is_real_email(patch_to):
         to = patch_to
         subject = existing.get("subject") or "Suite à notre échange"
@@ -203,6 +321,7 @@ def build_mail_draft(message: str, user_id: str = "moise") -> dict[str, Any]:
             subject=subject,
             body=body,
             goal=existing.get("goal") or message,
+            project_id=pid,
         )
         return {
             "ok": True,
@@ -213,11 +332,30 @@ def build_mail_draft(message: str, user_id: str = "moise") -> dict[str, Any]:
 
     parsed = parse_mail_request(message)
     to = parsed["to"]
-    subject, body = compose_mail_llm(message, to=to)
-    # Si le parse a un vrai sujet court non-meta, on le préfère
-    if parsed["subject"] and not _is_meta_instruction(parsed["subject"]):
-        subject = parsed["subject"]
-    save_draft(user_id, to=to, subject=subject, body=body, goal=message)
+    subject, body = compose_mail_llm(
+        message,
+        to=to,
+        user_id=user_id,
+        hint=parsed.get("hint") or "",
+    )
+    # Objet parse : seulement s'il est court, sans e-mail, non-meta
+    ps = (parsed.get("subject") or "").strip()
+    if (
+        ps
+        and not _is_meta_instruction(ps)
+        and "@" not in ps
+        and len(ps) <= 60
+        and not re.search(r"(?i)\b(peux|rédig|écrit|propos)\b", ps)
+    ):
+        subject = ps
+    save_draft(
+        user_id,
+        to=to,
+        subject=subject,
+        body=body,
+        goal=message,
+        project_id=pid,
+    )
     need_to = not _is_real_email(to)
     return {
         "ok": True,
@@ -267,6 +405,7 @@ def confirm_mail_send(
     to: str | None = None,
     subject: str | None = None,
     body: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     draft = get_draft(user_id)
     if not draft and not (to or subject or body):
@@ -277,6 +416,7 @@ def confirm_mail_send(
             "deterministic": True,
         }
     draft = draft or {"to": "", "subject": "", "body": "", "goal": None}
+    pid = project_id or draft.get("project_id")
 
     # Mise à jour depuis le panneau éditable / message
     new_to = (to or "").strip() or (draft.get("to") or "")
@@ -305,6 +445,7 @@ def confirm_mail_send(
         subject=str(new_subject),
         body=str(new_body),
         goal=draft.get("goal"),
+        project_id=pid,
     )
     draft = get_draft(user_id) or draft
     send_to = draft.get("to") or ""
@@ -344,6 +485,41 @@ def confirm_mail_send(
             )
         except Exception as e:
             track = {"ok": False, "error": str(e)}
+        # Boucle learn : synthèse descriptive (jamais le corps) → mémoire → prior
+        try:
+            from world.loop_learn import record_outcome
+
+            goal = (draft.get("goal") or "").strip()
+            subj = (draft.get("subject") or "").strip()
+            theme = ""
+            src = goal or subj
+            if re.search(r"(?i)prospect|offre|site|wordpress|devis", src):
+                theme = "prospection / offre site web"
+            elif re.search(r"(?i)relance", src):
+                theme = "relance"
+            elif re.search(r"(?i)rdv|rendez", src):
+                theme = "prise de rendez-vous"
+            elif subj:
+                words = [w for w in re.split(r"\W+", subj) if len(w) > 2][:5]
+                theme = " ".join(words).lower() or "suivi"
+            else:
+                theme = "suivi"
+            to_domain = send_to.split("@")[-1] if "@" in send_to else send_to
+            record_outcome(
+                user_id,
+                "mail",
+                {
+                    "ok": True,
+                    "kind": "sent",
+                    "theme": theme,
+                    "to_domain": to_domain,
+                },
+                project_id=pid,
+                source="mail:sent",
+                extra_tags=["envoyé", "mail"],
+            )
+        except Exception:
+            pass
         due = (track or {}).get("due_relance_at")
         tip = (
             f" Je suivrai ce fil — relance proposée vers le {str(due)[:10]}."

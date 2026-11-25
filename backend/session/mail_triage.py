@@ -149,8 +149,84 @@ def _today() -> str:
     return date.today().isoformat()
 
 
-def classify_row(row: dict) -> dict[str, Any]:
-    """Heuristique locale — score ∈ [-1, 1], guess ∈ promo|utile|incertain."""
+def load_triage_prior(user_id: str) -> dict[str, Any]:
+    """Mémoire de jugement : décisions appliquées + faits descriptifs."""
+    prior: dict[str, Any] = {
+        "promo_domains": set(),
+        "utile_domains": set(),
+        "promo_themes": set(),
+        "utile_themes": set(),
+        "fact_blobs": [],
+    }
+    conn = get_connection()
+    try:
+        ensure_schema(conn)
+        rows = conn.execute(
+            """
+            SELECT from_addr, subject, guess
+            FROM mail_triage
+            WHERE user_id = %s AND statut = 'applied'
+              AND guess IN ('promo', 'utile')
+            ORDER BY COALESCE(decided_at, created_at) DESC
+            LIMIT 100
+            """,
+            (user_id,),
+        ).fetchall()
+        for r in rows or []:
+            dom = _short_from(r.get("from_addr") or "").casefold()
+            theme = _theme_from_subject(r.get("subject") or "").casefold()
+            if r.get("guess") == "promo":
+                if dom and dom != "?":
+                    prior["promo_domains"].add(dom)
+                if theme:
+                    prior["promo_themes"].add(theme)
+            elif r.get("guess") == "utile":
+                if dom and dom != "?":
+                    prior["utile_domains"].add(dom)
+                if theme:
+                    prior["utile_themes"].add(theme)
+        facts = conn.execute(
+            """
+            SELECT content FROM facts
+            WHERE user_id = %s
+              AND (
+                source IN ('mail:triage', 'mail:sent', 'loop:mail')
+                OR tags && ARRAY['triage', 'mail']::text[]
+                OR tags && ARRAY['loop', 'mail']::text[]
+              )
+            ORDER BY created_at DESC
+            LIMIT 25
+            """,
+            (user_id,),
+        ).fetchall()
+        prior["fact_blobs"] = [
+            str(f.get("content") or "").casefold()
+            for f in (facts or [])
+            if f.get("content")
+        ]
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    # Prior générique loop_learn (même domaine)
+    try:
+        from world.loop_learn import load_prior
+
+        lp = load_prior(user_id, "mail", limit=10)
+        for f in lp.get("facts") or []:
+            blob = str(f).casefold()
+            if blob and blob not in prior["fact_blobs"]:
+                prior["fact_blobs"].append(blob)
+    except Exception:
+        pass
+    return prior
+
+
+def classify_row(
+    row: dict,
+    prior: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Heuristique locale + prior mémoire — score ∈ [-1, 1]."""
     labels = {str(x) for x in (row.get("label_ids") or [])}
     frm = row.get("from") or row.get("from_addr") or ""
     subject = row.get("title") or row.get("subject") or ""
@@ -185,6 +261,32 @@ def classify_row(row: dict) -> dict[str, Any]:
     if _TEXT_UTILE.search(blob):
         score += 0.5
         reasons.append("vocabulaire utile")
+
+    # --- Apprentissage depuis souvenirs / décisions passées ---
+    if prior:
+        dom = _short_from(frm).casefold()
+        theme = _theme_from_subject(subject).casefold()
+        if dom and dom in (prior.get("promo_domains") or set()):
+            score -= 0.45
+            reasons.append(f"mémoire: domaine déjà pub ({dom})")
+        if dom and dom in (prior.get("utile_domains") or set()):
+            score += 0.45
+            reasons.append(f"mémoire: domaine déjà utile ({dom})")
+        if theme and theme in (prior.get("promo_themes") or set()):
+            score -= 0.25
+            reasons.append(f"mémoire: thème pub « {theme} »")
+        if theme and theme in (prior.get("utile_themes") or set()):
+            score += 0.25
+            reasons.append(f"mémoire: thème utile « {theme} »")
+        # Faits descriptifs (sans coller le brut mail)
+        hay = " | ".join(prior.get("fact_blobs") or [])
+        if hay and dom and dom in hay:
+            if "pub" in hay or "archiv" in hay:
+                score -= 0.15
+                reasons.append("souvenir triage: domaine cité comme pub")
+            if "utile" in hay or "marqué" in hay:
+                score += 0.1
+                reasons.append("souvenir triage: domaine cité comme utile")
 
     score = max(-1.0, min(1.0, score))
     if score <= -0.25:
@@ -410,9 +512,13 @@ def run_triage(
                     "busy": True,
                 }
             # Slot tenu seulement pour signaler ; classif reste heuristique ici.
-            return _run_triage_body(user_id, limit=limit, state=state, now=now)
+            return _run_triage_body(
+                user_id, limit=limit, state=state, now=now, force=force
+            )
 
-    return _run_triage_body(user_id, limit=limit, state=state, now=now)
+    return _run_triage_body(
+        user_id, limit=limit, state=state, now=now, force=force
+    )
 
 
 def _run_triage_body(
@@ -421,6 +527,7 @@ def _run_triage_body(
     limit: int | None,
     state: dict,
     now: float,
+    force: bool = False,
 ) -> dict:
     from tools.google_api import mail_list
 
@@ -443,11 +550,12 @@ def _run_triage_body(
             "incertain": 0,
             "items": [],
             "plan": None,
-            "reply": "Aucun mail à scanner.",
+            "reply": "Aucun mail à scanner (inbox vide pour la requête).",
         }
 
     batch_id = uuid.uuid4().hex[:12]
     classified: list[dict] = []
+    prior = load_triage_prior(user_id)
     conn = get_connection()
     try:
         ensure_schema(conn)
@@ -455,42 +563,88 @@ def _run_triage_body(
             mid = str(row.get("id") or "")
             if not mid:
                 continue
-            # Skip déjà vus (quelque statut)
-            exists = conn.execute(
+            prev = conn.execute(
                 """
-                SELECT id FROM mail_triage
+                SELECT id::text AS id, statut
+                FROM mail_triage
                 WHERE user_id = %s AND gmail_id = %s
                 """,
                 (user_id, mid),
             ).fetchone()
-            if exists:
+            prev_statut = (prev or {}).get("statut") if prev else None
+            # Déjà appliqué (archivé / label) → ne pas re-proposer
+            if prev_statut in {"applied", "executed"}:
                 continue
-            clf = classify_row(row)
+            # Déjà en attente → garde (sauf force : reclasse dans ce batch)
+            if prev_statut == "pending" and not force:
+                continue
+            # Sans force : ignore rejetés / skipped (déjà vus)
+            if prev_statut in {"rejected", "skipped"} and not force:
+                continue
+
+            clf = classify_row(row, prior=prior)
             classified.append({**row, **clf})
-            conn.execute(
-                """
-                INSERT INTO mail_triage (
-                    user_id, gmail_id, thread_id, from_addr, subject, snippet,
-                    guess, score, reasons, label_ids, batch_id, statut
-                ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, 'pending'
+            subject = row.get("title") or row.get("subject") or ""
+            snippet = (row.get("snippet") or "")[:240]
+            reasons_js = json.dumps(clf["reasons"], ensure_ascii=False)
+            labels_js = json.dumps(row.get("label_ids") or [])
+            if prev:
+                conn.execute(
+                    """
+                    UPDATE mail_triage SET
+                        thread_id = %s,
+                        from_addr = %s,
+                        subject = %s,
+                        snippet = %s,
+                        guess = %s,
+                        score = %s,
+                        reasons = %s::jsonb,
+                        label_ids = %s::jsonb,
+                        batch_id = %s,
+                        statut = 'pending',
+                        decided_at = NULL,
+                        plan_id = NULL
+                    WHERE user_id = %s AND gmail_id = %s
+                    """,
+                    (
+                        row.get("thread_id") or "",
+                        row.get("from") or "",
+                        subject,
+                        snippet,
+                        clf["guess"],
+                        clf["score"],
+                        reasons_js,
+                        labels_js,
+                        batch_id,
+                        user_id,
+                        mid,
+                    ),
                 )
-                ON CONFLICT (user_id, gmail_id) DO NOTHING
-                """,
-                (
-                    user_id,
-                    mid,
-                    row.get("thread_id") or "",
-                    row.get("from") or "",
-                    row.get("title") or row.get("subject") or "",
-                    (row.get("snippet") or "")[:240],
-                    clf["guess"],
-                    clf["score"],
-                    json.dumps(clf["reasons"], ensure_ascii=False),
-                    json.dumps(row.get("label_ids") or []),
-                    batch_id,
-                ),
-            )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO mail_triage (
+                        user_id, gmail_id, thread_id, from_addr, subject, snippet,
+                        guess, score, reasons, label_ids, batch_id, statut
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, 'pending'
+                    )
+                    ON CONFLICT (user_id, gmail_id) DO NOTHING
+                    """,
+                    (
+                        user_id,
+                        mid,
+                        row.get("thread_id") or "",
+                        row.get("from") or "",
+                        subject,
+                        snippet,
+                        clf["guess"],
+                        clf["score"],
+                        reasons_js,
+                        labels_js,
+                        batch_id,
+                    ),
+                )
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -521,7 +675,10 @@ def _run_triage_body(
             "incertain": 0,
             "items": [],
             "plan": None,
-            "reply": "Aucun nouveau mail à trier (déjà vus).",
+            "reply": (
+                "Aucun mail nouveau à trier — inbox déjà traitée "
+                "(ou uniquement des mails déjà archivés via SINDIA)."
+            ),
         }
 
     if not promo_ids and not utile_ids:
@@ -691,6 +848,7 @@ def apply_triage_action(
         "archived": len(applied_promo),
         "labeled_utile": len(applied_utile),
         "errors": errors,
+        "plan_id": plan_id,
     }
     if errors and not (applied_promo or applied_utile):
         out["ok"] = False
@@ -700,7 +858,160 @@ def apply_triage_action(
                 "Relancer l'OAuth Google pour gmail.modify : "
                 "../.venv/bin/python tools/google_oauth.py"
             )
+    if out["ok"]:
+        _close_loop_result(
+            user_id,
+            archived=out["archived"],
+            labeled_utile=out["labeled_utile"],
+            plan_id=plan_id,
+            promo_ids=promo_ids,
+            utile_ids=utile_ids,
+        )
     return out
+
+
+def _short_from(addr: str) -> str:
+    a = (addr or "").strip()
+    if "<" in a and ">" in a:
+        a = a.split("<")[-1].split(">")[0].strip()
+    if "@" in a:
+        return a.split("@")[-1].split(".")[0][:40]
+    return a[:40] or "?"
+
+
+def _theme_from_subject(subject: str) -> str:
+    s = re.sub(r"\s+", " ", (subject or "").strip())
+    s = re.sub(r"(?i)^(re|fw|fwd|tr)\s*:\s*", "", s)
+    if not s:
+        return "sans objet clair"
+    # descriptif court, pas le sujet brut entier
+    low = s.casefold()
+    if re.search(r"facture|invoice|paiement|re[cç]u", low):
+        return "facture / paiement"
+    if re.search(r"rdv|rendez[- ]vous|meeting", low):
+        return "prise de rendez-vous"
+    if re.search(r"promo|solde|offre|newsletter|%|remise", low):
+        return "newsletter / promo"
+    if re.search(r"contrat|signature|devis", low):
+        return "contrat / devis"
+    if re.search(r"livraison|colis|suivi", low):
+        return "livraison / suivi"
+    words = [w for w in re.split(r"\W+", s) if len(w) > 2][:4]
+    return " ".join(words).lower() if words else "échange mail"
+
+
+def describe_triage_memory(
+    user_id: str,
+    *,
+    archived: int,
+    labeled_utile: int,
+    promo_ids: list[str] | None = None,
+    utile_ids: list[str] | None = None,
+    at: str | None = None,
+) -> str:
+    """Descriptif à mémoriser — jamais de corps / snippet brut."""
+    when = at or time.strftime("%Y-%m-%d %H:%M")
+    bits: list[str] = [f"Triage inbox du {when}."]
+    promo_ids = list(promo_ids or [])
+    utile_ids = list(utile_ids or [])
+
+    def _labels(ids: list[str], guess: str) -> list[str]:
+        if not ids:
+            return []
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT from_addr, subject FROM mail_triage
+                WHERE user_id = %s AND gmail_id = ANY(%s::text[])
+                """,
+                (user_id, list(ids)),
+            ).fetchall()
+        except Exception:
+            # fallback sans ANY
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT from_addr, subject FROM mail_triage
+                    WHERE user_id = %s AND gmail_id IN ({})
+                    """.format(",".join(["%s"] * len(ids))),
+                    (user_id, *ids),
+                ).fetchall()
+            except Exception:
+                rows = []
+        finally:
+            conn.close()
+        out: list[str] = []
+        for r in rows or []:
+            theme = _theme_from_subject(r.get("subject") or "")
+            who = _short_from(r.get("from_addr") or "")
+            out.append(f"{theme} ({who})")
+        return out[:5]
+
+    promo_lbl = _labels(promo_ids, "promo")
+    utile_lbl = _labels(utile_ids, "utile")
+    if archived:
+        detail = ", ".join(promo_lbl) if promo_lbl else "divers"
+        bits.append(f"{archived} pub(s) archivée(s) : {detail}.")
+    if labeled_utile:
+        detail = ", ".join(utile_lbl) if utile_lbl else "divers"
+        bits.append(f"{labeled_utile} utile(s) marqué(s) : {detail}.")
+    if not archived and not labeled_utile:
+        bits.append("Aucun pub/utile appliqué.")
+    return " ".join(bits)
+
+
+def _close_loop_result(
+    user_id: str,
+    *,
+    archived: int,
+    labeled_utile: int,
+    plan_id: str | None = None,
+    promo_ids: list[str] | None = None,
+    utile_ids: list[str] | None = None,
+) -> None:
+    """Ferme la boucle : synthèse descriptive → mémoire → prior prochaine tâche."""
+    at = time.strftime("%Y-%m-%d %H:%M:%S")
+    summary = describe_triage_memory(
+        user_id,
+        archived=archived,
+        labeled_utile=labeled_utile,
+        promo_ids=promo_ids,
+        utile_ids=utile_ids,
+        at=at,
+    )
+    try:
+        state = _load_state()
+        state["last_result"] = {
+            "user_id": user_id,
+            "at": at,
+            "archived": int(archived or 0),
+            "labeled_utile": int(labeled_utile or 0),
+            "plan_id": plan_id,
+            "summary": summary,
+        }
+        _save_state(state)
+    except Exception:
+        pass
+    try:
+        from world.loop_learn import record_outcome
+
+        record_outcome(
+            user_id,
+            "mail",
+            {
+                "ok": True,
+                "kind": "triage",
+                "archived": int(archived or 0),
+                "labeled_utile": int(labeled_utile or 0),
+                "summary": summary,
+            },
+            summary=summary,
+            source="mail:triage",
+            extra_tags=["triage", "mail"],
+        )
+    except Exception:
+        pass
 
 
 def _mark_item(user_id: str, gmail_id: str, statut: str, guess: str | None = None) -> None:
@@ -871,6 +1182,20 @@ def reject_batch(user_id: str, plan_id: str | None = None) -> dict:
 def brief(user_id: str) -> dict[str, Any]:
     pending = list_pending(user_id, limit=50)
     items = pending.get("data") or []
+    last = None
+    try:
+        state = _load_state()
+        lr = state.get("last_result")
+        if isinstance(lr, dict) and lr.get("user_id") in (None, user_id):
+            last = {
+                "at": lr.get("at"),
+                "archived": lr.get("archived", 0),
+                "labeled_utile": lr.get("labeled_utile", 0),
+                "plan_id": lr.get("plan_id"),
+                "summary": lr.get("summary"),
+            }
+    except Exception:
+        last = None
     return {
         "pending": len(items),
         "promo": sum(1 for i in items if i.get("guess") == "promo"),
@@ -880,6 +1205,7 @@ def brief(user_id: str) -> dict[str, Any]:
         "use_llm": USE_LLM,
         "interval_s": INTERVAL_S,
         "max_per_run": MAX_PER_RUN,
+        "last_result": last,
     }
 
 

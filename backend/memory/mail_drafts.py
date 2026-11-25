@@ -21,6 +21,7 @@ def save_draft(
     subject: str,
     body: str,
     goal: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     _DIR.mkdir(parents=True, exist_ok=True)
     data = {
@@ -28,6 +29,7 @@ def save_draft(
         "subject": (subject or "").strip(),
         "body": (body or "").strip(),
         "goal": goal,
+        "project_id": project_id,
     }
     _path(user_id).write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"

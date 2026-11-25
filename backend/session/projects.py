@@ -1,10 +1,16 @@
-"""Registre multi-projets pour assistance code (prépare GitHub/GitLab)."""
+"""Registre multi-projets unifiés (kind=pro|code)."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
+
+
+_SELECT_COLS = """
+    id::text AS id, user_id, name, kind, description, root_path, stack, targets,
+    test_cmd, lint_cmd, ignore_globs, active, remote_provider,
+    remote_url, default_branch, clone_path, created_at
+"""
 
 
 def _ensure(conn: Any) -> None:
@@ -22,7 +28,9 @@ def _row(r: Any) -> dict[str, Any]:
         "id": str(r["id"]),
         "user_id": r["user_id"],
         "name": r["name"],
-        "root_path": r["root_path"],
+        "kind": r.get("kind") or "code",
+        "description": r.get("description"),
+        "root_path": r.get("root_path"),
         "stack": r.get("stack") or "fullstack",
         "targets": list(targets) if not isinstance(targets, list) else targets,
         "test_cmd": r.get("test_cmd"),
@@ -39,6 +47,30 @@ def _row(r: Any) -> dict[str, Any]:
     }
 
 
+def context_for_chat(user_id: str = "moise", project_id: str | None = None) -> str:
+    """Bloc texte injecté dans le chat si session liée à un projet."""
+    proj = None
+    if project_id:
+        for p in (list_projects(user_id).get("projects") or []):
+            if p.get("id") == project_id:
+                proj = p
+                break
+    else:
+        proj = get_active_project(user_id)
+    if not proj:
+        return ""
+    kind = proj.get("kind") or "code"
+    bits = [
+        f"Projet actif : {proj.get('name')} (kind={kind})",
+    ]
+    if proj.get("description"):
+        bits.append(f"Description : {proj['description']}")
+    if kind == "code" and proj.get("root_path"):
+        bits.append(f"Racine code : {proj['root_path']} (stack={proj.get('stack')})")
+    bits.append(f"Tag mémoire : project:{proj['id']}")
+    return "\n".join(bits)
+
+
 def list_projects(user_id: str = "moise") -> dict[str, Any]:
     from db import get_connection
 
@@ -46,10 +78,8 @@ def list_projects(user_id: str = "moise") -> dict[str, Any]:
     try:
         _ensure(conn)
         rows = conn.execute(
-            """
-            SELECT id::text AS id, user_id, name, root_path, stack, targets,
-                   test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-                   remote_url, default_branch, clone_path, created_at
+            f"""
+            SELECT {_SELECT_COLS}
             FROM code_projects
             WHERE user_id = %s
             ORDER BY active DESC, name ASC
@@ -59,6 +89,27 @@ def list_projects(user_id: str = "moise") -> dict[str, Any]:
         return {"ok": True, "projects": [_row(r) for r in rows]}
     except Exception as exc:
         return {"ok": False, "projects": [], "error": str(exc)}
+    finally:
+        conn.close()
+
+
+def get_project(user_id: str, project_id: str) -> dict[str, Any] | None:
+    from db import get_connection
+
+    conn = get_connection()
+    try:
+        _ensure(conn)
+        row = conn.execute(
+            f"""
+            SELECT {_SELECT_COLS}
+            FROM code_projects
+            WHERE user_id = %s AND id::text = %s
+            """,
+            (user_id, project_id),
+        ).fetchone()
+        return _row(row) if row else None
+    except Exception:
+        return None
     finally:
         conn.close()
 
@@ -75,7 +126,9 @@ def create_project(
     *,
     user_id: str,
     name: str,
-    root_path: str,
+    kind: str = "code",
+    description: str | None = None,
+    root_path: str | None = None,
     stack: str = "fullstack",
     targets: list[str] | None = None,
     test_cmd: str | None = None,
@@ -87,11 +140,30 @@ def create_project(
     clone_path: str | None = None,
     activate: bool = False,
 ) -> dict[str, Any]:
-    root = str(Path(root_path).expanduser().resolve())
-    if not Path(root).is_dir():
-        return {"ok": False, "error": f"root_path introuvable : {root}"}
-    if stack not in ("python", "react", "fullstack"):
-        return {"ok": False, "error": "stack invalide"}
+    kind = (kind or "code").strip().casefold()
+    if kind not in ("pro", "code"):
+        return {"ok": False, "error": "kind invalide (pro|code)"}
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "error": "nom requis"}
+
+    root: str | None = None
+    if kind == "code":
+        if not root_path or not str(root_path).strip():
+            return {"ok": False, "error": "root_path requis pour un projet code"}
+        root = str(Path(root_path).expanduser().resolve())
+        if not Path(root).is_dir():
+            return {"ok": False, "error": f"root_path introuvable : {root}"}
+        if stack not in ("python", "react", "fullstack"):
+            return {"ok": False, "error": "stack invalide"}
+    else:
+        # pro : pas de root obligatoire
+        if root_path and str(root_path).strip():
+            root = str(Path(root_path).expanduser().resolve())
+            if not Path(root).is_dir():
+                root = None
+        stack = stack if stack in ("python", "react", "fullstack") else "fullstack"
+
     if remote_provider and remote_provider not in ("github", "gitlab"):
         return {"ok": False, "error": "remote_provider invalide"}
 
@@ -106,19 +178,19 @@ def create_project(
                 (user_id,),
             )
         row = conn.execute(
-            """
+            f"""
             INSERT INTO code_projects
-                (user_id, name, root_path, stack, targets, test_cmd, lint_cmd,
-                 ignore_globs, active, remote_provider, remote_url,
-                 default_branch, clone_path)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id::text AS id, user_id, name, root_path, stack, targets,
-                      test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-                      remote_url, default_branch, clone_path, created_at
+                (user_id, name, kind, description, root_path, stack, targets,
+                 test_cmd, lint_cmd, ignore_globs, active, remote_provider,
+                 remote_url, default_branch, clone_path)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING {_SELECT_COLS}
             """,
             (
                 user_id,
-                name.strip(),
+                name,
+                kind,
+                (description or "").strip() or None,
                 root,
                 stack,
                 targets or [],
@@ -152,13 +224,11 @@ def activate_project(user_id: str, project_id: str) -> dict[str, Any]:
             (user_id,),
         )
         row = conn.execute(
-            """
+            f"""
             UPDATE code_projects
             SET active = TRUE, updated_at = CURRENT_TIMESTAMP
             WHERE user_id = %s AND id::text = %s
-            RETURNING id::text AS id, user_id, name, root_path, stack, targets,
-                      test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-                      remote_url, default_branch, clone_path, created_at
+            RETURNING {_SELECT_COLS}
             """,
             (user_id, project_id),
         ).fetchone()
@@ -174,10 +244,41 @@ def activate_project(user_id: str, project_id: str) -> dict[str, Any]:
         conn.close()
 
 
+def clear_active_project(user_id: str = "moise") -> dict[str, Any]:
+    """Désélectionne tout projet → scope historique de base."""
+    from db import get_connection
+
+    conn = get_connection()
+    try:
+        _ensure(conn)
+        conn.execute(
+            "UPDATE code_projects SET active = FALSE WHERE user_id = %s",
+            (user_id,),
+        )
+        conn.commit()
+        return {"ok": True, "project": None}
+    except Exception as exc:
+        conn.rollback()
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
 def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, Any]:
     allowed = {
-        "name", "root_path", "stack", "targets", "test_cmd", "lint_cmd",
-        "ignore_globs", "remote_provider", "remote_url", "default_branch", "clone_path",
+        "name",
+        "kind",
+        "description",
+        "root_path",
+        "stack",
+        "targets",
+        "test_cmd",
+        "lint_cmd",
+        "ignore_globs",
+        "remote_provider",
+        "remote_url",
+        "default_branch",
+        "clone_path",
     }
     sets = []
     params: list[Any] = []
@@ -186,6 +287,8 @@ def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, An
             continue
         if k == "root_path":
             v = str(Path(v).expanduser().resolve())
+        if k == "kind" and v not in ("pro", "code"):
+            return {"ok": False, "error": "kind invalide"}
         sets.append(f"{k} = %s")
         params.append(v)
     if not sets:
@@ -200,9 +303,7 @@ def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, An
             f"""
             UPDATE code_projects SET {', '.join(sets)}, updated_at = CURRENT_TIMESTAMP
             WHERE user_id = %s AND id::text = %s
-            RETURNING id::text AS id, user_id, name, root_path, stack, targets,
-                      test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-                      remote_url, default_branch, clone_path, created_at
+            RETURNING {_SELECT_COLS}
             """,
             params,
         ).fetchone()
@@ -224,6 +325,14 @@ def delete_project(user_id: str, project_id: str) -> dict[str, Any]:
     conn = get_connection()
     try:
         _ensure(conn)
+        # détacher les conversations (passent en historique de base)
+        conn.execute(
+            """
+            UPDATE conversations SET project_id = NULL
+            WHERE user_id = %s AND project_id::text = %s
+            """,
+            (user_id, project_id),
+        )
         row = conn.execute(
             "DELETE FROM code_projects WHERE user_id = %s AND id::text = %s RETURNING id",
             (user_id, project_id),
@@ -245,11 +354,13 @@ def default_sindia_project(user_id: str = "moise") -> dict[str, Any]:
     root = backend.parent  # sindia/
     existing = list_projects(user_id)
     for p in existing.get("projects") or []:
-        if Path(p["root_path"]).resolve() == root.resolve():
+        rp = p.get("root_path")
+        if rp and Path(rp).resolve() == root.resolve():
             return {"ok": True, "project": p, "created": False}
     return create_project(
         user_id=user_id,
         name="SINDIA",
+        kind="code",
         root_path=str(root),
         stack="fullstack",
         targets=["backend", "frontend/src"],
@@ -258,15 +369,18 @@ def default_sindia_project(user_id: str = "moise") -> dict[str, Any]:
     )
 
 
-def exploration_targets_for_user(user_id: str = "moise") -> tuple[str | None, list[str], Path | None]:
+def exploration_targets_for_user(
+    user_id: str = "moise",
+) -> tuple[str | None, list[str], Path | None]:
     """Retourne (project_id, targets relatifs, root Path) pour N1."""
     proj = get_active_project(user_id)
     if not proj:
         return None, ["backend", "frontend/src"], None
+    if (proj.get("kind") or "code") == "pro" or not proj.get("root_path"):
+        return proj["id"], [], None
     root = Path(proj["root_path"])
     targets = proj.get("targets") or []
     if not targets:
-        # heuristique
         for cand in ("backend", "frontend/src", "src", "app"):
             if (root / cand).exists():
                 targets.append(cand)

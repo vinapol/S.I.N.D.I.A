@@ -266,7 +266,17 @@ def compose_proposal(
         return {
             "ok": False,
             "error": "Aucun projet actif. Enregistre / active un projet d'abord.",
-            "reply": "Aucun projet actif — active SINDIA ou un autre repo dans Sys → Errance → Projets.",
+            "reply": "Aucun projet actif — active un projet code dans Workspace → Projet.",
+        }
+    if (proj.get("kind") or "code") == "pro" or not proj.get("root_path"):
+        name = proj.get("name") or "?"
+        return {
+            "ok": False,
+            "error": "projet pro — pas de root",
+            "reply": (
+                f"Le projet «{name}» est de type pro (métier), sans racine code. "
+                "Active un projet kind=code pour composer."
+            ),
         }
 
     root = Path(proj["root_path"])
@@ -293,6 +303,15 @@ def compose_proposal(
             "\nLe run précédent a échoué avec :\n```\n"
             f"{previous_error[:1200]}\n```\nCorrige en réutilisant les briques.\n"
         )
+    learn_block = ""
+    try:
+        from world.loop_learn import load_prior, prior_hint
+
+        learn_block = prior_hint(load_prior(user_id, "code", limit=5), max_items=3)
+        if learn_block:
+            learn_block = f"\n{learn_block}\nTiens compte de ces leçons (sans coller de code brut).\n"
+    except Exception:
+        learn_block = ""
 
     prompt = (
         f"Tu es un assembleur de code. Langage cible : {default_lang}.\n"
@@ -306,7 +325,7 @@ def compose_proposal(
         f"Plan : {json.dumps(steps, ensure_ascii=False)}\n"
         f"Existant (extrait) :\n```\n{existing}\n```\n"
         f"Briques prouvées :\n{catalog}\n"
-        f"{err_block}"
+        f"{err_block}{learn_block}"
     )
     code = _llm_code(prompt)
 
@@ -384,7 +403,7 @@ def retry_compose_after_tests(user_id: str) -> dict[str, Any]:
 
 def apply_and_test(user_id: str) -> dict[str, Any]:
     """Apply HITL puis lance test_cmd ; conserve l'erreur pour retry compose."""
-    applied = apply_pending(user_id)
+    applied = apply_pending(user_id, skip_learn=True)
     if not applied.get("ok"):
         return {
             "ok": False,
@@ -399,6 +418,23 @@ def apply_and_test(user_id: str) -> dict[str, Any]:
         "mode": "compose",
     }
     tests = run_project_tests(user_id)
+    try:
+        from world.loop_learn import record_outcome
+
+        record_outcome(
+            user_id,
+            "code",
+            {
+                "ok": bool(tests.get("ok")),
+                "action": "apply+test",
+                "path": applied.get("path"),
+                "tests_ok": bool(tests.get("ok")),
+                "note": "tests OK" if tests.get("ok") else "tests en échec",
+            },
+            project_id=applied.get("project_id"),
+        )
+    except Exception:
+        pass
     if tests.get("ok"):
         return {
             "ok": True,
