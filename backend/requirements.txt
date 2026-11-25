@@ -9,5 +9,8 @@ neo4j>=5.25
 pytest>=8
 -r requirements-tools.txt
 # Voix (voice/tts.py) — optionnel : TTS_ENABLED=0 sans ces paquets.
-# pocket-tts, numpy et scipy sont installés à part (modèle TTS local).
+piper-tts>=1.2  # TTS_ENGINE=piper
+coqui-tts[codec]>=0.28  # TTS_ENGINE=xtts (clone local)
+# edge-tts>=6.1  # TTS_ENGINE=edge
+# kokoro + numpy + scipy : TTS_ENGINE=kokoro
 pyworld>=0.3  # prosodie plate ; requiert setuptools<81 (pkg_resources)

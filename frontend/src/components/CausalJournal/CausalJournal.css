@@ -3,7 +3,7 @@
 .cj-hint {
   margin: 0 0 0.5rem;
   font-size: 0.75rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .cj-error,
@@ -70,8 +70,8 @@
 }
 
 .verdict.ok {
-  color: var(--accent, #c6f24d);
-  border-color: color-mix(in srgb, var(--accent, #c6f24d) 60%, transparent);
+  color: var(--accent, var(--neon, #ff01e2));
+  border-color: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 60%, transparent);
 }
 
 .verdict.ko {
@@ -146,8 +146,8 @@
 }
 
 .cj-btn {
-  border: 1px solid var(--accent, #c6f24d);
-  color: var(--accent, #c6f24d);
+  border: 1px solid var(--accent, var(--neon, #ff01e2));
+  color: var(--accent, var(--neon, #ff01e2));
   background: transparent;
   border-radius: 6px;
   font-size: 0.75rem;
@@ -179,10 +179,10 @@
 /* --- Phase 7 : candidates causales apprises des mesures --- */
 
 .cj-cands {
-  border: 1px solid color-mix(in srgb, var(--accent, #c6f24d) 25%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 25%, transparent);
   border-radius: 10px;
   padding: 0.6rem 0.75rem;
-  background: color-mix(in srgb, var(--accent, #c6f24d) 4%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 4%, transparent);
   margin-bottom: 0.6rem;
 }
 
@@ -201,8 +201,8 @@
   font-size: 0.68rem;
   padding: 0.05rem 0.45rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent, #c6f24d) 15%, transparent);
-  color: var(--accent, #c6f24d);
+  background: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 15%, transparent);
+  color: var(--accent, var(--neon, #ff01e2));
 }
 
 .cj-cands-sub {
@@ -218,10 +218,10 @@
 }
 
 .cj-btn.ok {
-  border-color: color-mix(in srgb, var(--accent, #c6f24d) 50%, transparent);
-  color: var(--accent, #c6f24d);
+  border-color: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 50%, transparent);
+  color: var(--accent, var(--neon, #ff01e2));
 }
 
 .cj-btn.ok:hover:not(:disabled) {
-  border-color: var(--accent, #c6f24d);
+  border-color: var(--accent, var(--neon, #ff01e2));
 }

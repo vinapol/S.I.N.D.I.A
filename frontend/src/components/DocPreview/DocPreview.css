@@ -1,8 +1,110 @@
-.doc-frame {
-  width: 100%;
+.doc-preview-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   height: 100%;
-  min-height: 28rem;
+}
+
+.doc-preview-hit {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  cursor: zoom-in;
+  outline: none;
+}
+
+.doc-preview-hit:focus-visible {
+  box-shadow: inset 0 0 0 2px rgba(255, 1, 226, 0.45);
+  border-radius: 10px;
+}
+
+.doc-preview-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #ffb8f5;
+  background: rgba(12, 10, 18, 0.88);
+  border: 1px solid rgba(255, 1, 226, 0.35);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.doc-pdf-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 8px;
+  height: 100%;
+}
+
+.pdf-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  padding: 2px 2px 0;
+}
+
+.pdf-toolbar-title {
+  font-size: 12px;
+  color: var(--text-muted, #a0a6b0);
+  min-width: 0;
+}
+
+.pdf-open {
+  flex: none;
+  font-size: 12px;
+  color: var(--neon, #ff01e2);
+  text-decoration: none;
+}
+
+.pdf-open:hover {
+  text-decoration: underline;
+}
+
+.pdf-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim, #6e7480);
+}
+
+.pdf-pages {
+  flex: 1;
+  min-height: min(64vh, 560px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 8px;
+}
+
+.pdf-page {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+.doc-frame {
+  display: block;
+  width: 100%;
+  min-height: min(64vh, 560px);
   border: 0;
+  border-radius: 10px;
   background: #111;
 }
 
@@ -37,5 +139,5 @@
 }
 
 .doc-fallback a {
-  color: var(--accent);
+  color: var(--accent, var(--neon, #ff01e2));
 }

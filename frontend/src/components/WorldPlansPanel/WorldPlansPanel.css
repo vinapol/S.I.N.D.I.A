@@ -9,7 +9,7 @@
 .wp-error {
   margin: 0;
   font-size: 0.75rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .wp-error {
@@ -27,7 +27,7 @@
 
 .wp-item {
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--line, #24352c);
+  border: 1px solid var(--line, rgba(255,255,255,0.14));
   border-radius: 0.45rem;
   display: flex;
   flex-direction: column;
@@ -45,7 +45,7 @@
   font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #c6f24d;
+  color: var(--neon, #ff01e2);
 }
 
 .wp-goal {
@@ -56,7 +56,7 @@
   margin: 0;
   padding-left: 1.1rem;
   font-size: 0.78rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .wp-actions {
@@ -69,13 +69,13 @@
   font-size: 0.75rem;
   padding: 0.25rem 0.55rem;
   border-radius: 0.4rem;
-  border: 1px solid var(--line, #24352c);
+  border: 1px solid var(--line, rgba(255,255,255,0.14));
   background: transparent;
   color: inherit;
   cursor: pointer;
 }
 
 .wp-btn.ok:hover:not(:disabled) {
-  border-color: rgba(198, 242, 77, 0.5);
-  color: #c6f24d;
+  border-color: rgba(255, 1, 226, 0.5);
+  color: var(--neon, #ff01e2);
 }

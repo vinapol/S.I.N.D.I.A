@@ -35,8 +35,8 @@
 }
 
 .fact-prov-user {
-  color: var(--accent, #c6f24d);
-  border-color: color-mix(in srgb, var(--accent, #c6f24d) 40%, var(--line));
+  color: var(--accent, var(--neon, #ff01e2));
+  border-color: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 40%, var(--line));
 }
 
 .fact-badge {

@@ -29,8 +29,8 @@
   min-width: 1.2rem;
   padding: 0.05rem 0.35rem;
   border-radius: 999px;
-  background: rgba(198, 242, 77, 0.2);
-  color: #c6f24d;
-  border: 1px solid rgba(198, 242, 77, 0.35);
+  background: rgba(255, 1, 226, 0.2);
+  color: var(--neon, #ff01e2);
+  border: 1px solid rgba(255, 1, 226, 0.35);
   text-align: center;
 }

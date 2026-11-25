@@ -1,0 +1,1686 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>S.I.N.D.I.A. — Workspace & Chat</title>
+  <style>
+/* OD-LAYOUT-PRIMITIVES v1 — structure only: display, flex/grid, overflow, wrapping, ratio, geometry.
+   Put this @layer first; product CSS outside the layer wins ordinary layout rules.
+   Native hidden and closed-dialog states take precedence over component display rules. */
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+
+  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }
+  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }
+  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }
+  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }
+  .od-fill    { flex: 1 1 0; min-width: 0; }
+  .od-fixed   { flex: none; }
+  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }
+
+  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }
+  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }
+  .od-tile { display: grid; grid-template-rows: auto 1fr; }
+  :where(.od-tile) > :where(*) { display: block; }
+
+  .od-media { display: block; width: 100%; height: auto; aspect-ratio: var(--od-ratio, auto); }
+  .od-media-cover { object-fit: cover; }
+
+  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }
+
+  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .od-clamp-2 { -webkit-line-clamp: 2; }
+  .od-clamp-3 { -webkit-line-clamp: 3; }
+  .od-lines-2 { min-height: calc(2 * 1.4em); }
+  .od-nowrap  { white-space: nowrap; }
+  .od-keep    { word-break: keep-all; overflow-wrap: anywhere; }
+
+  .od-screen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+  .od-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+
+  .od-rail { display: flex; gap: var(--od-gap, 8px); overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+             padding-inline: var(--od-rail-pad, 16px); scroll-padding-inline: var(--od-rail-pad, 16px); }
+  .od-rail::-webkit-scrollbar { display: none; }
+  :where(.od-rail) > :where(*) { flex: none; scroll-snap-align: start; }
+  :where(.od-rail) > :where(:last-child) { margin-inline-end: var(--od-rail-pad, 16px); }
+
+  .od-spacer { flex: none; visibility: hidden; pointer-events: none; }
+  .od-touch  { min-width: 44px; min-height: 44px; }
+}
+:root [hidden]:where(:not([hidden="until-found" i])) { display: none; }
+/* /OD-LAYOUT-PRIMITIVES v1 */
+
+:root {
+  --bg: #0c0d10;
+  --bg-glow: #16081c;
+  --glass: rgba(28, 30, 36, 0.72);
+  --glass-strong: rgba(36, 38, 46, 0.88);
+  --glass-soft: rgba(255, 255, 255, 0.04);
+  --stroke: rgba(255, 255, 255, 0.08);
+  --stroke-strong: rgba(255, 255, 255, 0.14);
+  --text: #f2f3f5;
+  --text-muted: #a0a6b0;
+  --text-dim: #6e7480;
+  --neon: #ff01e2;
+  --neon-dim: #49016b;
+  --neon-soft: rgba(255, 1, 226, 0.16);
+  --neon-glow: 0 0 20px rgba(255, 1, 226, 0.28);
+  --violet-soft: rgba(73, 1, 107, 0.4);
+  --danger: #ff5c7a;
+  --ok: #34c759;
+  --radius: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+  --shadow: 0 8px 32px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  --shadow-fab: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur: 220ms;
+  --dur-out: 140ms;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+}
+
+body {
+  background:
+    radial-gradient(ellipse 80% 50% at 15% 20%, rgba(73, 1, 107, 0.35), transparent 55%),
+    radial-gradient(ellipse 60% 40% at 85% 70%, rgba(255, 1, 226, 0.08), transparent 50%),
+    var(--bg);
+}
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--neon);
+  outline-offset: 2px;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(340px, 0.88fr);
+  gap: 16px;
+  height: 100vh;
+  height: 100dvh;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--radius);
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(1.4);
+  -webkit-backdrop-filter: blur(28px) saturate(1.4);
+  border: 1px solid var(--stroke);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+/* ——— Workspace ——— */
+.workspace {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.ws-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 20px 8px;
+}
+
+.logo-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 35% 30%, var(--neon) 0%, transparent 55%),
+    radial-gradient(circle at 70% 70%, var(--neon-dim) 0%, #1a0a22 70%);
+  box-shadow: var(--neon-glow);
+  flex: none;
+}
+
+.brand-text { display: grid; gap: 1px; min-width: 0; }
+
+.brand-name {
+  font-weight: 650;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  color: var(--neon);
+}
+
+.brand-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.ws-nav {
+  display: flex;
+  justify-content: center;
+  padding: 8px 20px 12px;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--stroke);
+}
+
+.ws-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 18px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 13px;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.ws-nav-btn[aria-pressed="true"] {
+  background: var(--neon-soft);
+  color: var(--neon);
+  box-shadow: 0 0 0 1px rgba(255, 1, 226, 0.28);
+}
+
+@media (hover: hover) {
+  .ws-nav-btn:hover:not([aria-pressed="true"]) {
+    color: var(--text);
+    background: var(--glass-soft);
+  }
+}
+
+.ws-body {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  padding: 0 14px 14px;
+}
+
+.ws-list-pane,
+.ws-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: var(--radius-md);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--stroke);
+  overflow: hidden;
+}
+
+.ws-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px 6px;
+}
+
+.ws-list-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.type-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 12px 10px;
+}
+
+.chip {
+  min-height: 26px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--stroke);
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.chip[aria-pressed="true"] {
+  color: var(--neon);
+  border-color: rgba(255, 1, 226, 0.45);
+  background: var(--neon-soft);
+}
+
+@media (hover: hover) {
+  .chip:hover:not([aria-pressed="true"]) {
+    border-color: var(--stroke-strong);
+    color: var(--text);
+  }
+}
+
+.item-list {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px 10px;
+}
+
+.item-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  text-align: left;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  transition: background var(--dur) var(--ease);
+}
+
+.item-btn[aria-current="true"] {
+  background: var(--neon-soft);
+}
+
+@media (hover: hover) {
+  .item-btn:hover:not([aria-current="true"]) {
+    background: var(--glass-soft);
+  }
+}
+
+.item-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--violet-soft);
+  color: var(--neon);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.item-meta { display: grid; gap: 2px; min-width: 0; }
+
+.item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.item-sub {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  min-height: 48px;
+}
+
+.viewer-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.viewer-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--neon);
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--neon-soft);
+  border: 1px solid rgba(255, 1, 226, 0.22);
+}
+
+.viewer-content {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 18px 18px;
+  min-height: 0;
+}
+
+.viewer-empty {
+  height: 100%;
+  display: grid;
+  place-content: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--text-dim);
+  padding: 32px;
+}
+
+.viewer-empty strong {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.doc-block h2 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.doc-block p {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  max-width: 68ch;
+}
+
+.doc-block ul {
+  margin: 0;
+  padding-left: 1.2em;
+  color: var(--text-muted);
+}
+
+.code-pane {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.65;
+  color: #d4d8de;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.code-pane .kw { color: var(--neon); }
+.code-pane .cm { color: var(--text-dim); }
+.code-pane .str { color: #d4a8ff; }
+
+.mail-card {
+  max-width: 640px;
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.mail-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mail-row dt {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.mail-row dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.mail-body {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--stroke);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.mail-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-weight: 550;
+  font-size: 13px;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease), filter var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+
+.btn-primary {
+  background: var(--neon);
+  color: #120014;
+  box-shadow: var(--neon-glow);
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  border: 1px solid var(--stroke);
+}
+
+@media (hover: hover) {
+  .btn-ghost:hover { border-color: var(--stroke-strong); background: rgba(255, 255, 255, 0.1); }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+}
+
+.relation-graph { display: grid; gap: 12px; }
+
+.rel-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
+  display: grid;
+  gap: 8px;
+}
+
+.rel-card h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--neon);
+}
+
+.rel-card p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.rel-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--violet-soft);
+  color: #e9b8ff;
+  border: 1px solid rgba(73, 1, 107, 0.55);
+}
+
+/* ——— Chat ——— */
+.chat {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 0;
+}
+
+.chat-stage {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.float-controls {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  z-index: 12;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.float-controls > * { pointer-events: auto; }
+
+.fab {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--glass-strong);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  border: 1px solid var(--stroke-strong);
+  box-shadow: var(--shadow-fab);
+  color: var(--text);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.fab[aria-expanded="true"] {
+  background: var(--neon-soft);
+  border-color: rgba(255, 1, 226, 0.4);
+  box-shadow: var(--shadow-fab), var(--neon-glow);
+}
+
+@media (hover: hover) {
+  .fab:hover { transform: scale(1.05); }
+}
+
+.orb {
+  background:
+    radial-gradient(circle at 40% 35%, #fff 0 8%, transparent 9%),
+    radial-gradient(circle at 50% 50%, var(--neon) 0%, var(--neon-dim) 55%, #1a0518 100%);
+  border: 1px solid rgba(255, 1, 226, 0.35);
+  box-shadow: var(--shadow-fab), var(--neon-glow);
+}
+
+.orb[aria-expanded="true"] {
+  box-shadow: 0 0 22px rgba(255, 1, 226, 0.5), var(--shadow-fab);
+}
+
+.orb-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 1, 226, 0.35);
+  pointer-events: none;
+  opacity: 0.7;
+}
+
+.orb { position: relative; }
+
+.chat-heading-float {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  text-align: center;
+  pointer-events: none;
+  max-width: min(420px, calc(100% - 140px));
+}
+
+.chat-heading-float h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.6);
+}
+
+.chat-heading-float p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.thread {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 76px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bubble {
+  max-width: min(520px, 90%);
+  padding: 11px 15px;
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  background: linear-gradient(160deg, var(--neon-dim), #2a0140);
+  color: #f8e9ff;
+  border: 1px solid rgba(255, 1, 226, 0.22);
+  border-bottom-right-radius: 6px;
+}
+
+.bubble.assistant {
+  align-self: flex-start;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--stroke);
+  color: var(--text);
+  border-bottom-left-radius: 6px;
+}
+
+.bubble .role {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+  color: var(--text-dim);
+}
+
+.bubble.user .role { color: #f0a0e8; }
+.bubble.assistant .role { color: var(--neon); }
+
+.composer-wrap {
+  padding: 0 16px 16px;
+}
+
+.composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  align-items: end;
+  border-radius: 24px;
+  background: var(--glass-strong);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--stroke-strong);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
+}
+
+.composer label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.composer textarea {
+  width: 100%;
+  min-height: 40px;
+  max-height: 120px;
+  resize: none;
+  padding: 10px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.composer textarea::placeholder { color: var(--text-dim); }
+.composer textarea:focus { outline: none; }
+
+.composer .btn-primary {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+}
+
+/* ——— Floating popovers ——— */
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(2px);
+  z-index: 20;
+}
+
+.popover {
+  position: absolute;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  background: var(--glass-strong);
+  backdrop-filter: blur(32px) saturate(1.6);
+  -webkit-backdrop-filter: blur(32px) saturate(1.6);
+  border: 1px solid var(--stroke-strong);
+  border-radius: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 1, 226, 0.12);
+  overflow: hidden;
+  animation: pop-in var(--dur) var(--ease);
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.sys-panel {
+  top: 72px;
+  left: 16px;
+  width: min(340px, calc(100% - 32px));
+  max-height: min(420px, calc(100% - 96px));
+}
+
+.conv-panel {
+  top: 72px;
+  right: 16px;
+  width: min(300px, calc(100% - 32px));
+  max-height: min(460px, calc(100% - 96px));
+}
+
+.sys-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 8px;
+  gap: 2px;
+  border-bottom: 1px solid var(--stroke);
+}
+
+.sys-tab {
+  min-height: 34px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-radius: 999px;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.sys-tab[aria-selected="true"] {
+  color: var(--neon);
+  background: var(--neon-soft);
+}
+
+@media (hover: hover) {
+  .sys-tab:hover:not([aria-selected="true"]) { color: var(--text); background: var(--glass-soft); }
+}
+
+.sys-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  max-height: 340px;
+}
+
+.sys-section-title {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-dim);
+  padding: 0 4px;
+}
+
+.tool-row, .mcp-row, .sys-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  background: rgba(0, 0, 0, 0.22);
+  margin-bottom: 6px;
+}
+
+.tool-row:last-child,
+.mcp-row:last-child,
+.sys-row:last-child { margin-bottom: 0; }
+
+.tool-name, .mcp-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.tool-desc, .mcp-desc {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 6px rgba(52, 199, 89, 0.55);
+  flex: none;
+}
+
+.status-dot.off {
+  background: var(--text-dim);
+  box-shadow: none;
+}
+
+.switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+  flex: none;
+  transition: background var(--dur) var(--ease);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--neon-dim);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+  background: var(--neon);
+}
+
+.conv-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 14px 8px;
+}
+
+.conv-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.btn-new {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--neon-soft);
+  color: var(--neon);
+  border: 1px solid rgba(255, 1, 226, 0.3);
+  font-weight: 600;
+  font-size: 12px;
+  transition: background var(--dur) var(--ease);
+}
+
+@media (hover: hover) {
+  .btn-new:hover { background: rgba(255, 1, 226, 0.24); }
+}
+
+.conv-list {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px 12px;
+  min-height: 0;
+}
+
+.conv-item {
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 12px;
+  display: grid;
+  gap: 3px;
+  transition: background var(--dur) var(--ease);
+}
+
+.conv-item[aria-current="true"] {
+  background: var(--neon-soft);
+}
+
+@media (hover: hover) {
+  .conv-item:hover:not([aria-current="true"]) { background: var(--glass-soft); }
+}
+
+.conv-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.conv-item-time {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+@media (max-width: 1024px) {
+  .app {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+}
+
+@media (max-width: 720px) {
+  .ws-body { grid-template-columns: 1fr; }
+  .ws-list-pane { max-height: 38%; }
+  .chat-heading-float { max-width: calc(100% - 120px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- WORKSPACE -->
+    <aside class="panel workspace" aria-label="Workspace">
+      <header class="ws-brand">
+        <div class="logo-mark" aria-hidden="true"></div>
+        <div class="brand-text">
+          <div class="brand-name">S.I.N.D.I.A.</div>
+          <div class="brand-sub">Symbolique · déterministe</div>
+        </div>
+      </header>
+
+      <nav class="ws-nav" aria-label="Navigation workspace">
+        <div class="segmented">
+          <button type="button" class="ws-nav-btn" id="nav-memoire" data-ws-view="memoire" aria-pressed="true">
+            <svg class="od-icon" style="--od-icon-size:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v2H4V7Zm0 4h16v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-6Z"/></svg>
+            Mémoire
+          </button>
+          <button type="button" class="ws-nav-btn" id="nav-relation" data-ws-view="relation" aria-pressed="false">
+            <svg class="od-icon" style="--od-icon-size:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 11.2 15.5 7.2M8.2 12.8l7.3 4"/></svg>
+            Relation
+          </button>
+        </div>
+      </nav>
+
+      <div class="ws-body">
+        <div class="ws-list-pane">
+          <div class="ws-list-head">
+            <span class="ws-list-title" id="list-title">Contenus</span>
+          </div>
+          <div class="type-filter" id="type-filter" role="toolbar" aria-label="Filtrer par type">
+            <button type="button" class="chip" data-type="all" aria-pressed="true">Tous</button>
+            <button type="button" class="chip" data-type="document" aria-pressed="false">Docs</button>
+            <button type="button" class="chip" data-type="code" aria-pressed="false">Code</button>
+            <button type="button" class="chip" data-type="texte" aria-pressed="false">Texte</button>
+            <button type="button" class="chip" data-type="mail-out" aria-pressed="false">À envoyer</button>
+            <button type="button" class="chip" data-type="mail-in" aria-pressed="false">Reçus</button>
+          </div>
+          <div class="item-list" id="item-list" role="listbox" aria-label="Éléments mémoire"></div>
+        </div>
+
+        <section class="ws-viewer" aria-label="Visualiseur">
+          <div class="viewer-bar">
+            <span class="viewer-path od-truncate" id="viewer-path">Sélectionnez un élément</span>
+            <span class="viewer-badge" id="viewer-badge" hidden>TYPE</span>
+          </div>
+          <div class="viewer-content" id="viewer-content">
+            <div class="viewer-empty">
+              <strong>Aucun contenu ouvert</strong>
+              <span>Choisissez un document, un fichier code, un texte ou un mail dans la liste.</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- CHAT -->
+    <section class="panel chat" aria-label="Chat">
+      <div class="chat-stage">
+        <div class="float-controls">
+          <button type="button" class="fab orb od-touch" id="orb-btn" aria-label="Ouvrir le menu Outils, MCP et Système" aria-expanded="false" aria-controls="sys-panel">
+            <span class="orb-ring" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="fab od-touch" id="conv-fab" aria-label="Ouvrir les conversations" aria-expanded="false" aria-controls="conv-panel">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V6.5Z"/></svg>
+          </button>
+        </div>
+
+        <div class="chat-heading-float">
+          <h1 id="thread-title">Discussion</h1>
+          <p id="thread-meta">Historique &amp; nouvelle conversation</p>
+        </div>
+
+        <div class="scrim" id="scrim" hidden></div>
+
+        <div class="popover sys-panel" id="sys-panel" role="dialog" aria-label="Panneau système" hidden>
+          <div class="sys-tabs" role="tablist" aria-label="Sections">
+            <button type="button" class="sys-tab" role="tab" id="tab-outils" data-sys-tab="outils" aria-selected="true" aria-controls="panel-outils">Outils</button>
+            <button type="button" class="sys-tab" role="tab" id="tab-mcp" data-sys-tab="mcp" aria-selected="false" aria-controls="panel-mcp">MCP</button>
+            <button type="button" class="sys-tab" role="tab" id="tab-systeme" data-sys-tab="systeme" aria-selected="false" aria-controls="panel-systeme">Système</button>
+          </div>
+          <div class="sys-body">
+            <div id="panel-outils" role="tabpanel" aria-labelledby="tab-outils">
+              <p class="sys-section-title">Outils · 37 / 37</p>
+              <div class="tool-row">
+                <div>
+                  <div class="tool-name">Recherche fichiers</div>
+                  <div class="tool-desc">Indexer et ouvrir le workspace</div>
+                </div>
+                <span class="status-dot" title="Actif" aria-label="Actif"></span>
+              </div>
+              <div class="tool-row">
+                <div>
+                  <div class="tool-name">Exécution shell</div>
+                  <div class="tool-desc">Commandes locales contrôlées</div>
+                </div>
+                <span class="status-dot" title="Actif" aria-label="Actif"></span>
+              </div>
+              <div class="tool-row">
+                <div>
+                  <div class="tool-name">Génération compose</div>
+                  <div class="tool-desc">Assemblage de modules S.I.N.D.I.A.</div>
+                </div>
+                <span class="status-dot" title="Actif" aria-label="Actif"></span>
+              </div>
+              <div class="tool-row">
+                <div>
+                  <div class="tool-name">Voix</div>
+                  <div class="tool-desc">Synthèse &amp; entrée vocale</div>
+                </div>
+                <button type="button" class="switch" id="voice-switch" role="switch" aria-checked="true" aria-label="Voix"></button>
+              </div>
+            </div>
+            <div id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp" hidden>
+              <p class="sys-section-title">Serveurs MCP · 2</p>
+              <div class="mcp-row">
+                <div>
+                  <div class="mcp-name">filesystem</div>
+                  <div class="mcp-desc">Accès lecture projet</div>
+                </div>
+                <span class="status-dot" title="Connecté" aria-label="Connecté"></span>
+              </div>
+              <div class="mcp-row">
+                <div>
+                  <div class="mcp-name">slack-bridge</div>
+                  <div class="mcp-desc">Notifications équipe</div>
+                </div>
+                <span class="status-dot" title="Connecté" aria-label="Connecté"></span>
+              </div>
+            </div>
+            <div id="panel-systeme" role="tabpanel" aria-labelledby="tab-systeme" hidden>
+              <p class="sys-section-title">Système</p>
+              <div class="sys-row">
+                <div class="od-field od-fill">
+                  <span>Backend</span>
+                  <span style="font-size:12px;color:var(--text-dim)">http://127.0.0.1:8000</span>
+                </div>
+                <span class="status-dot" title="OK" aria-label="OK"></span>
+              </div>
+              <div class="sys-row">
+                <div class="od-field od-fill">
+                  <span>Environnement</span>
+                  <span style="font-size:12px;color:var(--text-dim)">local · Piper + Slack</span>
+                </div>
+                <span class="status-dot" title="OK" aria-label="OK"></span>
+              </div>
+              <div class="sys-row">
+                <div class="od-field od-fill">
+                  <span>Thème</span>
+                  <span style="font-size:12px;color:var(--text-dim)">Anthracite · néon magenta</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="popover conv-panel" id="conv-panel" role="dialog" aria-label="Conversations" hidden>
+          <div class="conv-panel-head">
+            <span class="conv-panel-title">Conversations</span>
+            <button type="button" class="btn-new" id="btn-new-chat">+ Nouvelle</button>
+          </div>
+          <div class="conv-list" id="conv-list" role="listbox" aria-label="Historique"></div>
+        </div>
+
+        <div class="thread">
+          <div class="messages" id="messages" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer" id="composer">
+          <label for="composer-input">Message</label>
+          <textarea id="composer-input" rows="1" placeholder="Écrire à S.I.N.D.I.A.…" autocomplete="off"></textarea>
+          <button type="button" class="btn btn-primary" id="btn-send">Envoyer</button>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <script>
+(function () {
+  "use strict";
+
+  const TYPE_LABELS = {
+    document: "Document",
+    code: "Code",
+    texte: "Texte",
+    "mail-out": "À envoyer",
+    "mail-in": "Reçu",
+  };
+
+  const TYPE_SHORT = {
+    document: "DOC",
+    code: "PY",
+    texte: "TXT",
+    "mail-out": "OUT",
+    "mail-in": "IN",
+  };
+
+  const memoryItems = [
+    {
+      id: "m1",
+      type: "document",
+      title: "Plan d’assemblage — module connexion",
+      path: "mémoire/plans/module-connexion.md",
+      sub: "Mis à jour · aujourd’hui",
+      body: {
+        kind: "doc",
+        title: "Plan d’assemblage",
+        html: "<p>Assemblage du module de connexion S.I.N.D.I.A. à partir de <code>snippets/sindia.py</code>.</p><ul><li>Valider le graphe de dépendances</li><li>Générer le compose</li><li>Brancher MCP filesystem + slack-bridge</li></ul><p style=\"color:var(--danger)\">Dernière génération : délai dépassé (timeout).</p>",
+      },
+    },
+    {
+      id: "m2",
+      type: "code",
+      title: "snippets/sindia.py",
+      path: "snippets/sindia.py",
+      sub: "Python · 128 lignes",
+      body: {
+        kind: "code",
+        text: `<span class="cm"># S.I.N.D.I.A. — noyau symbolique</span>\n<span class="kw">from</span> typing <span class="kw">import</span> Any\n\n<span class="kw">class</span> SindiaCore:\n    <span class="kw">def</span> __init__(self, graph: dict[str, Any]):\n        self.graph = graph\n\n    <span class="kw">def</span> assemble(self, module_id: str) -> dict:\n        <span class="cm"># Compose déterministe à partir du graphe</span>\n        node = self.graph.get(module_id)\n        <span class="kw">if</span> node <span class="kw">is</span> <span class="kw">None</span>:\n            <span class="kw">raise</span> KeyError(<span class="str">f"module inconnu: {module_id}"</span>)\n        <span class="kw">return</span> {<span class="str">"id"</span>: module_id, <span class="str">"edges"</span>: node.get(<span class="str">"edges"</span>, [])}`,
+      },
+    },
+    {
+      id: "m3",
+      type: "texte",
+      title: "Notes — exploration relations",
+      path: "mémoire/notes/relations.txt",
+      sub: "Brouillon",
+      body: {
+        kind: "doc",
+        title: "Notes d’exploration",
+        html: "<p>Cartographier les liens entre agents, outils et dossiers projet. Priorité : garder la mémoire locale synchronisée avec le graphe Relation.</p>",
+      },
+    },
+    {
+      id: "m4",
+      type: "mail-out",
+      title: "Relance backend — équipe infra",
+      path: "mails/à-envoyer/relance-backend.eml",
+      sub: "Brouillon · prêt",
+      body: {
+        kind: "mail-out",
+        to: "infra@sindia.local",
+        subject: "Port 8000 occupé — redémarrage backend",
+        text: "Bonjour,\n\nLe backend uvicorn refuse le démarrage (Address already in use sur :8000).\nPouvez-vous confirmer le process actif puis relancer avec Piper + Slack ?\n\nMerci,\nS.I.N.D.I.A.",
+      },
+    },
+    {
+      id: "m5",
+      type: "mail-in",
+      title: "Accusé Slack bridge",
+      path: "mails/reçus/slack-ack.eml",
+      sub: "Reçu · hier",
+      body: {
+        kind: "mail-in",
+        from: "slack-bridge@sindia.local",
+        subject: "MCP slack-bridge · connecté",
+        text: "Le serveur MCP slack-bridge est en ligne.\nCanal #ops synchronisé.\n\n— Système",
+      },
+    },
+  ];
+
+  const relations = [
+    {
+      id: "r1",
+      title: "Agent ↔ Backend",
+      path: "relations/agent-backend",
+      sub: "Lien opérationnel",
+      tags: ["runtime", "uvicorn"],
+      desc: "Le chat pilote le backend local via health-check et redémarrage contrôlé.",
+    },
+    {
+      id: "r2",
+      title: "Mémoire ↔ Documents",
+      path: "relations/memoire-docs",
+      sub: "Index symbolique",
+      tags: ["RAG", "fichiers"],
+      desc: "Chaque document indexé reste adressable depuis le workspace Mémoire.",
+    },
+    {
+      id: "r3",
+      title: "MCP ↔ Outils",
+      path: "relations/mcp-outils",
+      sub: "2 serveurs",
+      tags: ["filesystem", "slack"],
+      desc: "Les outils métier consomment les serveurs MCP déclarés dans le panneau circulaire.",
+    },
+  ];
+
+  const conversations = [
+    {
+      id: "c1",
+      title: "Assemble un module de connexion",
+      time: "Aujourd’hui · 14:12",
+      messages: [
+        { role: "user", text: "Assemble un module de connexion à partir de snippets/sindia.py" },
+        { role: "assistant", text: "Plan d’assemblage prêt. La génération compose a échoué (timeout). Je peux relancer ou ouvrir le fichier dans le workspace." },
+      ],
+    },
+    {
+      id: "c2",
+      title: "Ping",
+      time: "Aujourd’hui · 11:03",
+      messages: [
+        { role: "user", text: "ping" },
+        { role: "assistant", text: "pong — backend joignable, voix ON, outils 37/37." },
+      ],
+    },
+    {
+      id: "c3",
+      title: "Code pour compter les relations",
+      time: "Hier · 18:40",
+      messages: [
+        { role: "user", text: "Montre-moi le code pour compter les relations actives." },
+        { role: "assistant", text: "Je propose une passe sur le graphe Relation : len(edges) filtrées par statut actif. Ouvre l’onglet Relation pour visualiser le graphe." },
+      ],
+    },
+  ];
+
+  const state = {
+    wsView: "memoire",
+    typeFilter: "all",
+    selectedItemId: "m1",
+    selectedRelationId: "r1",
+    activeConvId: "c1",
+    sysOpen: false,
+    convOpen: false,
+    sysTab: "outils",
+    voiceOn: true,
+  };
+
+  const el = {
+    itemList: document.getElementById("item-list"),
+    typeFilter: document.getElementById("type-filter"),
+    viewerPath: document.getElementById("viewer-path"),
+    viewerBadge: document.getElementById("viewer-badge"),
+    viewerContent: document.getElementById("viewer-content"),
+    listTitle: document.getElementById("list-title"),
+    convList: document.getElementById("conv-list"),
+    messages: document.getElementById("messages"),
+    threadTitle: document.getElementById("thread-title"),
+    threadMeta: document.getElementById("thread-meta"),
+    composerInput: document.getElementById("composer-input"),
+    btnSend: document.getElementById("btn-send"),
+    btnNew: document.getElementById("btn-new-chat"),
+    orb: document.getElementById("orb-btn"),
+    convFab: document.getElementById("conv-fab"),
+    sysPanel: document.getElementById("sys-panel"),
+    convPanel: document.getElementById("conv-panel"),
+    scrim: document.getElementById("scrim"),
+    voiceSwitch: document.getElementById("voice-switch"),
+  };
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function syncOverlay() {
+    const any = state.sysOpen || state.convOpen;
+    el.scrim.hidden = !any;
+    el.sysPanel.hidden = !state.sysOpen;
+    el.convPanel.hidden = !state.convOpen;
+    el.orb.setAttribute("aria-expanded", String(state.sysOpen));
+    el.convFab.setAttribute("aria-expanded", String(state.convOpen));
+  }
+
+  function setSysOpen(open) {
+    state.sysOpen = open;
+    if (open) state.convOpen = false;
+    syncOverlay();
+  }
+
+  function setConvOpen(open) {
+    state.convOpen = open;
+    if (open) state.sysOpen = false;
+    syncOverlay();
+  }
+
+  function closeOverlays() {
+    state.sysOpen = false;
+    state.convOpen = false;
+    syncOverlay();
+  }
+
+  function setWsView(view) {
+    state.wsView = view;
+    document.querySelectorAll("[data-ws-view]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.getAttribute("data-ws-view") === view));
+    });
+    el.typeFilter.hidden = view !== "memoire";
+    el.listTitle.textContent = view === "memoire" ? "Contenus" : "Relations";
+    if (view === "memoire") {
+      renderItemList();
+      const item = memoryItems.find((i) => i.id === state.selectedItemId) || memoryItems[0];
+      if (item) selectMemoryItem(item.id);
+    } else {
+      renderRelationList();
+      selectRelation(state.selectedRelationId);
+    }
+  }
+
+  function renderItemList() {
+    const items = memoryItems.filter(
+      (i) => state.typeFilter === "all" || i.type === state.typeFilter
+    );
+    el.itemList.innerHTML = "";
+    if (!items.length) {
+      el.itemList.innerHTML = '<p style="padding:12px;color:var(--text-dim);font-size:13px">Aucun élément pour ce filtre.</p>';
+      return;
+    }
+    items.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "item-btn";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-current", String(item.id === state.selectedItemId));
+      btn.innerHTML =
+        '<span class="item-icon">' +
+        escapeHtml(TYPE_SHORT[item.type] || "?") +
+        '</span><span class="item-meta"><span class="item-title od-clamp-2">' +
+        escapeHtml(item.title) +
+        '</span><span class="item-sub od-truncate">' +
+        escapeHtml(item.sub) +
+        "</span></span>";
+      btn.addEventListener("click", () => selectMemoryItem(item.id));
+      el.itemList.appendChild(btn);
+    });
+  }
+
+  function renderRelationList() {
+    el.itemList.innerHTML = "";
+    relations.forEach((rel) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "item-btn";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-current", String(rel.id === state.selectedRelationId));
+      btn.innerHTML =
+        '<span class="item-icon">REL</span><span class="item-meta"><span class="item-title od-clamp-2">' +
+        escapeHtml(rel.title) +
+        '</span><span class="item-sub od-truncate">' +
+        escapeHtml(rel.sub) +
+        "</span></span>";
+      btn.addEventListener("click", () => selectRelation(rel.id));
+      el.itemList.appendChild(btn);
+    });
+  }
+
+  function selectMemoryItem(id) {
+    state.selectedItemId = id;
+    const item = memoryItems.find((i) => i.id === id);
+    if (!item) return;
+    renderItemList();
+    el.viewerPath.textContent = item.path;
+    el.viewerBadge.hidden = false;
+    el.viewerBadge.textContent = TYPE_LABELS[item.type] || item.type;
+    const b = item.body;
+    if (b.kind === "code") {
+      el.viewerContent.innerHTML = '<pre class="code-pane" tabindex="0">' + b.text + "</pre>";
+    } else if (b.kind === "mail-out" || b.kind === "mail-in") {
+      const isOut = b.kind === "mail-out";
+      el.viewerContent.innerHTML =
+        '<article class="mail-card">' +
+        "<dl>" +
+        (isOut
+          ? '<div class="mail-row"><dt>À</dt><dd>' + escapeHtml(b.to) + "</dd></div>"
+          : '<div class="mail-row"><dt>De</dt><dd>' + escapeHtml(b.from) + "</dd></div>") +
+        '<div class="mail-row"><dt>Objet</dt><dd>' +
+        escapeHtml(b.subject) +
+        "</dd></div></dl>" +
+        '<pre class="mail-body">' +
+        escapeHtml(b.text) +
+        "</pre>" +
+        (isOut
+          ? '<div class="mail-actions"><button type="button" class="btn btn-primary" id="mail-send">Envoyer le mail</button><button type="button" class="btn btn-ghost" id="mail-edit">Éditer</button></div>'
+          : '<div class="mail-actions"><button type="button" class="btn btn-ghost" id="mail-reply">Répondre</button></div>') +
+        "</article>";
+      const sendBtn = document.getElementById("mail-send");
+      if (sendBtn) {
+        sendBtn.addEventListener("click", () => {
+          sendBtn.textContent = "Envoyé ✓";
+          sendBtn.disabled = true;
+        });
+      }
+      const replyBtn = document.getElementById("mail-reply");
+      if (replyBtn) {
+        replyBtn.addEventListener("click", () => {
+          el.composerInput.value = "Re: " + b.subject + "\n\n";
+          el.composerInput.focus();
+        });
+      }
+    } else {
+      el.viewerContent.innerHTML =
+        '<div class="doc-block"><h2>' +
+        escapeHtml(b.title) +
+        "</h2>" +
+        b.html +
+        "</div>";
+    }
+  }
+
+  function selectRelation(id) {
+    state.selectedRelationId = id;
+    const rel = relations.find((r) => r.id === id);
+    if (!rel) return;
+    renderRelationList();
+    el.viewerPath.textContent = rel.path;
+    el.viewerBadge.hidden = false;
+    el.viewerBadge.textContent = "Relation";
+    el.viewerContent.innerHTML =
+      '<div class="relation-graph"><article class="rel-card"><h3>' +
+      escapeHtml(rel.title) +
+      "</h3><p>" +
+      escapeHtml(rel.desc) +
+      '</p><div class="rel-tags">' +
+      rel.tags.map((t) => '<span class="tag">' + escapeHtml(t) + "</span>").join("") +
+      "</div></article>" +
+      relations
+        .filter((r) => r.id !== rel.id)
+        .map(
+          (r) =>
+            '<article class="rel-card"><h3>' +
+            escapeHtml(r.title) +
+            "</h3><p>" +
+            escapeHtml(r.desc) +
+            "</p></article>"
+        )
+        .join("") +
+      "</div>";
+  }
+
+  function renderConversations() {
+    el.convList.innerHTML = "";
+    conversations.forEach((c) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "conv-item";
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-current", String(c.id === state.activeConvId));
+      btn.innerHTML =
+        '<span class="conv-item-title od-clamp-2">' +
+        escapeHtml(c.title) +
+        '</span><span class="conv-item-time">' +
+        escapeHtml(c.time) +
+        "</span>";
+      btn.addEventListener("click", () => {
+        selectConversation(c.id);
+        setConvOpen(false);
+      });
+      el.convList.appendChild(btn);
+    });
+  }
+
+  function selectConversation(id) {
+    state.activeConvId = id;
+    const conv = conversations.find((c) => c.id === id);
+    if (!conv) return;
+    renderConversations();
+    el.threadTitle.textContent = conv.title;
+    el.threadMeta.textContent = conv.time;
+    el.messages.innerHTML = "";
+    conv.messages.forEach((m) => appendBubble(m.role, m.text));
+    el.messages.scrollTop = el.messages.scrollHeight;
+  }
+
+  function appendBubble(role, text) {
+    const div = document.createElement("div");
+    div.className = "bubble " + role;
+    div.innerHTML =
+      '<span class="role">' +
+      (role === "user" ? "Vous" : "S.I.N.D.I.A.") +
+      "</span>" +
+      escapeHtml(text);
+    el.messages.appendChild(div);
+  }
+
+  function sendMessage() {
+    const text = el.composerInput.value.trim();
+    if (!text) return;
+    const conv = conversations.find((c) => c.id === state.activeConvId);
+    if (!conv) return;
+    conv.messages.push({ role: "user", text });
+    appendBubble("user", text);
+    el.composerInput.value = "";
+    const reply =
+      "Reçu. J’ouvre le workspace si besoin — Mémoire / Relation restent synchronisés avec cette discussion.";
+    conv.messages.push({ role: "assistant", text: reply });
+    window.setTimeout(() => {
+      appendBubble("assistant", reply);
+      el.messages.scrollTop = el.messages.scrollHeight;
+    }, 350);
+    el.messages.scrollTop = el.messages.scrollHeight;
+  }
+
+  function newConversation() {
+    const id = "c" + Date.now();
+    const conv = {
+      id,
+      title: "Nouvelle discussion",
+      time: "À l’instant",
+      messages: [
+        {
+          role: "assistant",
+          text: "Nouvelle conversation. Décrivez la tâche — le workspace à gauche affichera documents, code et mails liés.",
+        },
+      ],
+    };
+    conversations.unshift(conv);
+    selectConversation(id);
+    setConvOpen(false);
+    el.composerInput.focus();
+  }
+
+  function setSysTab(tab) {
+    state.sysTab = tab;
+    document.querySelectorAll(".sys-tab").forEach((btn) => {
+      const on = btn.getAttribute("data-sys-tab") === tab;
+      btn.setAttribute("aria-selected", String(on));
+    });
+    ["outils", "mcp", "systeme"].forEach((name) => {
+      const panel = document.getElementById("panel-" + name);
+      if (panel) panel.hidden = name !== tab;
+    });
+  }
+
+  document.querySelectorAll("[data-ws-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setWsView(btn.getAttribute("data-ws-view")));
+  });
+
+  el.typeFilter.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-type]");
+    if (!chip) return;
+    state.typeFilter = chip.getAttribute("data-type");
+    el.typeFilter.querySelectorAll("[data-type]").forEach((c) => {
+      c.setAttribute("aria-pressed", String(c === chip));
+    });
+    renderItemList();
+  });
+
+  el.orb.addEventListener("click", () => setSysOpen(!state.sysOpen));
+  el.convFab.addEventListener("click", () => setConvOpen(!state.convOpen));
+  el.scrim.addEventListener("click", closeOverlays);
+
+  document.querySelectorAll(".sys-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setSysTab(btn.getAttribute("data-sys-tab")));
+  });
+
+  el.voiceSwitch.addEventListener("click", () => {
+    state.voiceOn = !state.voiceOn;
+    el.voiceSwitch.setAttribute("aria-checked", String(state.voiceOn));
+  });
+
+  el.btnNew.addEventListener("click", newConversation);
+  el.btnSend.addEventListener("click", sendMessage);
+  el.composerInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && (state.sysOpen || state.convOpen)) closeOverlays();
+  });
+
+  setWsView("memoire");
+  renderConversations();
+  selectConversation(state.activeConvId);
+})();
+  </script>
+</body>
+</html>

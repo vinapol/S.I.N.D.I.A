@@ -1,39 +1,6 @@
-@import "./theme.css";
+@import "./styles/sindia-shell.css";
 
-body {
-  font-family: var(--font-body);
-  color: var(--ink);
-  background:
-    radial-gradient(ellipse 80% 50% at 10% -10%, #1a3a28 0%, transparent 55%),
-    radial-gradient(ellipse 60% 40% at 100% 0%, #243018 0%, transparent 45%),
-    linear-gradient(165deg, var(--bg0), var(--bg1));
-  background-attachment: fixed;
-  scrollbar-width: none;
-}
-
-body::-webkit-scrollbar,
-*::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-  display: none;
-}
-
-* {
-  scrollbar-width: none;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
-}
-
-/* Garde-fous anti-débordement (les vues scrollent dans leur colonne). */
+/* Garde-fous anti-débordement */
 img,
 canvas,
 video {

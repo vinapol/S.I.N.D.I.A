@@ -22,7 +22,7 @@ export function ChatComposer(p: Props) {
       <button
         type="button"
         className={`composer-voice${voice ? " on" : ""}`}
-        title={voice ? "Voix active (Pocket TTS)" : "Voix coupée"}
+        title={voice ? "Voix active (Piper)" : "Voix coupée"}
         aria-pressed={voice}
         onClick={() => {
           const on = !voice;

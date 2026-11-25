@@ -1,0 +1,133 @@
+.doc-modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+}
+
+.doc-modal-scrim {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  background: rgba(4, 5, 8, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.doc-modal-panel {
+  position: relative;
+  z-index: 1;
+  width: min(1100px, 96vw);
+  height: min(88vh, 920px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 18px;
+  background: #12141a;
+  border: 1px solid rgba(255, 1, 226, 0.22);
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.04),
+    0 0 40px rgba(255, 1, 226, 0.12);
+  overflow: hidden;
+}
+
+.doc-modal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.doc-modal-titles {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.doc-modal-titles strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text, #f2f3f5);
+}
+
+.doc-modal-titles span {
+  font-size: 11px;
+  color: var(--text-dim, #6e7480);
+}
+
+.doc-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.doc-modal-link,
+.doc-modal-close {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted, #a0a6b0);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.doc-modal-close {
+  color: var(--neon, #ff01e2);
+  border-color: rgba(255, 1, 226, 0.35);
+  background: rgba(255, 1, 226, 0.1);
+  cursor: pointer;
+}
+
+.doc-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-modal-body .doc-pdf-wrap,
+.doc-modal-body .doc-preview-hit {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.doc-modal-body .pdf-pages {
+  min-height: min(72vh, 740px);
+}
+
+.doc-modal-body .pdf-page {
+  max-width: 100%;
+}
+
+.doc-modal-body .doc-text {
+  font-size: 0.95rem;
+  line-height: 1.55;
+  max-width: 78ch;
+  margin: 0 auto;
+}
+
+.doc-modal-body .doc-image-wrap img {
+  max-height: min(78vh, 820px);
+}

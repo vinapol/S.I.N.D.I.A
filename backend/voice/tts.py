@@ -1,24 +1,30 @@
-"""Couche VOICE — synthèse vocale Kokoro (hexgrad, 82M params).
+"""Couche VOICE — synthèse vocale.
 
-Transforme le texte de sortie de SINDIA (result.reply) en fichier WAV.
-Modèle local, 100 % CPU, aucun LLM : l'appel est déterministe. Le pipeline
-et le modèle sont gardés en mémoire (import → premier appel lent, appels
-suivants quasi temps réel). Les poids (~300 Mo) sont téléchargés de HF au
-premier appel.
+Moteurs (TTS_ENGINE) :
+  piper  — Piper local CPU (défaut). Voix FR ONNX.
+  xtts   — XTTS-v2 clone local (TTS_VOICE_REF=…wav).
+  edge   — Edge TTS (Microsoft neural, réseau).
+  kokoro — Kokoro local CPU (hexgrad).
 
 Env (backend/.env) :
   TTS_ENABLED=1
-  TTS_LANGUAGE=french     informatif
-  TTS_VOICE=ff_siwis      voix Kokoro (ff_*=FR, bf_*=EN-GB, bm_*=EN-GB masc…)
+  TTS_ENGINE=piper
+  TTS_LANGUAGE=french
+  TTS_VOICE=fr_FR-siwis-medium
+  TTS_VOICE_REF=./data/voices/friday_ref_20s.wav
   TTS_PROFILE=friday      "" | friday | jarvis
+  PIPER_MODELS_DIR=./data/piper
   TTS_MAX_CHARS=600
   Sous-params : TTS_TEMPO, TTS_EQ, TTS_COMPRESS, TTS_PUNCT, TTS_REVERB
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -29,35 +35,74 @@ load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 TTS_ENABLED = os.getenv("TTS_ENABLED", "1") == "1"
 TTS_LANGUAGE = os.getenv("TTS_LANGUAGE", "french")
 TTS_MAX_CHARS = int(os.getenv("TTS_MAX_CHARS", "600"))
+TTS_ENGINE = os.getenv("TTS_ENGINE", "piper").strip().lower()
+if TTS_ENGINE not in ("piper", "edge", "kokoro", "xtts"):
+    TTS_ENGINE = "piper"
+
+_BACKEND_ROOT = Path(__file__).parent.parent
+PIPER_MODELS_DIR = Path(
+    os.getenv("PIPER_MODELS_DIR", str(_BACKEND_ROOT / "data" / "piper"))
+)
+TTS_VOICE_REF = Path(
+    os.getenv(
+        "TTS_VOICE_REF",
+        str(_BACKEND_ROOT / "data" / "voices" / "friday_ref_20s.wav"),
+    )
+)
+TTS_XTTS_LANG = os.getenv("TTS_XTTS_LANG", "fr").strip() or "fr"
 
 # Profils « assistant de bord » — jamais animatrice radio.
 _PROFILE_DEFAULTS: dict[str, dict[str, str]] = {
     "": {
-        "voice": "bf_emma",
+        "voice_piper": "fr_FR-siwis-medium",
+        "voice_edge": "fr-FR-DeniseNeural",
+        "voice_kokoro": "bf_emma",
         "reverb": "0.0",
         "tempo": "1.0",
         "eq": "0",
         "compress": "0",
         "punct": "0",
     },
-    # F.R.I.D.A.Y. — claire, régulière, sèche (pas de résonance de salle).
+    # F.R.I.D.A.Y. — claire, régulière (siwis).
     "friday": {
-        "voice": "ff_siwis",
+        "voice_piper": "fr_FR-siwis-medium",
+        "voice_edge": "fr-FR-DeniseNeural",
+        "voice_kokoro": "ff_siwis",
         "reverb": "0.0",
         "tempo": "1.06",
         "eq": "1",
         "compress": "1",
         "punct": "1",
     },
-    # J.A.R.V.I.S. — plus grave / posé (voix masculine EN bm_george).
+    # J.A.R.V.I.S. — plus grave / posé (tom).
     "jarvis": {
-        "voice": "bm_george",
+        "voice_piper": "fr_FR-tom-medium",
+        "voice_edge": "fr-FR-HenriNeural",
+        "voice_kokoro": "bm_george",
         "reverb": "0.0",
         "tempo": "0.98",
         "eq": "1",
         "compress": "1",
         "punct": "1",
     },
+}
+
+# Anciens ids → Piper (si .env pas encore migré).
+_VOICE_TO_PIPER = {
+    "ff_siwis": "fr_FR-siwis-medium",
+    "bf_emma": "fr_FR-siwis-medium",
+    "bm_george": "fr_FR-tom-medium",
+    "fr-FR-DeniseNeural": "fr_FR-siwis-medium",
+    "fr-FR-EloiseNeural": "fr_FR-siwis-medium",
+    "fr-FR-HenriNeural": "fr_FR-tom-medium",
+}
+
+_KOKORO_TO_EDGE = {
+    "ff_siwis": "fr-FR-DeniseNeural",
+    "bf_emma": "fr-FR-EloiseNeural",
+    "bm_george": "fr-FR-HenriNeural",
+    "af_bella": "en-US-JennyNeural",
+    "af_sarah": "en-US-AriaNeural",
 }
 
 TTS_PROFILE = os.getenv("TTS_PROFILE", "friday").strip().lower()
@@ -76,7 +121,18 @@ def _p(env_key: str, default: str) -> str:
     return v
 
 
-TTS_VOICE = os.getenv("TTS_VOICE") or _PROF["voice"]
+def _default_voice() -> str:
+    if TTS_ENGINE == "xtts":
+        return "friday_clone"
+    return _PROF[f"voice_{TTS_ENGINE}"]
+
+
+TTS_VOICE = os.getenv("TTS_VOICE") or _default_voice()
+if TTS_ENGINE == "piper" and TTS_VOICE in _VOICE_TO_PIPER:
+    TTS_VOICE = _VOICE_TO_PIPER[TTS_VOICE]
+elif TTS_ENGINE == "edge" and TTS_VOICE in _KOKORO_TO_EDGE:
+    TTS_VOICE = _KOKORO_TO_EDGE[TTS_VOICE]
+
 TTS_REVERB = min(max(float(_p("TTS_REVERB", _PROF["reverb"])), 0.0), 0.6)
 TTS_TEMPO = min(max(float(_p("TTS_TEMPO", _PROF["tempo"])), 0.8), 1.5)
 TTS_EQ = _p("TTS_EQ", _PROF["eq"]) == "1"
@@ -84,10 +140,10 @@ TTS_COMPRESS = _p("TTS_COMPRESS", _PROF["compress"]) == "1"
 TTS_PUNCT = _p("TTS_PUNCT", _PROF["punct"]) == "1"
 
 OUTPUT_DIR = Path(
-    os.getenv("TTS_OUTPUT_DIR", str(Path(__file__).parent.parent / "data" / "tts"))
+    os.getenv("TTS_OUTPUT_DIR", str(_BACKEND_ROOT / "data" / "tts"))
 )
 
-_FILENAME_RE = re.compile(r"^[a-f0-9-]{36}\.wav$")
+_FILENAME_RE = re.compile(r"^[a-f0-9-]{36}\.(wav|mp3)$")
 
 _MARKDOWN_RE = re.compile(r"[*_`#>|]")
 _FENCE_RE = re.compile(r"```[\s\S]*?```")
@@ -100,29 +156,33 @@ _UUID_RE = re.compile(
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _SYMBOL_RE = re.compile(r"[∈∉⊆⊇∪∩∖×→]")
 
-_model = None
 _pipelines: dict[str, object] = {}
+_piper_voices: dict[str, object] = {}
 
 _PUNCT_EXCL_RE = re.compile(r"[!¡]+")
 _PUNCT_ELLIPSIS_RE = re.compile(r"…|\.\.\.+")
 
-# Préfixe Kokoro → lang_code (doc hexgrad)
 _LANG_BY_PREFIX = {
-    "a": "a",  # American English
-    "b": "b",  # British English
-    "e": "e",  # Spanish
-    "f": "f",  # French
-    "h": "h",  # Hindi
-    "i": "i",  # Italian
-    "j": "j",  # Japanese
-    "p": "p",  # Brazilian Portuguese
-    "z": "z",  # Mandarin
+    "a": "a",
+    "b": "b",
+    "e": "e",
+    "f": "f",
+    "h": "h",
+    "i": "i",
+    "j": "j",
+    "p": "p",
+    "z": "z",
 }
 
 
 def lang_code_for_voice(voice: str) -> str:
-    """Déduit le lang_code Kokoro du préfixe de voix (ff_siwis → f)."""
-    prefix = (voice or "b")[:1].lower()
+    """Langue pour debug : Piper / Edge / Kokoro."""
+    v = voice or ""
+    if re.match(r"^[a-z]{2}_[A-Z]{2}-", v):  # fr_FR-siwis-medium
+        return v[:2].lower()
+    if re.match(r"^[a-z]{2}-[A-Z]{2}-", v):  # fr-FR-DeniseNeural
+        return v[:2].lower()
+    prefix = (v or "b")[:1].lower()
     return _LANG_BY_PREFIX.get(prefix, "b")
 
 
@@ -155,7 +215,7 @@ _MOIS_TTS = (
 
 
 def _iso_to_spoken(m: re.Match) -> str:
-    """2026-11-25T10:00 → « mercredi 25 novembre à 10 heures » (anti-épellation)."""
+    """2026-11-25T10:00 → « mercredi 25 novembre à 10 heures »."""
     from datetime import date
 
     y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -182,7 +242,7 @@ def _iso_to_spoken(m: re.Match) -> str:
 
 
 def _clean_text(text: str) -> str:
-    """Texte → lisible à voix haute (sans markdown, URLs ni symboles mathématiques)."""
+    """Texte → lisible à voix haute."""
     out = text or ""
     out = _FENCE_RE.sub(" . bloc de code omis . ", out)
     out = _INLINE_CODE_RE.sub(r"\1", out)
@@ -192,9 +252,7 @@ def _clean_text(text: str) -> str:
     out = _CJK_RE.sub(" ", out)
     out = _MARKDOWN_RE.sub("", out)
     out = _SYMBOL_RE.sub(" ", out)
-    # Dates ISO → français parlé (évite « deux zéro deux six tiret… »)
     out = _ISO_DT_RE.sub(_iso_to_spoken, out)
-    # Tirets / listes télégraphiques → pauses naturelles
     out = out.replace("—", ", ").replace("–", ", ")
     out = re.sub(r"\s*;\s*", ". ", out)
     if TTS_PUNCT:
@@ -209,6 +267,113 @@ def _clean_text(text: str) -> str:
     return out.strip()[:TTS_MAX_CHARS]
 
 
+def _edge_rate(tempo: float) -> str:
+    pct = int(round((tempo - 1.0) * 100))
+    return f"{pct:+d}%"
+
+
+def _resolve_voice(voice: str | None) -> str:
+    chosen = voice or TTS_VOICE
+    if TTS_ENGINE == "piper" and chosen in _VOICE_TO_PIPER:
+        return _VOICE_TO_PIPER[chosen]
+    if TTS_ENGINE == "edge" and chosen in _KOKORO_TO_EDGE:
+        return _KOKORO_TO_EDGE[chosen]
+    return chosen
+
+
+def _ensure_piper_model(voice: str) -> Path:
+    """Garantit .onnx (+ .json) sous PIPER_MODELS_DIR."""
+    name = voice[:-5] if voice.endswith(".onnx") else voice
+    onnx = PIPER_MODELS_DIR / f"{name}.onnx"
+    if onnx.is_file() and onnx.with_suffix(".onnx.json").is_file():
+        return onnx
+    PIPER_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "piper.download_voices",
+            name,
+            "--download-dir",
+            str(PIPER_MODELS_DIR),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if not onnx.is_file():
+        raise FileNotFoundError(f"voix Piper introuvable après download : {onnx}")
+    return onnx
+
+
+def _get_piper(voice: str):
+    """Charge et cache une PiperVoice."""
+    if voice not in _piper_voices:
+        from piper import PiperVoice
+
+        onnx = _ensure_piper_model(voice)
+        _piper_voices[voice] = PiperVoice.load(str(onnx))
+    return _piper_voices[voice]
+
+
+def _generate_piper(text: str, voice: str):
+    """Texte → (audio float64, sample_rate) via Piper."""
+    import numpy as np
+    from piper import SynthesisConfig
+
+    pv = _get_piper(voice)
+    # tempo > 1 → plus rapide → length_scale < 1
+    length_scale = max(0.5, min(2.0, 1.0 / TTS_TEMPO))
+    syn = SynthesisConfig(length_scale=length_scale)
+
+    chunks: list = []
+    sr = 22050
+    for chunk in pv.synthesize(text, syn_config=syn):
+        sr = int(getattr(chunk, "sample_rate", sr) or sr)
+        arr = getattr(chunk, "audio_float_array", None)
+        if arr is None:
+            raw = getattr(chunk, "audio_int16_bytes", b"")
+            if not raw:
+                continue
+            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32767.0
+        else:
+            arr = np.asarray(arr, dtype=np.float64).squeeze()
+        if arr.size:
+            chunks.append(arr)
+    if not chunks:
+        return np.zeros(0), sr
+    audio = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+    return np.atleast_1d(audio), sr
+
+
+def _generate_edge(text: str, voice: str) -> Path:
+    """Edge TTS → fichier MP3."""
+    import edge_tts
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4()}.mp3"
+    path = OUTPUT_DIR / name
+    rate = _edge_rate(TTS_TEMPO)
+
+    async def _run() -> None:
+        communicate = edge_tts.Communicate(text, voice, rate=rate)
+        await communicate.save(str(path))
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(_run())
+    else:
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(lambda: asyncio.run(_run())).result()
+
+    if not path.is_file() or path.stat().st_size < 64:
+        raise RuntimeError("edge-tts : fichier audio vide")
+    return path
+
+
 def _get_pipeline(lang_code: str):
     """KPipeline Kokoro par langue (cache)."""
     global _pipelines
@@ -220,10 +385,12 @@ def _get_pipeline(lang_code: str):
 
 
 def _generate_audio(text: str, voice: str):
-    """Texte → (audio float 1D, sample_rate). Kokoro : 24 kHz, par morceaux."""
+    """Kokoro : texte → (audio float, 24 kHz)."""
     import numpy as np
 
     lang = lang_code_for_voice(voice)
+    if re.match(r"^[a-z]{2}[-_][A-Z]{2}", voice):
+        raise ValueError(f"voix incompatible Kokoro : {voice}")
     morceaux = []
     for res in _get_pipeline(lang)(text, voice=voice, speed=TTS_TEMPO):
         a = getattr(res, "audio", None)
@@ -241,7 +408,6 @@ def _generate_audio(text: str, voice: str):
 
 
 def _add_reverb(audio, sample_rate: int):
-    """Réverbération Schroeder (4 peignes + 2 all-pass), pure numpy/scipy."""
     import numpy as np
     from scipy.signal import lfilter
 
@@ -268,7 +434,6 @@ def _add_reverb(audio, sample_rate: int):
 
 
 def _peaking_eq(f_center: float, gain_db: float, q: float, sample_rate: int) -> tuple:
-    """Biquad peaking (RBJ) → (b, a) pour scipy.signal.lfilter."""
     import numpy as np
 
     A = 10.0 ** (gain_db / 40.0)
@@ -280,7 +445,6 @@ def _peaking_eq(f_center: float, gain_db: float, q: float, sample_rate: int) -> 
 
 
 def _eq_voice(audio, sample_rate: int):
-    """EQ console : FRIDAY = présence claire ; JARVIS = plus sombre / grave."""
     import numpy as np
     from scipy.signal import butter, lfilter
 
@@ -289,10 +453,9 @@ def _eq_voice(audio, sample_rate: int):
         return x
 
     if _PROF_JARVIS:
-        # Coupe-bas plus bas (garde le corps), médiums moins piquants, présence douce.
         b, a = butter(2, 70.0, btype="highpass", fs=sample_rate)
         hp = lfilter(b, a, x)
-        b, a = _peaking_eq(180.0, 1.5, 0.9, sample_rate)  # corps
+        b, a = _peaking_eq(180.0, 1.5, 0.9, sample_rate)
         body = lfilter(b, a, hp)
         b, a = _peaking_eq(3000.0, -3.0, 1.2, sample_rate)
         dip = lfilter(b, a, body)
@@ -313,7 +476,6 @@ def _eq_voice(audio, sample_rate: int):
 
 
 def _compress(audio, sample_rate: int):
-    """Compression légère à enveloppe : volume constant."""
     import numpy as np
     from scipy.signal import lfilter
 
@@ -336,8 +498,37 @@ def _compress(audio, sample_rate: int):
     return y
 
 
+def _write_wav_processed(audio, sample_rate: int, engine: str, chosen: str) -> dict:
+    import numpy as np
+    import scipy.io.wavfile as wavfile
+
+    if audio.size == 0:
+        return {"ok": False, "error": "aucun audio généré"}
+    if TTS_EQ:
+        audio = _eq_voice(audio, sample_rate)
+    if TTS_COMPRESS:
+        audio = _compress(audio, sample_rate)
+    if TTS_REVERB > 0:
+        audio = _add_reverb(audio, sample_rate)
+    audio = np.clip(audio, -1.0, 1.0)
+    audio = (audio * 32767).astype(np.int16)
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4()}.wav"
+    wavfile.write(OUTPUT_DIR / name, sample_rate, audio)
+    return {
+        "ok": True,
+        "audio": name,
+        "audio_url": f"/tts/audio/{name}",
+        "voice": chosen,
+        "profile": TTS_PROFILE,
+        "engine": engine,
+        "lang_code": lang_code_for_voice(chosen),
+    }
+
+
 def speak(text: str, voice: str | None = None) -> dict:
-    """Texte → { ok, audio_url, sample_rate } ou { ok: False, error }."""
+    """Texte → { ok, audio_url, … } ou { ok: False, error }."""
     if not TTS_ENABLED:
         return {"ok": False, "error": "TTS disabled (TTS_ENABLED=0)"}
 
@@ -345,57 +536,81 @@ def speak(text: str, voice: str | None = None) -> dict:
     if not text:
         return {"ok": False, "error": "texte vide après nettoyage"}
 
-    import numpy as np
-    import scipy.io.wavfile as wavfile
-
-    chosen = voice or TTS_VOICE
+    chosen = _resolve_voice(voice)
     try:
-        audio, sample_rate = _generate_audio(text, chosen)
-        if audio.size == 0:
-            return {"ok": False, "error": "aucun audio généré"}
-        if TTS_EQ:
-            audio = _eq_voice(audio, sample_rate)
-        if TTS_COMPRESS:
-            audio = _compress(audio, sample_rate)
-        if TTS_REVERB > 0:
-            audio = _add_reverb(audio, sample_rate)
-        audio = np.clip(audio, -1.0, 1.0)
-        audio = (audio * 32767).astype(np.int16)
+        if TTS_ENGINE == "edge":
+            path = _generate_edge(text, chosen)
+            return {
+                "ok": True,
+                "audio": path.name,
+                "audio_url": f"/tts/audio/{path.name}",
+                "voice": chosen,
+                "profile": TTS_PROFILE,
+                "engine": "edge",
+                "lang_code": lang_code_for_voice(chosen),
+            }
+        if TTS_ENGINE == "xtts":
+            if not TTS_VOICE_REF.is_file():
+                return {
+                    "ok": False,
+                    "error": f"référence voix absente : {TTS_VOICE_REF}",
+                }
+            from voice.xtts_engine import synthesize_to_file
 
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        name = f"{uuid.uuid4()}.wav"
-        wavfile.write(OUTPUT_DIR / name, sample_rate, audio)
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            name = f"{uuid.uuid4()}.wav"
+            synthesize_to_file(
+                text,
+                speaker_wav=TTS_VOICE_REF,
+                out_path=OUTPUT_DIR / name,
+                language=TTS_XTTS_LANG,
+            )
+            return {
+                "ok": True,
+                "audio": name,
+                "audio_url": f"/tts/audio/{name}",
+                "voice": chosen,
+                "profile": TTS_PROFILE,
+                "engine": "xtts",
+                "lang_code": TTS_XTTS_LANG,
+                "voice_ref": str(TTS_VOICE_REF),
+            }
+        if TTS_ENGINE == "piper":
+            audio, sr = _generate_piper(text, chosen)
+            return _write_wav_processed(audio, sr, "piper", chosen)
+        audio, sr = _generate_audio(text, chosen)
+        return _write_wav_processed(audio, sr, "kokoro", chosen)
     except Exception as e:
         return {"ok": False, "error": f"tts failed: {e}"}
 
-    return {
-        "ok": True,
-        "audio": name,
-        "audio_url": f"/tts/audio/{name}",
-        "voice": chosen,
-        "profile": TTS_PROFILE,
-        "lang_code": lang_code_for_voice(chosen),
-    }
-
 
 def resolve_audio_path(name: str) -> Path | None:
-    """Retourne le chemin du WAV demandé, None si le nom est invalide ou absent."""
     if not _FILENAME_RE.match(name):
         return None
     path = OUTPUT_DIR / name
     return path if path.is_file() else None
 
 
+def media_type_for(name: str) -> str:
+    if name.endswith(".mp3"):
+        return "audio/mpeg"
+    return "audio/wav"
+
+
 def profile_info() -> dict:
-    """État vocal courant (debug / UI)."""
     return {
+        "engine": TTS_ENGINE,
         "profile": TTS_PROFILE,
         "voice": TTS_VOICE,
-        "lang_code": lang_code_for_voice(TTS_VOICE),
+        "lang_code": (
+            TTS_XTTS_LANG if TTS_ENGINE == "xtts" else lang_code_for_voice(TTS_VOICE)
+        ),
         "tempo": TTS_TEMPO,
         "reverb": TTS_REVERB,
         "eq": TTS_EQ,
         "compress": TTS_COMPRESS,
         "punct": TTS_PUNCT,
+        "piper_models_dir": str(PIPER_MODELS_DIR),
+        "voice_ref": str(TTS_VOICE_REF),
         "profiles": sorted(_PROFILE_DEFAULTS.keys()),
     }

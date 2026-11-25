@@ -12,7 +12,7 @@
 .rel-add input {
   border: 1px solid var(--line);
   border-radius: 0.75rem;
-  background: rgba(10, 16, 13, 0.85);
+  background: rgba(12, 10, 18, 0.92);
   color: var(--ink);
   padding: 0.65rem 0.75rem;
   font: inherit;

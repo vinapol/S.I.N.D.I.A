@@ -70,3 +70,45 @@ export async function deletePerceptionJob(jobId: string, userId = "moise") {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+
+export type ChannelAlert = {
+  id: string;
+  channel: string;
+  title: string;
+  body: string;
+  ref?: string | null;
+  at?: string;
+  acked?: boolean;
+};
+
+export async function listChannelAlerts(opts?: {
+  include_acked?: boolean;
+  limit?: number;
+}): Promise<{
+  ok: boolean;
+  count: number;
+  unacked: number;
+  alerts: ChannelAlert[];
+}> {
+  const q = new URLSearchParams();
+  if (opts?.include_acked) q.set("include_acked", "1");
+  if (opts?.limit) q.set("limit", String(opts.limit));
+  const res = await fetch(`/perception/alerts?${q}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function ackAlert(alertId: string) {
+  const res = await fetch(
+    `/perception/alerts/${encodeURIComponent(alertId)}/ack`,
+    { method: "POST" },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function ackAllAlerts() {
+  const res = await fetch("/perception/alerts/ack-all", { method: "POST" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}

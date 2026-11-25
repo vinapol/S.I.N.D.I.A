@@ -35,7 +35,7 @@
 }
 
 .mail-follow-due li {
-  border-color: color-mix(in srgb, var(--accent, #8ea86b) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--accent, var(--neon, #ff01e2)) 45%, var(--line));
 }
 
 .mail-follow-main {

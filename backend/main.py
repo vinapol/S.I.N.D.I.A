@@ -250,12 +250,14 @@ def tts(body: TTSRequest):
 
 @app.get("/tts/audio/{filename}")
 def tts_audio(filename: str):
+    from voice.tts import media_type_for
+
     path = resolve_audio_path(filename)
     if path is None:
         raise HTTPException(status_code=404, detail="audio introuvable")
     return FileResponse(
         path=TTS_OUTPUT_DIR / filename,
-        media_type="audio/wav",
+        media_type=media_type_for(filename),
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
 
@@ -916,7 +918,7 @@ def documents_get(document_id: str, user_id: str = "moise"):
     return read_document(user_id=user_id, document_id=document_id)
 
 
-@app.get("/documents/{document_id}/file")
+@app.api_route("/documents/{document_id}/file", methods=["GET", "HEAD"])
 def documents_file(document_id: str, user_id: str = "moise"):
     resolved = resolve_document_path(user_id=user_id, document_id=document_id)
     if not resolved.get("ok"):
@@ -931,7 +933,10 @@ def documents_file(document_id: str, user_id: str = "moise"):
         media_type=mime,
         filename=resolved["filename"],
         content_disposition_type="inline",
-        headers={"Content-Security-Policy": "frame-ancestors 'self'"},
+        headers={
+            "Content-Security-Policy": "frame-ancestors 'self'",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -1238,13 +1243,35 @@ class PerceptionBootstrap(BaseModel):
 
 @app.post("/perception/sensors/bootstrap")
 def perception_sensors_bootstrap(body: PerceptionBootstrap | None = None):
-    """Phase 11 : active les capteurs logiciels (horloge, sindia, session, reseau)."""
+    """Phase 11 : active les capteurs logiciels (+ mail_inbox / slack)."""
     body = body or PerceptionBootstrap()
     return perception_engine.bootstrap_software_sensors(
         user_id=body.user_id,
         intervalle_s=body.intervalle_s,
         include_meteo=body.include_meteo,
     )
+
+
+@app.get("/perception/alerts")
+def perception_alerts(include_acked: bool = False, limit: int = 30):
+    """Alertes channels bureau (mail + Slack) non acquittées par défaut."""
+    from perception.channels import list_alerts
+
+    return list_alerts(include_acked=include_acked, limit=limit)
+
+
+@app.post("/perception/alerts/{alert_id}/ack")
+def perception_alert_ack(alert_id: str):
+    from perception.channels import ack_alert
+
+    return ack_alert(alert_id)
+
+
+@app.post("/perception/alerts/ack-all")
+def perception_alerts_ack_all():
+    from perception.channels import ack_all
+
+    return ack_all()
 
 
 @app.delete("/perception/{job_id}")

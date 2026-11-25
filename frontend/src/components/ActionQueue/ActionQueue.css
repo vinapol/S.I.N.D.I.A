@@ -79,8 +79,8 @@
 }
 
 .aq-btn-ok {
-  border-color: var(--accent, #c6f24d);
-  color: var(--accent, #c6f24d);
+  border-color: var(--accent, var(--neon, #ff01e2));
+  color: var(--accent, var(--neon, #ff01e2));
 }
 
 .aq-btn-no {

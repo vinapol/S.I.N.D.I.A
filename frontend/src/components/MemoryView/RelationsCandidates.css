@@ -1,8 +1,8 @@
 .rel-cands {
-  border: 1px solid rgba(198, 242, 77, 0.25);
+  border: 1px solid rgba(255, 1, 226, 0.25);
   border-radius: 0.85rem;
   padding: 0.75rem 1rem;
-  background: rgba(198, 242, 77, 0.04);
+  background: rgba(255, 1, 226, 0.04);
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -13,7 +13,7 @@
   font-size: 0.85rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--ink, #e8f0ea);
+  color: var(--ink, #f2f3f5);
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -23,20 +23,20 @@
   font-size: 0.7rem;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;
-  background: rgba(198, 242, 77, 0.15);
-  color: #c6f24d;
+  background: rgba(255, 1, 226, 0.15);
+  color: var(--neon, #ff01e2);
 }
 
 .rel-cands-sub {
   margin: 0;
   font-size: 0.78rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .rel-cands-empty {
   margin: 0.25rem 0 0;
   font-size: 0.85rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .rel-cands-pager {
@@ -51,7 +51,7 @@
 
 .rel-cands-pager-meta {
   font-size: 0.78rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .rel-cands-pager-page {
@@ -78,8 +78,8 @@
   flex-shrink: 0;
   width: 1.6rem;
   text-align: center;
-  color: #c6f24d;
-  border: 1px solid rgba(198, 242, 77, 0.3);
+  color: var(--neon, #ff01e2);
+  border: 1px solid rgba(255, 1, 226, 0.3);
   border-radius: 0.4rem;
   padding: 0.1rem 0;
   font-size: 0.8rem;
@@ -91,7 +91,7 @@
 }
 
 .rel-cand-text em {
-  color: #8aa094;
+  color: var(--muted, #a0a6b0);
   font-style: normal;
 }
 
@@ -99,9 +99,9 @@
   font-size: 0.72rem;
   padding: 0.1rem 0.4rem;
   border-radius: 0.35rem;
-  background: rgba(198, 242, 77, 0.12);
-  color: #c6f24d;
-  border: 1px solid rgba(198, 242, 77, 0.3);
+  background: rgba(255, 1, 226, 0.12);
+  color: var(--neon, #ff01e2);
+  border: 1px solid rgba(255, 1, 226, 0.3);
   flex-shrink: 0;
 }
 
@@ -110,7 +110,7 @@
   padding: 0.1rem 0.45rem;
   border-radius: 0.35rem;
   background: rgba(255, 255, 255, 0.06);
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
   border: 1px solid rgba(255, 255, 255, 0.1);
   max-width: 130px;
   overflow: hidden;
@@ -130,15 +130,15 @@
   font-size: 0.75rem;
   padding: 0.25rem 0.6rem;
   border-radius: 0.5rem;
-  border: 1px solid var(--line, #24352c);
+  border: 1px solid var(--line, rgba(255,255,255,0.14));
   background: transparent;
   color: inherit;
   cursor: pointer;
 }
 
 .rel-cand-btn.ok:hover:not(:disabled) {
-  border-color: #c6f24d;
-  color: #c6f24d;
+  border-color: var(--neon, #ff01e2);
+  color: var(--neon, #ff01e2);
 }
 
 .rel-cand-btn.ko:hover:not(:disabled) {

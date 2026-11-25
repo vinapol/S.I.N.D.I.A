@@ -15,7 +15,7 @@
   flex-direction: column;
   gap: 0.15rem;
   padding: 0.4rem 0.5rem;
-  border: 1px solid var(--line, #24352c);
+  border: 1px solid var(--line, rgba(255,255,255,0.14));
   border-radius: 0.45rem;
   background: rgba(0, 0, 0, 0.15);
 }
@@ -24,7 +24,7 @@
   font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .ws-val {
@@ -36,7 +36,7 @@
 .ws-error {
   margin: 0;
   font-size: 0.75rem;
-  color: var(--muted, #8aa094);
+  color: var(--muted, var(--muted, #a0a6b0));
 }
 
 .ws-error {

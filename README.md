@@ -248,13 +248,15 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
 
 ### Voix JARVIS / FRIDAY (Priorité 0)
 
-- Kokoro local : `TTS_PROFILE=friday` (`ff_siwis`) ou `jarvis` (`bm_george`).
+- Voix : `TTS_ENGINE=piper` (`fr_FR-siwis-medium` / `tom`) ; alt. `edge` | `kokoro`.
 - Banque d'écoute : `cd backend && PYTHONPATH=. ../.venv/bin/python -m voice.bank_samples`.
 
 ### Capteurs logiciels & boucle prédiction (Phase 11)
 
 - Capteurs `horloge`, `sindia`, `session`, `reseau` (+ `meteo` optionnel) :
   `POST /perception/sensors/bootstrap`.
+- **Channels bureau** : `mail_inbox` (Gmail non lus) + `slack` (token `.env`)
+  + `mail_replies` (fils suivis) → alertes `GET /perception/alerts`.
 - Journal causal : taux de réussite par règle ; seuil `PREDICTION_MIN_CONFIANCE`.
 
 ### Simulateur « et si… » (Phase 12)

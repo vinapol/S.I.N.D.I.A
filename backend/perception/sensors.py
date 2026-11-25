@@ -379,6 +379,25 @@ def collect_mail_replies(
         "replied": sync.get("replied"),
         "data": sync.get("data") or [],
     }
+    # Alerte channel si nouvelles réponses sur fils suivis
+    if replied > 0:
+        try:
+            from perception.channels import _load_state, _push_alert, _save_state, _event_for_user
+
+            state = _load_state()
+            for row in sync.get("data") or []:
+                subj = row.get("subject") or row.get("title") or "réponse mail"
+                _push_alert(
+                    state,
+                    channel="mail",
+                    title=f"Réponse : {subj}",
+                    body=str(row.get("snippet") or row.get("from") or "")[:300],
+                    ref=str(row.get("id") or row.get("thread_id") or ""),
+                )
+                _event_for_user(user_id, f"[mail] réponse — {subj}", "mail")
+            _save_state(state)
+        except Exception:
+            pass
     return out
 
 

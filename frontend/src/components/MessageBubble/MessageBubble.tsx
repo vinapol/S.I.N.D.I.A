@@ -8,6 +8,11 @@ import {
 import { writeLocalFile } from "../../api/files";
 import { sendMailDraft } from "../../api/mail";
 import type { Msg } from "../../types/chat";
+import {
+  docLabel,
+  isCodeLang,
+  splitCodeFences,
+} from "../../utils/fences";
 import "./MessageBubble.css";
 
 type MailExchange = { userText: string; reply: string };
@@ -17,101 +22,6 @@ type Props = {
   pending?: boolean;
   onMailExchange?: (ex: MailExchange) => void;
 };
-
-type Part =
-  | { kind: "text"; text: string }
-  | { kind: "fence"; lang: string; body: string };
-
-/** Langages traités comme éditeur de code (chemin + Écrire). */
-const CODE_LANGS = new Set([
-  "python",
-  "py",
-  "typescript",
-  "ts",
-  "javascript",
-  "js",
-  "tsx",
-  "jsx",
-  "rust",
-  "go",
-  "java",
-  "c",
-  "cpp",
-  "csharp",
-  "cs",
-  "php",
-  "ruby",
-  "sql",
-  "bash",
-  "sh",
-  "shell",
-  "zsh",
-  "powershell",
-  "kotlin",
-  "swift",
-  "scala",
-  "r",
-  "lua",
-  "perl",
-  "code",
-  "snippet",
-  "html",
-  "css",
-  "scss",
-  "json",
-  "yaml",
-  "yml",
-  "toml",
-  "xml",
-]);
-
-/** Libellés affichés pour les fenêtres document. */
-const DOC_LABELS: Record<string, string> = {
-  mail: "brouillon",
-  plan: "plan",
-  simulation: "simulation",
-  prospect: "prospection",
-  agenda: "agenda",
-  list: "liste",
-  text: "texte",
-  doc: "document",
-  md: "markdown",
-  markdown: "markdown",
-  plain: "texte",
-  output: "sortie",
-};
-
-function isCodeLang(lang: string): boolean {
-  return CODE_LANGS.has(lang.toLowerCase());
-}
-
-function docLabel(lang: string): string {
-  const key = lang.toLowerCase() || "texte";
-  return DOC_LABELS[key] || key;
-}
-
-/** Découpe le message en texte + blocs ```lang ... ```. */
-function splitCodeFences(raw: string): Part[] {
-  const parts: Part[] = [];
-  const re = /```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw)) !== null) {
-    if (m.index > last) {
-      parts.push({ kind: "text", text: raw.slice(last, m.index) });
-    }
-    parts.push({
-      kind: "fence",
-      lang: (m[1] || "text").toLowerCase(),
-      body: m[2].replace(/\n$/, ""),
-    });
-    last = m.index + m[0].length;
-  }
-  if (last < raw.length) {
-    parts.push({ kind: "text", text: raw.slice(last) });
-  }
-  return parts.length > 0 ? parts : [{ kind: "text", text: raw }];
-}
 
 /**
  * Texte « document » (non dialogue) : multi-lignes structurées,
@@ -356,7 +266,7 @@ function CodeBlock({
         value={code}
         onChange={(e) => setCode(e.target.value)}
         spellCheck={false}
-        rows={Math.min(24, Math.max(4, code.split("\n").length + 1))}
+        rows={Math.max(4, code.split("\n").length + 1)}
       />
     </div>
   );

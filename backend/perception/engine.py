@@ -263,6 +263,7 @@ def job_est_du(job: dict, now: datetime) -> bool:
 def _capteurs_registry() -> dict:
     """Registre des capteurs (lazy pour éviter import circulaire)."""
     from perception import sensors as soft
+    from perception import channels as ch
 
     return {
         "machine": collect_machine,
@@ -272,6 +273,8 @@ def _capteurs_registry() -> dict:
         "reseau": soft.collect_reseau,
         "meteo": soft.collect_meteo,
         "mail_replies": soft.collect_mail_replies,
+        "mail_inbox": ch.collect_mail_inbox,
+        "slack": ch.collect_slack,
     }
 
 
@@ -398,6 +401,8 @@ def bootstrap_software_sensors(
         ("reseau", max(intervalle_s, 60)),
         # Fils mail : sync réponses Gmail (moins fréquent)
         ("mail_replies", max(intervalle_s, 300)),
+        # Inbox Gmail (non lus)
+        ("mail_inbox", max(intervalle_s, 180)),
     ):
         res = upsert_job(
             user_id=user_id,
@@ -406,6 +411,17 @@ def bootstrap_software_sensors(
             active=True,
         )
         created.append({"capteur": capteur, **res})
+    # Slack : seulement si token présent dans .env
+    from perception.channels import SLACK_TOKEN
+
+    if SLACK_TOKEN:
+        res = upsert_job(
+            user_id=user_id,
+            capteur="slack",
+            intervalle_s=max(intervalle_s, 120),
+            active=True,
+        )
+        created.append({"capteur": "slack", **res})
     if include_meteo:
         res = upsert_job(
             user_id=user_id,
