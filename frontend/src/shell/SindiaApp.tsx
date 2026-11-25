@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { useAppController } from "../hooks/useAppController";
 import {
   extractArtifactsFromMessages,
@@ -11,6 +11,9 @@ type Ctrl = ReturnType<typeof useAppController>;
 
 export function SindiaApp({ a }: { a: Ctrl }) {
   const [inboxArts, setInboxArts] = useState<WorkspaceArtifact[]>([]);
+  const [focusArtId, setFocusArtId] = useState<string | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+  const prevMsgLen = useRef(a.messages.length);
 
   const artifacts = useMemo(() => {
     const fromChat = extractArtifactsFromMessages(a.messages);
@@ -29,6 +32,28 @@ export function SindiaApp({ a }: { a: Ctrl }) {
     a.chat.setInput(prompt);
   }
 
+  function openMailWorkspace(artifactId: string) {
+    setFocusArtId(artifactId);
+    setFocusNonce((n) => n + 1);
+  }
+
+  // Nouveau brouillon ```mail → ouvre automatiquement le Workspace
+  useEffect(() => {
+    if (a.chat.loading) return;
+    const len = a.messages.length;
+    if (len <= prevMsgLen.current) {
+      prevMsgLen.current = len;
+      return;
+    }
+    prevMsgLen.current = len;
+    const last = [...a.messages].reverse().find((m) => m.role === "assistant");
+    if (!last) return;
+    const mail = extractArtifactsFromMessages([last]).find(
+      (x) => x.kind === "mail",
+    );
+    if (mail) openMailWorkspace(mail.id);
+  }, [a.messages, a.chat.loading]);
+
   return (
     <div className="app" id="app">
       <WorkspacePanel
@@ -42,6 +67,9 @@ export function SindiaApp({ a }: { a: Ctrl }) {
         onClosePreview={a.docs.closePreview}
         onAddArtifact={addArtifact}
         onAskSindia={askSindia}
+        focusArtifactId={focusArtId}
+        focusNonce={focusNonce}
+        onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
       />
       <ChatPanel
         sessionId={a.sessionId}
@@ -53,7 +81,7 @@ export function SindiaApp({ a }: { a: Ctrl }) {
         pendingFile={a.chat.pendingFile}
         setPendingFile={a.chat.setPendingFile}
         onSubmit={(e) => void a.chat.submit(e)}
-        onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
+        onOpenMailWorkspace={openMailWorkspace}
         onSelectSession={a.selectSession}
         onNewChat={() => void a.onNewChat()}
         onDeleteSession={(id, e) => void a.actions.removeSession(id, e)}

@@ -34,7 +34,8 @@ async def exploration_loop() -> None:
                 else:
                     await asyncio.to_thread(engine.step)
             if engine.is_level2_active():
-                await asyncio.to_thread(engine.step_challenge)
+                # subprocess isolé : un crash natif du LLM/runner ne tue pas l'API
+                await asyncio.to_thread(engine.step_challenge_isolated)
         except asyncio.CancelledError:
             raise
         except Exception:

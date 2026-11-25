@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DocumentDetail, DocumentSummary } from "../api/documents";
 import { documentFileUrl } from "../api/documents";
 import type { Fact } from "../api/memoryTypes";
+import { sendMailDraft } from "../api/mail";
 import { DocModal } from "../components/DocPreview/DocModal";
 import { DocPreview } from "../components/DocPreview/DocPreview";
 import { MailFollowPanel } from "../components/MailFollowPanel/MailFollowPanel";
@@ -47,6 +48,11 @@ type Props = {
   onAddArtifact?: (art: WorkspaceArtifact) => void;
   /** Préremplit le composer chat pour répondre avec S.I.N.D.I.A. */
   onAskSindia?: (prompt: string) => void;
+  /** Focus un artefact (ex. brouillon mail depuis le chat). */
+  focusArtifactId?: string | null;
+  focusNonce?: number;
+  /** Après envoi mail : injecte l’échange dans le chat. */
+  onMailExchange?: (ex: { userText: string; reply: string }) => void;
 };
 
 const MEM_FILTERS: { type: MemType | "all"; label: string }[] = [
@@ -139,19 +145,44 @@ function RelationGraphPage({ mem }: { mem: Mem }) {
 function ArtifactViewer({
   art,
   onAskSindia,
+  onMailExchange,
+  onMailSent,
 }: {
   art: WorkspaceArtifact;
   onAskSindia?: (prompt: string) => void;
+  onMailExchange?: (ex: { userText: string; reply: string }) => void;
+  onMailSent?: () => void;
 }) {
   const isInbox =
     art.source === "alert-mail" ||
     art.lang === "mail-in" ||
     art.source === "alert-slack";
+  const isOutboundMail = art.kind === "mail" && !isInbox;
+  const [text, setText] = useState(art.body);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setText(art.body);
+    setStatus("");
+    setSent(false);
+  }, [art.id, art.body]);
+
+  useLayoutEffect(() => {
+    if (!isOutboundMail) return;
+    const el = areaRef.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.max(el.scrollHeight, 160)}px`;
+  }, [isOutboundMail, text]);
+
   const badge =
     art.source === "alert-mail" || art.lang === "mail-in"
       ? "Mail reçu"
       : art.kind === "mail"
-        ? "Mail"
+        ? "Brouillon"
         : art.source === "alert-slack"
           ? "Slack"
           : art.kind === "code"
@@ -159,6 +190,38 @@ function ArtifactViewer({
             : art.kind === "texte"
               ? "Texte"
               : "Document";
+
+  async function onCopy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("Copié");
+    } catch {
+      setStatus("Copie impossible");
+    }
+  }
+
+  async function onSend() {
+    if (busy || sent) return;
+    setBusy(true);
+    setStatus("Envoi…");
+    try {
+      const res = await sendMailDraft(text);
+      const reply = res.reply || res.error || "Envoi terminé.";
+      setStatus(res.ok ? "Envoyé" : res.error || "Échec");
+      if (res.ok) {
+        setSent(true);
+        onMailExchange?.({ userText: "Envoyer", reply });
+        onMailSent?.();
+      } else {
+        onMailExchange?.({ userText: "Envoyer", reply });
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "Échec envoi");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="bubble-code ws-artifact-pane">
       <div className="bubble-code-bar">
@@ -170,6 +233,7 @@ function ArtifactViewer({
         <span className="bubble-code-lang">
           {art.lang || badge} · {badge}
         </span>
+        {status ? <span className="bubble-code-status">{status}</span> : null}
         {isInbox && onAskSindia ? (
           <button
             type="button"
@@ -179,8 +243,39 @@ function ArtifactViewer({
             Répondre avec S.I.N.D.I.A.
           </button>
         ) : null}
+        {isOutboundMail ? (
+          <span className="bubble-code-actions ws-mail-actions">
+            <button
+              type="button"
+              className="bubble-code-btn"
+              onClick={() => void onCopy()}
+            >
+              Copier
+            </button>
+            <button
+              type="button"
+              className="bubble-code-btn bubble-code-btn-send"
+              disabled={busy || sent}
+              onClick={() => void onSend()}
+            >
+              {sent ? "Envoyé" : "Envoyer"}
+            </button>
+          </span>
+        ) : null}
       </div>
-      <pre className="bubble-code-edit bubble-doc-readonly">{art.body}</pre>
+      {isOutboundMail ? (
+        <textarea
+          ref={areaRef}
+          className="bubble-code-edit bubble-doc-edit bubble-doc-mail ws-mail-edit"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          spellCheck
+          rows={8}
+          readOnly={sent}
+        />
+      ) : (
+        <pre className="bubble-code-edit bubble-doc-readonly">{art.body}</pre>
+      )}
     </div>
   );
 }
@@ -300,6 +395,7 @@ export function WorkspacePanel(p: Props) {
   const [docListExpanded, setDocListExpanded] = useState(false);
   const [artListExpanded, setArtListExpanded] = useState(false);
   const [pinnedArt, setPinnedArt] = useState<WorkspaceArtifact | null>(null);
+  const [suiviRefreshKey, setSuiviRefreshKey] = useState(0);
   const alerts = useChannelAlerts();
   const alertTone = alerts.tone;
 
@@ -310,6 +406,18 @@ export function WorkspacePanel(p: Props) {
   const artRailSlim =
     wsView === "workspace" && artSelected && !artListExpanded;
   const slimRail = docRailSlim || artRailSlim;
+
+  useEffect(() => {
+    if (!p.focusNonce || !p.focusArtifactId) return;
+    const art =
+      p.artifacts.find((a) => a.id === p.focusArtifactId) ||
+      (pinnedArt && pinnedArt.id === p.focusArtifactId ? pinnedArt : null);
+    if (!art) return;
+    setSelectedArtId(art.id);
+    setArtFilter(art.kind === "mail" ? "mail" : "all");
+    setArtListExpanded(false);
+    setWsView("workspace");
+  }, [p.focusNonce, p.focusArtifactId, p.artifacts, pinnedArt]);
 
   function openChannelAlert(alert: ChannelAlert) {
     const art = artifactFromChannelAlert(alert);
@@ -928,6 +1036,12 @@ export function WorkspacePanel(p: Props) {
                 <ArtifactViewer
                   art={selectedArt}
                   onAskSindia={p.onAskSindia}
+                  onMailExchange={p.onMailExchange}
+                  onMailSent={() => {
+                    setSuiviPage("relances");
+                    setSuiviRefreshKey((k) => k + 1);
+                    setWsView("suivi");
+                  }}
                 />
               ) : (
                 <div className="viewer-empty">
@@ -943,7 +1057,7 @@ export function WorkspacePanel(p: Props) {
             {wsView === "suivi" ? (
               <div className="suivi-embed no-scrollbar">
                 {suiviPage === "relances" ? (
-                  <MailFollowPanel />
+                  <MailFollowPanel refreshKey={suiviRefreshKey} />
                 ) : (
                   <WorldPlansPanel />
                 )}

@@ -220,6 +220,15 @@ function artifactTitle(kind: ArtifactKind, lang: string, body: string, index: nu
   return first || `${docLabel(lang)} ${index + 1}`;
 }
 
+/** Id stable d’un fence dans un message (aligné MessageBubble ↔ Workspace). */
+export function artifactIdForFence(
+  msgId: string,
+  fenceIndex: number,
+  lang: string,
+): string {
+  return `${msgId}:f${fenceIndex}:${lang || "text"}`;
+}
+
 /** Extrait les fences des messages assistant → artefacts Workspace. */
 export function extractArtifactsFromMessages(messages: Msg[]): WorkspaceArtifact[] {
   const out: WorkspaceArtifact[] = [];
@@ -227,22 +236,28 @@ export function extractArtifactsFromMessages(messages: Msg[]): WorkspaceArtifact
   for (const msg of messages) {
     if (msg.role !== "assistant") continue;
     const parts = splitCodeFences(msg.text);
+    let fenceIndex = 0;
     for (const p of parts) {
       if (p.kind !== "fence") continue;
       const body = p.body.trim();
-      if (!body) continue;
+      if (!body) {
+        fenceIndex += 1;
+        continue;
+      }
       const kind = artifactKind(p.lang);
       const title = artifactTitle(kind, p.lang, p.body, n);
       out.push({
-        id: `${msg.id}:${n}:${p.lang}`,
+        id: artifactIdForFence(msg.id, fenceIndex, p.lang || "text"),
         msgId: msg.id,
         kind,
         lang: p.lang || "text",
         title,
         body: p.body,
         short: artifactShort(kind, p.lang),
+        source: "chat",
       });
       n += 1;
+      fenceIndex += 1;
     }
   }
   return out;

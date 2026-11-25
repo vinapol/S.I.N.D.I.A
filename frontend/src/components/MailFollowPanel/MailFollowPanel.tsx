@@ -19,19 +19,31 @@ function shortDate(iso?: string): string {
   });
 }
 
-export function MailFollowPanel() {
+export function MailFollowPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [threads, setThreads] = useState<MailThread[]>([]);
   const [due, setDue] = useState<MailThread[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (opts?: { sync?: boolean }) => {
     try {
-      await syncMailReplies().catch(() => null);
+      // Liste d'abord — ne pas bloquer l'UI sur un sync Gmail lent/planté
       const [t, r] = await Promise.all([listMailThreads(), listMailRelances()]);
       setThreads(t.data || []);
       setDue(r.data || []);
       setError("");
+      if (opts?.sync !== false) {
+        void syncMailReplies()
+          .then(async () => {
+            const [t2, r2] = await Promise.all([
+              listMailThreads(),
+              listMailRelances(),
+            ]);
+            setThreads(t2.data || []);
+            setDue(r2.data || []);
+          })
+          .catch(() => null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "échec");
     }
@@ -39,7 +51,7 @@ export function MailFollowPanel() {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshKey]);
 
   async function onSnooze(id: string) {
     setBusy(true);

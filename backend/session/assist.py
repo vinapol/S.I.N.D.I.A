@@ -168,11 +168,11 @@ def _format_draft_reply(to: str, subject: str, body: str, *, need_to: bool) -> s
         )
     else:
         tip = (
-            "Utilise le bouton Envoyer sur le brouillon, "
-            "ou dis « envoie ». Tu peux encore corriger le texte avant."
+            "Ouvre le brouillon dans Workspace pour le modifier et l’envoyer. "
+            "Une fois envoyé, le fil apparaît dans Suivi."
         )
     return (
-        "Brouillon prêt (non envoyé).\n\n"
+        "Brouillon prêt (non envoyé) — ouvre-le dans Workspace.\n\n"
         f"```mail\n{draft_block}\n```\n\n"
         f"{tip}"
     )

@@ -24,6 +24,7 @@ def append_turn(
     *,
     intent: str | None = None,
     user_id: str = "moise",
+    title: str | None = None,
 ) -> list[dict[str, Any]]:
     store.ensure(session_id, user_id=user_id)
     turns = store.load(session_id)
@@ -34,14 +35,19 @@ def append_turn(
     if len(turns) > MAX_TURNS:
         turns = turns[-MAX_TURNS:]
 
-    title = None
-    # Titre = premier message user (une fois)
+    # Titre IA (ou fourni) une seule fois, au 1er message user
+    save_title = None
     if role == "user":
         existing = store.get(session_id)
         if existing and existing.get("title") in (None, "", "Nouvelle conversation"):
-            title = content.strip().split("\n", 1)[0][:60] or "Nouvelle conversation"
+            if title and title.strip():
+                save_title = title.strip()
+            else:
+                from session.title_gen import generate_conversation_title
 
-    store.save(session_id, turns, user_id=user_id, title=title)
+                save_title = generate_conversation_title(content)
+
+    store.save(session_id, turns, user_id=user_id, title=save_title)
     return turns
 
 

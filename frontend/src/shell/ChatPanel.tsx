@@ -32,7 +32,7 @@ type Props = {
   pendingFile: File | null;
   setPendingFile: (f: File | null) => void;
   onSubmit: (e: FormEvent) => void;
-  onMailExchange?: (ex: { userText: string; reply: string }) => void;
+  onOpenMailWorkspace?: (artifactId: string) => void;
   onSelectSession: (id: string) => void;
   onNewChat: () => void | Promise<void>;
   onDeleteSession: (id: string, e: MouseEvent) => void;
@@ -255,7 +255,7 @@ export function ChatPanel(p: Props) {
                 </span>
                 <MessageBubble
                   msg={msg}
-                  onMailExchange={p.onMailExchange}
+                  onOpenMailWorkspace={p.onOpenMailWorkspace}
                 />
               </div>
             ))}

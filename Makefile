@@ -49,6 +49,9 @@ backend: ## Lance l'API seule (uvicorn --reload, $(BACKEND_HOST):$(BACKEND_PORT)
 	cd $(BACKEND) && set -a && . ./.env && set +a && \
 		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES)
 
+backend-watch: ## API stable + auto-relance (nuit / L2) — sans --reload
+	./scripts/backend-watch.sh
+
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort

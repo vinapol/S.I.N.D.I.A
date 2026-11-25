@@ -6,21 +6,20 @@ import {
   type ReactNode,
 } from "react";
 import { writeLocalFile } from "../../api/files";
-import { sendMailDraft } from "../../api/mail";
 import type { Msg } from "../../types/chat";
 import {
+  artifactIdForFence,
   docLabel,
   isCodeLang,
   splitCodeFences,
 } from "../../utils/fences";
 import "./MessageBubble.css";
 
-type MailExchange = { userText: string; reply: string };
-
 type Props = {
   msg: Msg;
   pending?: boolean;
-  onMailExchange?: (ex: MailExchange) => void;
+  /** Ouvre le brouillon mail dans le Workspace (édition + envoi). */
+  onOpenMailWorkspace?: (artifactId: string) => void;
 };
 
 /**
@@ -98,27 +97,27 @@ function ArtifactChrome({
 function DocPanel({
   lang,
   body: initial,
-  onMailExchange,
+  artifactId,
+  onOpenMailWorkspace,
 }: {
   lang: string;
   body: string;
-  onMailExchange?: (ex: MailExchange) => void;
+  artifactId?: string;
+  onOpenMailWorkspace?: (artifactId: string) => void;
 }) {
-  const editable = lang.toLowerCase() === "mail";
-  const [text, setText] = useState(initial);
+  const isMail = lang.toLowerCase() === "mail";
+  const [text] = useState(initial);
   const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const label = docLabel(lang);
 
   useLayoutEffect(() => {
-    if (!editable) return;
+    if (!isMail) return;
     const el = areaRef.current;
     if (!el) return;
     el.style.height = "0px";
     el.style.height = `${el.scrollHeight}px`;
-  }, [editable, text]);
+  }, [isMail, text]);
 
   async function onCopy() {
     try {
@@ -126,23 +125,6 @@ function DocPanel({
       setStatus("Copié");
     } catch {
       setStatus("Copie impossible");
-    }
-  }
-
-  async function onSend() {
-    if (busy || sent) return;
-    setBusy(true);
-    setStatus("Envoi…");
-    try {
-      const res = await sendMailDraft(text);
-      const reply = res.reply || res.error || "Envoi terminé.";
-      setStatus(res.ok ? "Envoyé" : res.error || "Échec");
-      if (res.ok) setSent(true);
-      onMailExchange?.({ userText: "Envoyer", reply });
-    } catch (e) {
-      setStatus(e instanceof Error ? e.message : "Échec envoi");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -155,28 +137,26 @@ function DocPanel({
           <button type="button" className="bubble-code-btn" onClick={() => void onCopy()}>
             Copier
           </button>
-          {editable ? (
+          {isMail && artifactId && onOpenMailWorkspace ? (
             <button
               type="button"
               className="bubble-code-btn bubble-code-btn-send"
-              disabled={busy || sent}
-              onClick={() => void onSend()}
+              onClick={() => onOpenMailWorkspace(artifactId)}
             >
-              {sent ? "Envoyé" : "Envoyer"}
+              Ouvrir dans Workspace
             </button>
           ) : null}
         </>
       }
     >
-      {editable ? (
+      {isMail ? (
         <textarea
           ref={areaRef}
           className="bubble-code-edit bubble-doc-edit bubble-doc-mail"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          readOnly
           spellCheck
           rows={1}
-          readOnly={sent}
         />
       ) : (
         <pre className="bubble-code-edit bubble-doc-edit bubble-doc-readonly">{text}</pre>
@@ -276,7 +256,6 @@ function renderTextPart(
   text: string,
   key: number,
   asDocument: boolean,
-  onMailExchange?: (ex: MailExchange) => void,
 ): ReactNode {
   const trimmed = text.replace(/^\n+|\n+$/g, "");
   if (!trimmed.trim()) return null;
@@ -286,7 +265,6 @@ function renderTextPart(
         key={key}
         lang="text"
         body={trimmed.trim()}
-        onMailExchange={onMailExchange}
       />
     );
   }
@@ -297,7 +275,11 @@ function renderTextPart(
   );
 }
 
-export function MessageBubble({ msg, pending, onMailExchange }: Props) {
+export function MessageBubble({
+  msg,
+  pending,
+  onOpenMailWorkspace,
+}: Props) {
   const parts = useMemo(() => splitCodeFences(msg.text), [msg.text]);
   const hasFence = parts.some((p) => p.kind === "fence");
   const promoteDocs = msg.role === "assistant";
@@ -313,23 +295,22 @@ export function MessageBubble({ msg, pending, onMailExchange }: Props) {
     if (wholeDoc) {
       body = (
         <div className="bubble-rich">
-          <DocPanel
-            lang="text"
-            body={msg.text.trim()}
-            onMailExchange={onMailExchange}
-          />
+          <DocPanel lang="text" body={msg.text.trim()} />
         </div>
       );
     } else {
       body = <pre className="bubble-text">{msg.text}</pre>;
     }
   } else {
+    let fenceIndex = 0;
     body = (
       <div className="bubble-rich">
         {parts.map((p, i) => {
           if (p.kind === "text") {
-            return renderTextPart(p.text, i, promoteDocs, onMailExchange);
+            return renderTextPart(p.text, i, promoteDocs);
           }
+          const thisFence = fenceIndex;
+          fenceIndex += 1;
           if (isCodeLang(p.lang)) {
             return (
               <CodeBlock
@@ -340,12 +321,14 @@ export function MessageBubble({ msg, pending, onMailExchange }: Props) {
               />
             );
           }
+          const artId = artifactIdForFence(msg.id, thisFence, p.lang || "text");
           return (
             <DocPanel
               key={i}
               lang={p.lang || "text"}
               body={p.body}
-              onMailExchange={onMailExchange}
+              artifactId={artId}
+              onOpenMailWorkspace={onOpenMailWorkspace}
             />
           );
         })}

@@ -6,10 +6,10 @@ import "./MessageThread.css";
 type Props = {
   messages: Msg[];
   loading: boolean;
-  onMailExchange?: (ex: { userText: string; reply: string }) => void;
+  onOpenMailWorkspace?: (artifactId: string) => void;
 };
 
-export function MessageThread({ messages, loading, onMailExchange }: Props) {
+export function MessageThread({ messages, loading, onOpenMailWorkspace }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -21,7 +21,7 @@ export function MessageThread({ messages, loading, onMailExchange }: Props) {
         <MessageBubble
           key={msg.id}
           msg={msg}
-          onMailExchange={onMailExchange}
+          onOpenMailWorkspace={onOpenMailWorkspace}
         />
       ))}
       {loading ? (

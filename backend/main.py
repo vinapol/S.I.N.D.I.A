@@ -198,6 +198,13 @@ def chat(body: ChatRequest):
     # tant qu'aucun tour n'est enregistré (append_turn s'en charge).
     history = get_history(body.session_id)
 
+    # Titre IA en parallèle du parse/dispatch (1er message seulement)
+    title_fut = None
+    if not history:
+        from session.title_gen import submit_title
+
+        title_fut = submit_title(body.message)
+
     parsed = parse(body.message, user_id=body.user_id)
     if not parsed.get("ok"):
         return {"ok": False, "stage": "input", **parsed}
@@ -210,12 +217,22 @@ def chat(body: ChatRequest):
     )
 
     reply = result.get("reply") or result.get("message") or ""
+    conv_title = None
+    if title_fut is not None:
+        try:
+            conv_title = title_fut.result(timeout=15)
+        except Exception:
+            from session.title_gen import fallback_title
+
+            conv_title = fallback_title(body.message)
+
     append_turn(
         body.session_id,
         "user",
         body.message,
         intent=parsed["intent"],
         user_id=body.user_id,
+        title=conv_title,
     )
     if reply:
         append_turn(
@@ -239,6 +256,7 @@ def chat(body: ChatRequest):
         "payload": parsed["payload"],
         "session_id": body.session_id,
         "audio_url": audio_url,
+        "title": conv_title,
         "result": result,
     }
 
@@ -866,9 +884,9 @@ def exploration_challenges_reset_api():
 
 @app.post("/exploration/challenges/step")
 def exploration_challenges_step_api(user_id: str = "moise"):
-    """Résout un challenge immédiatement : génère → exécute → stocke."""
+    """Résout un challenge immédiatement : génère → exécute → stocke (isolé)."""
     from exploration import engine as exploration_engine
-    return exploration_engine.step_challenge(user_id=user_id)
+    return exploration_engine.step_challenge_isolated(user_id=user_id)
 
 
 @app.get("/exploration/snippets")
@@ -905,7 +923,9 @@ def exploration_challenges_retry_api(challenge_id: str, user_id: str = "moise"):
         state["done_challenges"] = done
         exploration_engine._save_state(state)
 
-    return exploration_engine.step_challenge(user_id=user_id, challenge_id=challenge_id)
+    return exploration_engine.step_challenge_isolated(
+        user_id=user_id, challenge_id=challenge_id
+    )
 
 
 @app.get("/documents")

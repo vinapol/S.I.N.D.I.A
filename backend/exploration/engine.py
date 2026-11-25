@@ -717,3 +717,78 @@ def step_challenge(user_id: str = "moise", challenge_id: str | None = None) -> d
         "completed": completed,
         "active": bool(state.get("level2_active", False)),
     }
+
+
+def step_challenge_isolated(
+    user_id: str = "moise",
+    challenge_id: str | None = None,
+    *,
+    timeout_s: float = 240.0,
+) -> dict:
+    """Lance step_challenge dans un subprocess (segfault → worker seul)."""
+    import subprocess
+    import sys
+
+    if os.environ.get("SINDIA_CHALLENGE_WORKER") == "1":
+        return step_challenge(user_id=user_id, challenge_id=challenge_id)
+
+    payload = json.dumps(
+        {"user_id": user_id, "challenge_id": challenge_id},
+        ensure_ascii=False,
+    )
+    env = {
+        **os.environ,
+        "SINDIA_CHALLENGE_WORKER": "1",
+        "LEVEL2_ENABLED": os.getenv("LEVEL2_ENABLED", "1"),
+        "PYTHONPATH": str(_BACKEND_DIR)
+        + (
+            os.pathsep + os.environ["PYTHONPATH"]
+            if os.environ.get("PYTHONPATH")
+            else ""
+        ),
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "exploration.challenge_job"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=str(_BACKEND_DIR),
+            timeout=timeout_s,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "error": f"challenge worker timeout ({timeout_s}s)",
+            "isolated": True,
+        }
+    if proc.returncode < 0:
+        return {
+            "ok": False,
+            "error": f"challenge worker signal {-proc.returncode} (segfault?)",
+            "isolated": True,
+            "stderr": (proc.stderr or "")[-800:],
+        }
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        return {
+            "ok": False,
+            "error": "challenge worker stdout vide",
+            "isolated": True,
+            "stderr": (proc.stderr or "")[-800:],
+            "returncode": proc.returncode,
+        }
+    try:
+        out = json.loads(line[-1])
+    except json.JSONDecodeError as e:
+        return {
+            "ok": False,
+            "error": f"challenge worker bad json: {e}",
+            "isolated": True,
+            "raw": line[-1][:400],
+        }
+    if isinstance(out, dict):
+        out["isolated"] = True
+        return out
+    return {"ok": False, "error": "réponse worker invalide", "isolated": True}
