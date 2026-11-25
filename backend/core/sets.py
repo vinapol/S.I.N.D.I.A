@@ -21,6 +21,7 @@ INTENTS = frozenset(
         "DRAFT_MAIL",
         "CONFIRM_MAIL",
         "MAIL_FOLLOW",
+        "MAIL_TRIAGE",
         "PROSPECT",
         "QUANT_QUERY",
         "COMPUTE_ARITH",
@@ -133,6 +134,7 @@ ROUTE = {
     "DRAFT_MAIL": None,
     "CONFIRM_MAIL": None,
     "MAIL_FOLLOW": None,
+    "MAIL_TRIAGE": None,
     "PROSPECT": None,
 }
 

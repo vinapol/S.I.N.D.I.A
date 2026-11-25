@@ -507,12 +507,29 @@ def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
         conn.close()
 
 
+def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | None:
+    """Exécute au plus UNE action réelle connue (boucle légère)."""
+    for step in steps or []:
+        action = (step or {}).get("action") or {}
+        atype = action.get("type")
+        if atype == "mail_triage_apply":
+            from session.mail_triage import apply_triage_action
+
+            return apply_triage_action(
+                user_id,
+                promo_ids=list(action.get("promo_ids") or []),
+                utile_ids=list(action.get("utile_ids") or []),
+                plan_id=str(action.get("plan_id") or plan_id),
+            )
+    return None
+
+
 def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
     conn = get_connection()
     try:
         row = conn.execute(
             """
-            SELECT id, statut, steps, goal, scenario FROM world_plans
+            SELECT id, statut, steps, goal, scenario, source FROM world_plans
             WHERE user_id = %s AND id = %s
             """,
             (user_id, plan_id),
@@ -521,34 +538,75 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
             return {"ok": False, "error": "plan introuvable"}
         if row["statut"] != "pending":
             return {"ok": False, "error": f"déjà tranché ({row['statut']})"}
-        new_statut = "accepted" if accept else "rejected"
-        conn.execute(
-            """
-            UPDATE world_plans
-            SET statut = %s, decided_at = CURRENT_TIMESTAMP
-            WHERE id = %s
-            """,
-            (new_statut, plan_id),
-        )
-        conn.commit()
         steps = row["steps"]
         if isinstance(steps, str):
             steps = json.loads(steps)
-        return {
-            "ok": True,
-            "data": {
-                "id": plan_id,
-                "statut": new_statut,
-                "goal": row["goal"],
-                "scenario": row["scenario"],
-                "steps": steps,
-            },
-        }
+
+        if not accept:
+            conn.execute(
+                """
+                UPDATE world_plans
+                SET statut = 'rejected', decided_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (plan_id,),
+            )
+            conn.commit()
+            if (row.get("source") or "") == "mail_triage":
+                from session.mail_triage import reject_batch
+
+                reject_batch(user_id, plan_id=plan_id)
+            return {
+                "ok": True,
+                "data": {
+                    "id": plan_id,
+                    "statut": "rejected",
+                    "goal": row["goal"],
+                    "scenario": row["scenario"],
+                    "steps": steps,
+                },
+            }
+
+        # Accept : d'abord marquer accepted, puis exécuter l'action réelle
+        conn.execute(
+            """
+            UPDATE world_plans
+            SET statut = 'accepted', decided_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (plan_id,),
+        )
+        conn.commit()
     except Exception as e:
         conn.rollback()
         return {"ok": False, "error": str(e)}
     finally:
         conn.close()
+
+    executed = _execute_accepted_steps(user_id, plan_id, steps)
+    statut = "executed" if (executed and executed.get("ok")) else "accepted"
+    if executed and executed.get("ok"):
+        # apply_triage_action peut déjà passer en executed
+        statut = "executed"
+    elif executed and not executed.get("ok"):
+        statut = "accepted"  # accepté mais action Gmail échouée
+
+    return {
+        "ok": True if not executed or executed.get("ok") else False,
+        "data": {
+            "id": plan_id,
+            "statut": statut,
+            "goal": row["goal"],
+            "scenario": row["scenario"],
+            "steps": steps,
+            "execution": executed,
+        },
+        **(
+            {"error": executed.get("error"), "hint": executed.get("hint")}
+            if executed and not executed.get("ok")
+            else {}
+        ),
+    }
 
 
 def format_plan_reply(result: dict) -> str:

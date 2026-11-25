@@ -429,3 +429,41 @@ CREATE TABLE IF NOT EXISTS world_plans (
 );
 CREATE INDEX IF NOT EXISTS world_plans_user_statut_idx
     ON world_plans (user_id, statut, created_at DESC);
+
+-- Migration 0017 — triage mails pub / utiles
+CREATE TABLE IF NOT EXISTS mail_triage (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    gmail_id TEXT NOT NULL,
+    thread_id TEXT,
+    from_addr TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL DEFAULT '',
+    snippet TEXT NOT NULL DEFAULT '',
+    guess TEXT NOT NULL DEFAULT 'incertain'
+        CHECK (guess IN ('promo', 'utile', 'incertain')),
+    score REAL NOT NULL DEFAULT 0,
+    reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+    label_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'accepted', 'rejected', 'applied', 'skipped')),
+    plan_id UUID,
+    batch_id TEXT,
+    meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMPTZ,
+    UNIQUE (user_id, gmail_id)
+);
+CREATE INDEX IF NOT EXISTS mail_triage_user_statut_idx
+    ON mail_triage (user_id, statut, created_at DESC);
+CREATE INDEX IF NOT EXISTS mail_triage_batch_idx
+    ON mail_triage (user_id, batch_id);
+
+-- Migration 0018 — authentification
+CREATE TABLE IF NOT EXISTS auth_users (
+    user_id TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login_at TIMESTAMPTZ
+);

@@ -160,13 +160,60 @@ def plan_composition(message: str) -> list[dict[str, str]]:
     return out or _heuristic_plan(message)
 
 
+def _boost_from_compose_recipes(user_id: str, query: str) -> list[str]:
+    """Ids de snippets déjà liés par une recette A⊕B acceptée (causalité prouvée)."""
+    try:
+        from exploration.compose_causal import list_recipes
+
+        recipes = list_recipes(user_id, statut="accepted", limit=20).get("data") or []
+        if not recipes:
+            return []
+        q = (query or "").casefold()
+        # priorise les recettes dont l'hypothèse touche la query
+        scored = []
+        for r in recipes:
+            hyp = (r.get("hypothesis") or "").casefold()
+            score = sum(1 for w in q.split() if len(w) > 2 and w in hyp)
+            scored.append((score, r))
+        scored.sort(key=lambda x: -x[0])
+        ids: list[str] = []
+        for _, r in scored[:3]:
+            for k in ("snippet_a", "snippet_b"):
+                sid = r.get(k)
+                if sid and sid not in ids:
+                    ids.append(str(sid))
+        if ids:
+            return ids
+        # sinon : 1re recette acceptée
+        r0 = recipes[0]
+        return [str(x) for x in (r0.get("snippet_a"), r0.get("snippet_b")) if x]
+    except Exception:
+        return []
+
+
 def select_snippets_for_plan(
     user_id: str, steps: list[dict[str, str]], *, per_step: int = 1
 ) -> list[dict[str, Any]]:
-    from exploration.snippet_store import find_matching_snippets
+    from exploration.snippet_store import find_matching_snippets, list_snippets
 
     picked: list[dict[str, Any]] = []
     seen: set[str] = set()
+
+    # 1) recettes causales acceptées (A⊕B déjà prouvé)
+    q0 = (steps[0].get("query") or steps[0].get("goal") or "") if steps else ""
+    boost_ids = _boost_from_compose_recipes(user_id, q0)
+    if boost_ids:
+        bank = list_snippets(user_id=user_id, verdict="passed", limit=80).get("snippets") or []
+        by_id = {str(s.get("id")): s for s in bank}
+        for sid in boost_ids:
+            hit = by_id.get(sid)
+            if hit and sid not in seen:
+                seen.add(sid)
+                item = dict(hit)
+                item["_step_id"] = "compose-causal"
+                item["_step_goal"] = "recette A⊕B acceptée"
+                picked.append(item)
+
     for step in steps:
         hits = find_matching_snippets(
             user_id, step.get("query") or step.get("goal") or "", limit=per_step, min_score=1

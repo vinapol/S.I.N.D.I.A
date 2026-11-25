@@ -648,6 +648,17 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             title=title[:120], start=start, minutes=60, content=msg, query=None
         )
 
+    # Triage inbox pub / utiles (boucle HITL)
+    if re.search(
+        r"(?i)\b(?:tri(?:er|e)?\s+(?:mes\s+)?mails?|"
+        r"mails?\s+(?:pub(?:licitaires?)?|promo)|"
+        r"s[eé]pare(?:r)?\s+(?:les\s+)?(?:pubs?|publicit[eé]s?)|"
+        r"classifie(?:r)?\s+(?:mes\s+)?mails?|"
+        r"bo[iî]te\s+(?:mail|r[eé]ception).{0,20}\btri)\b",
+        msg,
+    ):
+        return "MAIL_TRIAGE", _nulled(content=msg, query=None)
+
     # Relances mail dues (horloge propre)
     if re.search(
         r"(?i)\b(?:relances?(?:\s+[àa]\s+faire)?|mails?\s+[àa]\s+relancer|"

@@ -50,7 +50,8 @@ TZ = os.getenv("GOOGLE_TZ", "Europe/Paris")
 
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/gmail.readonly",
+    # modify remplace readonly (lecture + labels / archive) ; send reste séparé
+    "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive.readonly",
@@ -276,30 +277,174 @@ def mail_list(user_id: str, query: str | None = None, max_results: int = 5) -> d
             .messages()
             .list(userId="me", q=(query or "").strip() or None, maxResults=n)
             .execute()
-        )
+        ) or {}
         rows = []
-        for msg in listed.get("messages", []):
+        # Gmail omet ou met `messages: null` quand le résultat est vide
+        for msg in listed.get("messages") or []:
+            mid = (msg or {}).get("id")
+            if not mid:
+                continue
             meta = (
                 service.users()
                 .messages()
-                .get(userId="me", id=msg["id"], format="metadata",
-                     metadataHeaders=["Subject", "From", "Date"])
+                .get(
+                    userId="me",
+                    id=mid,
+                    format="metadata",
+                    metadataHeaders=[
+                        "Subject",
+                        "From",
+                        "Date",
+                        "List-Unsubscribe",
+                        "Precedence",
+                        "X-Mailer",
+                    ],
+                )
                 .execute()
             )
-            headers = {h["name"]: h["value"] for h in meta.get("payload", {}).get("headers", [])}
+            headers = {
+                h["name"]: h["value"] for h in meta.get("payload", {}).get("headers", [])
+            }
             rows.append(
                 {
-                    "id": msg["id"],
+                    "id": mid,
+                    "thread_id": meta.get("threadId") or (msg or {}).get("threadId") or "",
                     "from": headers.get("From", ""),
                     "date": headers.get("Date", ""),
                     "title": headers.get("Subject", "(sans objet)"),
                     "snippet": (meta.get("snippet") or "")[:200],
+                    "label_ids": list(meta.get("labelIds") or []),
+                    "list_unsubscribe": headers.get("List-Unsubscribe", ""),
+                    "precedence": headers.get("Precedence", ""),
                 }
             )
     except Exception as e:
-        return {"ok": False, "error": f"mail inaccessible : {e}"}
+        return {"ok": False, "error": f"mail inaccessible : {_friendly_google_error(e, what='mail')}"}
 
     return {"ok": True, "user_id": user_id, "query": query or "", "count": len(rows), "data": rows}
+
+
+def mail_ensure_label(name: str) -> dict:
+    """Crée (si besoin) un label Gmail utilisateur ; retourne son id."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    label_name = (name or "").strip()
+    if not label_name:
+        return {"ok": False, "error": "nom de label requis"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+
+    def _find() -> dict | None:
+        listed = service.users().labels().list(userId="me").execute()
+        want = label_name.casefold()
+        for lab in listed.get("labels") or []:
+            n = lab.get("name") or ""
+            if n == label_name or n.casefold() == want:
+                return {"ok": True, "id": lab.get("id"), "name": n, "created": False}
+        return None
+
+    try:
+        hit = _find()
+        if hit:
+            return hit
+        try:
+            created = (
+                service.users()
+                .labels()
+                .create(
+                    userId="me",
+                    body={
+                        "name": label_name,
+                        "labelListVisibility": "labelShow",
+                        "messageListVisibility": "show",
+                    },
+                )
+                .execute()
+            )
+            return {
+                "ok": True,
+                "id": created.get("id"),
+                "name": label_name,
+                "created": True,
+            }
+        except Exception as create_exc:
+            # 409 « Label name exists or conflicts » → re-liste (race / casse)
+            text = str(create_exc).lower()
+            if "409" in text or "exists" in text or "conflict" in text:
+                hit = _find()
+                if hit:
+                    return hit
+            raise create_exc
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="label Gmail"),
+        }
+
+
+def mail_modify(
+    message_id: str,
+    *,
+    add_labels: list[str] | None = None,
+    remove_labels: list[str] | None = None,
+) -> dict:
+    """Ajoute / retire des labels Gmail (archive = retirer INBOX)."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    mid = (message_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "message_id requis"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+    body: dict[str, Any] = {
+        "addLabelIds": list(add_labels or []),
+        "removeLabelIds": list(remove_labels or []),
+    }
+    try:
+        updated = (
+            service.users()
+            .messages()
+            .modify(userId="me", id=mid, body=body)
+            .execute()
+        )
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="modification mail"),
+            "id": mid,
+            "hint": (
+                "Si droits insuffisants : relancer "
+                "../.venv/bin/python tools/google_oauth.py "
+                "(scope gmail.modify)."
+            ),
+        }
+    return {
+        "ok": True,
+        "id": mid,
+        "label_ids": list(updated.get("labelIds") or []),
+    }
+
+
+def mail_archive(message_id: str, *, add_label_name: str | None = "SINDIA/Pub") -> dict:
+    """Archive (retire INBOX) + label optionnel."""
+    add_ids: list[str] = []
+    if add_label_name:
+        lab = mail_ensure_label(add_label_name)
+        if not lab.get("ok"):
+            return lab
+        if lab.get("id"):
+            add_ids.append(str(lab["id"]))
+    return mail_modify(message_id, add_labels=add_ids or None, remove_labels=["INBOX"])
+
+
+def mail_mark_utile(message_id: str, *, label_name: str = "SINDIA/Utile") -> dict:
+    """Garde en boîte + label utile."""
+    lab = mail_ensure_label(label_name)
+    if not lab.get("ok"):
+        return lab
+    return mail_modify(message_id, add_labels=[str(lab["id"])] if lab.get("id") else None)
 
 
 def mail_send(user_id: str, to: str, subject: str, body: str) -> dict:

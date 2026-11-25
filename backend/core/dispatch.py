@@ -591,6 +591,19 @@ def dispatch(
 
         return confirm_mail_send(user_id=user_id, message=message)
 
+    if intent == "MAIL_TRIAGE":
+        from session.mail_triage import format_triage_reply, run_triage
+
+        res = run_triage(user_id, force=True)
+        return {
+            "ok": bool(res.get("ok")),
+            "reply": format_triage_reply(res),
+            "triage": res,
+            "plan": res.get("plan"),
+            "deterministic": True,
+            **({} if res.get("ok") else {"error": res.get("error")}),
+        }
+
     if intent == "MAIL_FOLLOW":
         from memory.mail_threads import (
             due_relances,

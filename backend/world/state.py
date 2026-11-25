@@ -207,6 +207,14 @@ def get_world_state(user_id: str | None = None) -> dict[str, Any]:
     machine_mesures = _latest_mesures(SYSTEM_USER)
     facts = _facts_sample(uid)
     by_prov = group_by_provenance(list(facts))
+    mail_brief: dict[str, Any] = {}
+    try:
+        from session.mail_triage import brief as mail_triage_brief
+
+        mail_brief = mail_triage_brief(uid)
+    except Exception:
+        mail_brief = {}
+
     return {
         "ok": True,
         "user_id": uid,
@@ -224,6 +232,7 @@ def get_world_state(user_id: str | None = None) -> dict[str, Any]:
             "snippets_passed": _snippets_sample(uid),
             "exploration": _exploration_brief(),
         },
+        "mail": mail_brief,
         "graphe": _graph_counts(uid),
     }
 

@@ -1,0 +1,69 @@
+"""Config auth (env)."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+_BACKEND = Path(__file__).resolve().parent.parent
+load_dotenv(_BACKEND / ".env", override=True)
+
+AUTH_ENABLED = os.getenv("AUTH_ENABLED", "1").strip().lower() not in (
+    "",
+    "0",
+    "false",
+    "False",
+)
+COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "sindia_session")
+COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip().lower() in (
+    "1",
+    "true",
+    "True",
+)
+COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower() or "lax"
+TOKEN_TTL_S = int(os.getenv("AUTH_TOKEN_TTL_S", str(60 * 60 * 24 * 14)))  # 14 j
+BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or "moise").strip() or "moise"
+BOOTSTRAP_PASSWORD = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
+
+_SECRET_FILE = Path(
+    os.getenv("AUTH_SECRET_FILE", str(_BACKEND / "data" / "auth_secret.txt"))
+)
+
+
+def get_secret() -> str:
+    """Secret HMAC — env AUTH_SECRET, sinon fichier local auto-généré."""
+    env = (os.getenv("AUTH_SECRET") or "").strip()
+    if env:
+        return env
+    _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if _SECRET_FILE.is_file():
+        val = _SECRET_FILE.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    val = secrets.token_urlsafe(48)
+    _SECRET_FILE.write_text(val + "\n", encoding="utf-8")
+    try:
+        _SECRET_FILE.chmod(0o600)
+    except OSError:
+        pass
+    return val
+
+
+# Chemins publics (préfixes ou égalité exacte)
+PUBLIC_EXACT = {
+    "/auth/login",
+    "/auth/logout",
+    "/auth/status",
+    "/health",
+    "/openapi.json",
+    "/docs",
+    "/redoc",
+    "/favicon.ico",
+}
+PUBLIC_PREFIXES = (
+    "/docs",
+    "/redoc",
+)

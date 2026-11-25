@@ -84,6 +84,17 @@ def _push_alert(
     alerts = list(state.get("alerts") or [])
     alerts.append(alert)
     state["alerts"] = alerts
+    # Toast bureau always-on-top (logo) + notify-send
+    try:
+        from perception.desktop_toast import show_desktop_alert
+
+        show_desktop_alert(
+            title=alert["title"],
+            body=alert["body"],
+            channel=channel,
+        )
+    except Exception:
+        pass
     return alert
 
 

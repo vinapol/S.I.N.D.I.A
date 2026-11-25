@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -59,6 +59,16 @@ from tools.sysmon import system_snapshot
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    try:
+        from auth.users import bootstrap_users
+
+        boot = bootstrap_users()
+        if boot.get("created"):
+            print(f"[auth] utilisateur bootstrap créé : {boot.get('user_id')}")
+        elif boot.get("error"):
+            print(f"[auth] {boot.get('error')}")
+    except Exception as exc:
+        print(f"[auth] bootstrap impossible : {exc}")
     # Phase 3 : boucle perception (jobs capteurs, anomalie → mémoire)
     perception_scheduler.start()
     # Niveau 1 : boucle d'errance et d'exploration autonome de code
@@ -100,6 +110,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Auth après CORS (dernier add_middleware = premier exécuté côté requête)
+from auth.middleware import AuthMiddleware  # noqa: E402
+
+app.add_middleware(AuthMiddleware)
 
 
 class ChatRequest(BaseModel):
@@ -177,9 +192,12 @@ class ToolToggle(BaseModel):
 
 @app.get("/health")
 def health():
+    from auth.config import AUTH_ENABLED
+
     return {
         "status": "ok",
         "project": "sindia",
+        "auth_enabled": AUTH_ENABLED,
         "layers": [
             "input",
             "determinism",
@@ -188,8 +206,133 @@ def health():
             "documents",
             "presence",
             "session",
+            "auth",
         ],
     }
+
+
+# --- Authentification ---------------------------------------------------------
+
+
+class AuthLoginBody(BaseModel):
+    user_id: str = Field(default="moise")
+    password: str
+
+
+class AuthPasswordBody(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.get("/auth/status")
+def auth_status():
+    from auth.config import AUTH_ENABLED, BOOTSTRAP_USER
+    from auth.users import count_users
+
+    n = 0
+    try:
+        n = count_users()
+    except Exception:
+        n = -1
+    return {
+        "ok": True,
+        "enabled": AUTH_ENABLED,
+        "users": n,
+        "bootstrap_user": BOOTSTRAP_USER if n == 0 else None,
+        "needs_bootstrap": AUTH_ENABLED and n == 0,
+    }
+
+
+@app.post("/auth/login")
+def auth_login(body: AuthLoginBody, response: Response):
+    from auth.config import (
+        AUTH_ENABLED,
+        COOKIE_NAME,
+        COOKIE_SAMESITE,
+        COOKIE_SECURE,
+        TOKEN_TTL_S,
+    )
+    from auth.tokens import issue_token
+    from auth.users import authenticate, bootstrap_users, count_users
+
+    if not AUTH_ENABLED:
+        return {"ok": True, "auth_disabled": True, "user_id": body.user_id}
+
+    if count_users() == 0:
+        boot = bootstrap_users()
+        if not boot.get("ok"):
+            raise HTTPException(status_code=503, detail=boot.get("error") or "bootstrap")
+
+    user = authenticate(body.user_id.strip(), body.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="identifiants invalides")
+    token = issue_token(user["user_id"])
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,  # type: ignore[arg-type]
+        max_age=TOKEN_TTL_S,
+        path="/",
+    )
+    return {
+        "ok": True,
+        "user_id": user["user_id"],
+        "display_name": user.get("display_name"),
+        "token": token,
+        "expires_in": TOKEN_TTL_S,
+    }
+
+
+@app.post("/auth/logout")
+def auth_logout(response: Response):
+    from auth.config import COOKIE_NAME, COOKIE_SAMESITE, COOKIE_SECURE
+
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite=COOKIE_SAMESITE,  # type: ignore[arg-type]
+    )
+    return {"ok": True}
+
+
+@app.get("/auth/me")
+def auth_me(request: Request):
+    from auth.config import AUTH_ENABLED
+    from auth.middleware import resolve_user
+    from auth.users import get_user
+
+    if not AUTH_ENABLED:
+        return {"ok": True, "auth_disabled": True, "user_id": "moise"}
+    payload = resolve_user(request)
+    if not payload:
+        raise HTTPException(status_code=401, detail="non authentifié")
+    user = get_user(payload["user_id"])
+    return {
+        "ok": True,
+        "user_id": payload["user_id"],
+        "display_name": (user or {}).get("display_name") or payload["user_id"],
+    }
+
+
+@app.post("/auth/password")
+def auth_change_password(body: AuthPasswordBody, request: Request):
+    from auth.config import AUTH_ENABLED
+    from auth.middleware import resolve_user
+    from auth.users import change_password
+
+    if not AUTH_ENABLED:
+        return {"ok": False, "error": "auth désactivée"}
+    payload = resolve_user(request)
+    if not payload:
+        raise HTTPException(status_code=401, detail="non authentifié")
+    res = change_password(payload["user_id"], body.old_password, body.new_password)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "échec")
+    return res
 
 
 @app.post("/chat")
@@ -383,6 +526,61 @@ def assist_mail_close(thread_id: str, user_id: str = "moise"):
     from memory.mail_threads import close_thread
 
     return close_thread(user_id, thread_id)
+
+
+# --- Triage inbox pub / utiles (boucle HITL) ---
+
+
+@app.post("/assist/mail/triage/run")
+def assist_mail_triage_run(user_id: str = "moise", force: bool = True):
+    """Scan inbox → classifie → propose 1 plan HITL."""
+    from session.mail_triage import run_triage
+
+    try:
+        return run_triage(user_id, force=force)
+    except Exception as e:
+        return {"ok": False, "error": f"triage interrompu : {e}", "reply": "Aucun mail scanné."}
+
+
+@app.get("/assist/mail/triage")
+def assist_mail_triage_list(user_id: str = "moise", limit: int = 30):
+    from session.mail_triage import list_pending
+
+    return list_pending(user_id, limit=limit)
+
+
+class MailTriageGuessBody(BaseModel):
+    user_id: str = "moise"
+    guess: str  # promo | utile | incertain
+
+
+@app.post("/assist/mail/triage/{item_id}/guess")
+def assist_mail_triage_guess(item_id: str, body: MailTriageGuessBody):
+    from session.mail_triage import set_guess
+
+    return set_guess(body.user_id, item_id, body.guess)
+
+
+@app.get("/assist/mail/triage/brief")
+def assist_mail_triage_brief(user_id: str = "moise"):
+    from session.mail_triage import brief
+
+    return {"ok": True, **brief(user_id)}
+
+
+@app.post("/assist/mail/triage/apply")
+def assist_mail_triage_apply(user_id: str = "moise"):
+    """Valide le triage pending → archive pubs + label utiles."""
+    from session.mail_triage import apply_pending
+
+    return apply_pending(user_id)
+
+
+@app.post("/assist/mail/triage/reject")
+def assist_mail_triage_reject(user_id: str = "moise"):
+    from session.mail_triage import reject_pending
+
+    return reject_pending(user_id)
 
 
 # --- Multi-projets + code HITL + git remotes ---
@@ -902,6 +1100,34 @@ def exploration_snippets_list_api(
     return list_snippets(
         user_id=user_id, sujet=sujet, verdict=verdict, langage=langage, limit=limit
     )
+
+
+@app.get("/exploration/compose")
+def exploration_compose_status(user_id: str = "moise"):
+    """État causalité d'assemblage A⊕B⇒C."""
+    from exploration import compose_causal
+
+    return compose_causal.status(user_id=user_id)
+
+
+@app.get("/exploration/compose/recipes")
+def exploration_compose_recipes(
+    user_id: str = "moise",
+    statut: str | None = "accepted",
+    limit: int = 30,
+):
+    """Recettes d'assemblage (acceptées = causalité validée)."""
+    from exploration import compose_causal
+
+    return compose_causal.list_recipes(user_id=user_id, statut=statut, limit=limit)
+
+
+@app.post("/exploration/compose/step")
+def exploration_compose_step(user_id: str = "moise"):
+    """Un essai A⊕B⇒C isolé (LLM + sandbox)."""
+    from exploration import compose_causal
+
+    return compose_causal.step_isolated(user_id=user_id)
 
 
 @app.post("/exploration/challenges/retry/{challenge_id}")
