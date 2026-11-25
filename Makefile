@@ -24,10 +24,13 @@ help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
+# Exclure data/ (WAV TTS, médias) du watch — sinon le worker meurt / zombie sous --reload
+UVICORN_RELOAD_EXCLUDES := --reload-exclude 'data/*' --reload-exclude 'data/**' --reload-exclude '*.wav' --reload-exclude '*.mp3' --reload-exclude '__pycache__/*' --reload-exclude '**/__pycache__/*'
+
 dev: env up ## Lance TOUT : stack docker + API + frontend + mobile (Ctrl-C stoppe)
 	@trap 'kill 0' EXIT INT TERM; \
 	( cd $(BACKEND) && set -a && . ./.env && set +a && \
-		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload ) & \
+		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES) ) & \
 	( cd $(FRONTEND) && exec env BACKEND_URL=$(BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort ) & \
 	$(MAKE) --no-print-directory -s mobile & \
@@ -44,7 +47,7 @@ setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
 
 backend: ## Lance l'API seule (uvicorn --reload, $(BACKEND_HOST):$(BACKEND_PORT))
 	cd $(BACKEND) && set -a && . ./.env && set +a && \
-		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload
+		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES)
 
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(BACKEND_URL) \

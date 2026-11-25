@@ -527,6 +527,44 @@ def _write_wav_processed(audio, sample_rate: int, engine: str, chosen: str) -> d
     }
 
 
+def _speak_isolated(engine: str, text: str, voice: str) -> dict:
+    """Lance piper/xtts/kokoro hors process API (crash natif → worker seul)."""
+    import json
+
+    payload = json.dumps({"engine": engine, "text": text, "voice": voice})
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(_BACKEND_ROOT)
+        + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "voice.tts_job"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=str(_BACKEND_ROOT),
+            timeout=180,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "tts worker timeout (180s)"}
+    if proc.returncode != 0 and not (proc.stdout or "").strip():
+        err = (proc.stderr or f"exit {proc.returncode}").strip()
+        return {"ok": False, "error": f"tts worker failed: {err[:500]}"}
+    line = (proc.stdout or "").strip().splitlines()
+    if not line:
+        err = (proc.stderr or "stdout vide").strip()
+        return {"ok": False, "error": f"tts worker failed: {err[:500]}"}
+    try:
+        out = json.loads(line[-1])
+    except json.JSONDecodeError as e:
+        return {"ok": False, "error": f"tts worker bad json: {e}"}
+    if not isinstance(out, dict):
+        return {"ok": False, "error": "tts worker: réponse invalide"}
+    return out
+
+
 def speak(text: str, voice: str | None = None) -> dict:
     """Texte → { ok, audio_url, … } ou { ok: False, error }."""
     if not TTS_ENABLED:
@@ -549,37 +587,10 @@ def speak(text: str, voice: str | None = None) -> dict:
                 "engine": "edge",
                 "lang_code": lang_code_for_voice(chosen),
             }
-        if TTS_ENGINE == "xtts":
-            if not TTS_VOICE_REF.is_file():
-                return {
-                    "ok": False,
-                    "error": f"référence voix absente : {TTS_VOICE_REF}",
-                }
-            from voice.xtts_engine import synthesize_to_file
-
-            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-            name = f"{uuid.uuid4()}.wav"
-            synthesize_to_file(
-                text,
-                speaker_wav=TTS_VOICE_REF,
-                out_path=OUTPUT_DIR / name,
-                language=TTS_XTTS_LANG,
-            )
-            return {
-                "ok": True,
-                "audio": name,
-                "audio_url": f"/tts/audio/{name}",
-                "voice": chosen,
-                "profile": TTS_PROFILE,
-                "engine": "xtts",
-                "lang_code": TTS_XTTS_LANG,
-                "voice_ref": str(TTS_VOICE_REF),
-            }
-        if TTS_ENGINE == "piper":
-            audio, sr = _generate_piper(text, chosen)
-            return _write_wav_processed(audio, sr, "piper", chosen)
-        audio, sr = _generate_audio(text, chosen)
-        return _write_wav_processed(audio, sr, "kokoro", chosen)
+        # piper / xtts / kokoro : libs natives → subprocess isolé
+        if TTS_ENGINE in ("piper", "xtts", "kokoro"):
+            return _speak_isolated(TTS_ENGINE, text, chosen)
+        return {"ok": False, "error": f"moteur TTS inconnu: {TTS_ENGINE}"}
     except Exception as e:
         return {"ok": False, "error": f"tts failed: {e}"}
 
