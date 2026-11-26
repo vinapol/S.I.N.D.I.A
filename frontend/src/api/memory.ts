@@ -1,4 +1,5 @@
 export type {
+  ComposeRel,
   DeclRel,
   Fact,
   InstanceRel,
@@ -12,7 +13,7 @@ export type FactsFilter = {
   conflit?: boolean;
   /** true → inclure les faits rétractés / expirés (historique). */
   include_expired?: boolean;
-  /** user|code|machine|web|doc|causal|all — défaut côté UI : user (Moi). */
+  /** user|mail|code|machine|web|doc|causal|all — défaut côté UI : all. */
   provenance?: string;
   /** Recherche libre dans content / source / tags. */
   q?: string;

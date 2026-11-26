@@ -272,6 +272,7 @@ def _capteurs_registry() -> dict:
         "session": soft.collect_session,
         "reseau": soft.collect_reseau,
         "meteo": soft.collect_meteo,
+        "agenda": soft.collect_agenda,
         "mail_replies": soft.collect_mail_replies,
         "mail_inbox": ch.collect_mail_inbox,
         "slack": ch.collect_slack,
@@ -394,23 +395,42 @@ def bootstrap_software_sensors(
         soft.METEO_ENABLED if include_meteo is None else bool(include_meteo)
     )
     created = []
-    for capteur, iv in (
-        ("horloge", intervalle_s),
-        ("sindia", max(intervalle_s, 180)),
-        ("session", intervalle_s),
-        ("reseau", max(intervalle_s, 60)),
+    for capteur, iv, seuils in (
+        ("horloge", intervalle_s, None),
+        (
+            "sindia",
+            max(intervalle_s, 180),
+            {"mail_utile_pending": 0.0, "candidates_pending": 5.0},
+        ),
+        ("session", intervalle_s, None),
+        ("reseau", max(intervalle_s, 60), None),
+        (
+            "agenda",
+            max(intervalle_s, 300),
+            {"agenda_events_today": 0.0, "agenda_soon_h": 0.0},
+        ),
         # Fils mail : sync réponses Gmail (moins fréquent)
-        ("mail_replies", max(intervalle_s, 300)),
+        ("mail_replies", max(intervalle_s, 300), None),
         # Inbox Gmail (non lus)
-        ("mail_inbox", max(intervalle_s, 180)),
+        ("mail_inbox", max(intervalle_s, 180), None),
     ):
         res = upsert_job(
             user_id=user_id,
             capteur=capteur,
             intervalle_s=iv,
+            seuils=seuils,
             active=True,
         )
         created.append({"capteur": capteur, **res})
+    # Machine : seuils alignés règles manuelles Phase 5 (RAM/disque)
+    res = upsert_job(
+        user_id=user_id,
+        capteur="machine",
+        intervalle_s=max(intervalle_s, 60),
+        seuils={"ram_pct": 85.0, "disk_pct": 90.0, "cpu_pct": 95.0, "swap_pct": 90.0},
+        active=True,
+    )
+    created.append({"capteur": "machine", **res})
     # Slack : seulement si token présent dans .env
     from perception.channels import SLACK_TOKEN
 

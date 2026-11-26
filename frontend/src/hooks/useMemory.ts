@@ -17,7 +17,7 @@ export function useMemory() {
         listFacts("moise", {
           conflit: s.factsFilter.onlyConflicts ? true : undefined,
           include_expired: s.factsFilter.includeExpired || undefined,
-          provenance: s.factsFilter.provenance || "user",
+          provenance: s.factsFilter.provenance || "all",
           q: s.factsFilter.q || undefined,
           sort: s.factsFilter.sort || "recent",
         }),
@@ -34,6 +34,7 @@ export function useMemory() {
         s.setSetOps(r.data.set_ops ?? []);
         s.setDecls(r.data.decls ?? []);
         s.setPairs(r.data.pairs ?? []);
+        s.setComposes(r.data.composes ?? []);
       }
       if (c.ok && c.data) {
         s.setCandidates(c.data);
@@ -59,6 +60,7 @@ export function useMemory() {
     s.setSetOps,
     s.setDecls,
     s.setPairs,
+    s.setComposes,
     s.setCandidates,
     s.setCandidatesTotal,
     s.setCandidatesPage,
@@ -125,6 +127,7 @@ export function useMemory() {
     setOps: s.setOps,
     decls: s.decls,
     pairs: s.pairs,
+    composes: s.composes,
     candidates: s.candidates,
     candidatesTotal: s.candidatesTotal,
     candidatesPage: s.candidatesPage,

@@ -22,7 +22,12 @@ export async function decideWorldPlan(
   id: string,
   accept: boolean,
   userId = "moise",
-) {
+): Promise<{
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  data?: WorldPlan & { execution?: unknown };
+}> {
   const action = accept ? "accept" : "reject";
   const res = await fetch(
     `/world/plans/${encodeURIComponent(id)}/${action}?user_id=${encodeURIComponent(userId)}`,

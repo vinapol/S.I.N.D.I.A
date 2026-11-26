@@ -23,7 +23,8 @@ def list_relations(user_id: str) -> dict:
         ).fetchall()
         instances = conn.execute(
             """
-            SELECT element, set_name FROM relation_instances
+            SELECT element, set_name, coalesce(poids, 1.0) AS poids
+            FROM relation_instances
             WHERE user_id = %s ORDER BY element, set_name
             """,
             (user_id,),
@@ -49,6 +50,18 @@ def list_relations(user_id: str) -> dict:
             """,
             (user_id,),
         ).fetchall()
+        try:
+            composes = conn.execute(
+                """
+                SELECT left_el, right_el, result, poids, recipe_id, source
+                FROM relation_composes
+                WHERE user_id = %s
+                ORDER BY poids DESC, left_el, right_el, result
+                """,
+                (user_id,),
+            ).fetchall()
+        except Exception:
+            composes = []
         return {
             "ok": True,
             "data": {
@@ -56,7 +69,11 @@ def list_relations(user_id: str) -> dict:
                     {"child": r["child"], "parent": r["parent"]} for r in subsets
                 ],
                 "instances": [
-                    {"element": r["element"], "set_name": r["set_name"]}
+                    {
+                        "element": r["element"],
+                        "set_name": r["set_name"],
+                        "poids": float(r["poids"] or 1.0),
+                    }
                     for r in instances
                 ],
                 "set_ops": [
@@ -83,6 +100,17 @@ def list_relations(user_id: str) -> dict:
                         "right_el": r["right_el"],
                     }
                     for r in pairs
+                ],
+                "composes": [
+                    {
+                        "left_el": r["left_el"],
+                        "right_el": r["right_el"],
+                        "result": r["result"],
+                        "poids": float(r["poids"] or 1.0),
+                        "recipe_id": r.get("recipe_id"),
+                        "source": r.get("source") or "compose",
+                    }
+                    for r in composes
                 ],
             },
         }

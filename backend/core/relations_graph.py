@@ -18,7 +18,10 @@ def get_full_graph(user_id: str) -> dict:
             (user_id,),
         ).fetchall()
         instances = conn.execute(
-            "SELECT element, set_name FROM relation_instances WHERE user_id=%s",
+            """
+            SELECT element, set_name, coalesce(poids, 1.0) AS poids
+            FROM relation_instances WHERE user_id=%s
+            """,
             (user_id,),
         ).fetchall()
         ops = conn.execute(
@@ -56,6 +59,14 @@ def get_full_graph(user_id: str) -> dict:
         return {
             "subsets": {(r["child"], r["parent"]) for r in subsets},
             "instances": {(r["element"], r["set_name"]) for r in instances},
+            "instances_weighted": [
+                {
+                    "element": r["element"],
+                    "set_name": r["set_name"],
+                    "poids": float(r["poids"] or 1.0),
+                }
+                for r in instances
+            ],
             "set_ops": {
                 (r["result"], r["op"], r["left_set"], r["right_set"])
                 for r in ops

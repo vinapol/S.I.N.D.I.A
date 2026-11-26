@@ -30,8 +30,28 @@ MIN_SUPPORT = int(os.getenv("CONSOLIDATION_MIN_SUPPORT", "3"))
 ERODE_DELTA = float(os.getenv("CONSOLIDATION_ERODE_DELTA", "0.02"))
 ERODE_FLOOR = float(os.getenv("CONSOLIDATION_ERODE_FLOOR", "0.10"))
 ERODE_DAYS = int(os.getenv("CONSOLIDATION_ERODE_DAYS", "7"))
-INTERVAL_S = int(os.getenv("CONSOLIDATION_INTERVAL_S", "300"))
+# Cadence idle par défaut (15 min) — évite de concurrencer le chat
+INTERVAL_S = int(os.getenv("CONSOLIDATION_INTERVAL_S", "900"))
 DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+AUTO_START = os.getenv("CONSOLIDATION_AUTO_START", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+# Purge bruit L2/loop pendant le sommeil (exact_dedup reste HITL)
+PURGE_ON_STEP = os.getenv("CONSOLIDATION_PURGE", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+PURGE_GRAPH = os.getenv("CONSOLIDATION_PURGE_GRAPH", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 
 def _now_iso() -> str:
@@ -351,6 +371,28 @@ def step(user_id: str | None = None) -> dict[str, Any]:
         report["auto_relations"] = 0
         report["auto_causals"] = 0
 
+    # Phase 4 puissance — purge bruit exploration/L2 (pas exact_dedup)
+    report["purge_deleted"] = 0
+    if PURGE_ON_STEP:
+        try:
+            from memory.purge import NOISE_KINDS, run as purge_run
+
+            purged = purge_run(
+                uid,
+                dry_run=False,
+                kinds=NOISE_KINDS,
+                graph=PURGE_GRAPH,
+            )
+            report["purge_deleted"] = int(
+                (purged.get("facts") or {}).get("deleted") or 0
+            )
+            report["purge_ok"] = bool(purged.get("ok"))
+            if purged.get("error"):
+                report["purge_error"] = str(purged["error"])
+        except Exception as exc:
+            report["purge_ok"] = False
+            report["purge_error"] = str(exc)
+
     totals = state.setdefault("totals", {})
     for k in (
         "dedup_proposes",
@@ -360,6 +402,7 @@ def step(user_id: str | None = None) -> dict[str, Any]:
         "rules_deactivated",
         "auto_relations",
         "auto_causals",
+        "purge_deleted",
     ):
         totals[k] = int(totals.get(k, 0)) + int(report.get(k, 0))
     state["last_run"] = report["at"]

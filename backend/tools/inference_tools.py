@@ -326,6 +326,80 @@ def derive_graph(user_id: str, cap: int = 15, new_only: bool = True) -> dict:
     return out
 
 
+def common_sets(user_id: str, left_el: str, right_el: str) -> dict:
+    """Ensembles communs à deux éléments (intersection des ∈ dérivés).
+
+    `specific` = ancêtres communs les plus spécifiques (aucun autre commun
+    n'est ⊆ d'eux) — réponse à « premier ensemble commun en remontant ».
+    """
+    left_el, right_el = norm_symbol(left_el), norm_symbol(right_el)
+    if not left_el or not right_el:
+        return {"ok": False, "error": "left_el et right_el requis"}
+    if left_el == right_el:
+        return {
+            "ok": True,
+            "left_el": left_el,
+            "right_el": right_el,
+            "common": [],
+            "specific": [],
+            "left_sets": [],
+            "right_sets": [],
+            "count": 0,
+            "same_element": True,
+        }
+    try:
+        g = get_graph(user_id)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    derived = infer_all(
+        g["subsets"],
+        g["instances"],
+        g["set_ops"],
+        g["decls"],
+        g["pairs"],
+        g.get("rules"),
+        g.get("negatives"),
+    )
+    left_sets = {s for x, s in derived["instances"] if x == left_el}
+    right_sets = {s for x, s in derived["instances"] if x == right_el}
+    # Si l'un est un ensemble contenant l'autre, l'inclure comme « commun »
+    if (right_el, left_el) in derived["instances"] or (
+        right_el,
+        left_el,
+    ) in derived["subsets"]:
+        left_sets = left_sets | {left_el}
+    if (left_el, right_el) in derived["instances"] or (
+        left_el,
+        right_el,
+    ) in derived["subsets"]:
+        right_sets = right_sets | {right_el}
+
+    common = left_sets & right_sets
+    subsets = derived["subsets"]
+    specific = sorted(
+        c
+        for c in common
+        if not any((d, c) in subsets for d in common if d != c)
+    )
+    pairs = sorted(
+        (rel, a, b)
+        for rel, a, b in derived["pairs"]
+        if {a, b} == {left_el, right_el}
+    )
+    return {
+        "ok": True,
+        "left_el": left_el,
+        "right_el": right_el,
+        "common": sorted(common),
+        "specific": specific,
+        "left_sets": sorted(left_sets),
+        "right_sets": sorted(right_sets),
+        "pairs": pairs,
+        "count": len(common),
+        "same_element": False,
+    }
+
+
 def deduce_pair(
     user_id: str, rel_name: str, left_el: str, right_el: str
 ) -> dict:

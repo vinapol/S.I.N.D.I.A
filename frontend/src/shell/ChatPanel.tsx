@@ -11,6 +11,7 @@ import { isVoiceOn, setVoiceOn } from "../api/voice";
 import type { Msg } from "../types/chat";
 import { MessageBubble } from "../components/MessageBubble/MessageBubble";
 import { AttachChip } from "../components/AttachChip/AttachChip";
+import { useWakeWord } from "../hooks/useWakeWord";
 import { formatDateFr } from "../lib/dates";
 import { ConvPopover } from "./ConvPopover";
 import { SysPopover } from "./SysPopover";
@@ -32,10 +33,18 @@ type Props = {
   pendingFile: File | null;
   setPendingFile: (f: File | null) => void;
   onSubmit: (e: FormEvent) => void;
+  /** Envoi direct (réveil vocal « SINDIA » + consigne). */
+  onVoiceCommand?: (text: string) => void;
   onOpenMailWorkspace?: (artifactId: string) => void;
   onSelectSession: (id: string) => void;
   onNewChat: () => void | Promise<void>;
   onDeleteSession: (id: string, e: MouseEvent) => void;
+  onRenameSession: (id: string, title: string) => void | Promise<void>;
+  onLogout?: () => void;
+  /** Scope historique courant (hors projet / nom projet). */
+  scopeLabel?: string;
+  /** Racine du projet code actif (chemins d’écriture). */
+  projectRoot?: string | null;
 };
 
 export function ChatPanel(p: Props) {
@@ -50,15 +59,29 @@ export function ChatPanel(p: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const expandTaRef = useRef<HTMLTextAreaElement>(null);
   const longInput = isLongInput(p.input);
+  const voiceCmdRef = useRef(p.onVoiceCommand);
+  voiceCmdRef.current = p.onVoiceCommand;
+
+  const wake = useWakeWord({
+    paused: p.loading,
+    onCommand: (text) => {
+      voiceCmdRef.current?.(text);
+    },
+  });
 
   const active = p.sessions.find((s) => s.id === p.sessionId);
   const threadTitle =
     active?.title ||
     active?.preview ||
     (p.messages[0]?.text.slice(0, 48) || "Discussion");
-  const threadMeta = active
-    ? formatDateFr(active.updated_at || active.created_at)
-    : "Historique & nouvelle conversation";
+  const threadMeta = [
+    p.scopeLabel,
+    active
+      ? formatDateFr(active.updated_at || active.created_at)
+      : "Historique & nouvelle conversation",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -231,7 +254,11 @@ export function ChatPanel(p: Props) {
           <div className="scrim" onClick={closeOverlays} aria-hidden="true" />
         ) : null}
 
-        <SysPopover open={sysOpen} onClose={() => setSysOpen(false)} />
+        <SysPopover
+          open={sysOpen}
+          onClose={() => setSysOpen(false)}
+          onLogout={p.onLogout}
+        />
         <ConvPopover
           open={convOpen}
           sessions={p.sessions}
@@ -239,6 +266,7 @@ export function ChatPanel(p: Props) {
           onSelect={p.onSelectSession}
           onNew={() => void p.onNewChat()}
           onDelete={p.onDeleteSession}
+          onRename={p.onRenameSession}
           onClose={() => setConvOpen(false)}
         />
 
@@ -256,14 +284,15 @@ export function ChatPanel(p: Props) {
                 <MessageBubble
                   msg={msg}
                   onOpenMailWorkspace={p.onOpenMailWorkspace}
+                  projectRoot={p.projectRoot}
                 />
               </div>
             ))}
             {p.loading ? (
-              <div className="bubble-wrap">
+              <div className="bubble-wrap" aria-busy="true">
                 <span className="role-label assistant">S.I.N.D.I.A.</span>
                 <MessageBubble
-                  msg={{ id: "pending", role: "assistant", text: "…" }}
+                  msg={{ id: "pending", role: "assistant", text: "" }}
                   pending
                 />
               </div>
@@ -274,24 +303,73 @@ export function ChatPanel(p: Props) {
       </div>
 
       <div className="composer-wrap">
-        <button
-          type="button"
-          className={`voice-chip voice-chip-composer${voice ? " on" : ""}`}
-          role="switch"
-          aria-checked={voice}
-          aria-label={voice ? "Voix activée" : "Voix coupée"}
-          title={voice ? "Voix ON (Piper)" : "Voix OFF"}
-          onClick={() => {
-            const on = !voice;
-            setVoice(on);
-            setVoiceOn(on);
-          }}
-        >
-          <span className="voice-chip-dot" aria-hidden="true" />
-          <span className="voice-chip-label">
-            VOIX {voice ? "ON" : "OFF"}
-          </span>
-        </button>
+        <div className="composer-chips">
+          <button
+            type="button"
+            className={`voice-chip voice-chip-composer${voice ? " on" : ""}`}
+            role="switch"
+            aria-checked={voice}
+            aria-label={voice ? "Voix activée" : "Voix coupée"}
+            title={voice ? "Voix ON (Piper)" : "Voix OFF"}
+            onClick={() => {
+              const on = !voice;
+              setVoice(on);
+              setVoiceOn(on);
+            }}
+          >
+            <span className="voice-chip-dot" aria-hidden="true" />
+            <span className="voice-chip-label">
+              VOIX {voice ? "ON" : "OFF"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`voice-chip voice-chip-composer listen-chip${
+              wake.enabled && wake.phase !== "off" ? " on" : ""
+            }${wake.phase === "armed" ? " armed" : ""}${
+              wake.phase === "denied" || wake.phase === "unsupported"
+                ? " bad"
+                : ""
+            }`}
+            role="switch"
+            aria-checked={wake.enabled}
+            aria-label={
+              wake.phase === "armed"
+                ? "À l'écoute de ta consigne"
+                : wake.enabled
+                  ? "Écoute du mot SINDIA activée"
+                  : "Écoute coupée"
+            }
+            title={
+              wake.phase === "unsupported"
+                ? "Web Speech indisponible (Chrome/Edge recommandé)"
+                : wake.phase === "denied"
+                  ? "Micro refusé — recliquer pour autoriser"
+                  : wake.phase === "armed"
+                    ? `À toi… ${wake.interim || ""}`
+                    : wake.enabled
+                      ? "Dis « SINDIA » puis ta consigne"
+                      : "Activer l'écoute wake-word"
+            }
+            onClick={() => wake.setArmed(!wake.enabled)}
+          >
+            <span className="voice-chip-dot" aria-hidden="true" />
+            <span className="voice-chip-label">
+              {wake.phase === "armed"
+                ? "À TOI"
+                : wake.phase === "denied"
+                  ? "MICRO"
+                  : wake.enabled
+                    ? "ÉCOUTE"
+                    : "MUTE"}
+            </span>
+          </button>
+        </div>
+        {wake.phase === "armed" && wake.interim ? (
+          <p className="listen-interim" aria-live="polite">
+            {wake.interim}
+          </p>
+        ) : null}
         <form
           ref={formRef}
           className={`composer${longInput ? " is-long" : ""}`}

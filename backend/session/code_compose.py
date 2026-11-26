@@ -48,7 +48,9 @@ def is_compose_utterance(message: str) -> bool:
 def _llm_json(prompt: str, *, max_tokens: int = 800) -> dict[str, Any] | None:
     try:
         from openai import OpenAI
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         model = (
             os.getenv("CODER_MODEL")
             or os.getenv("LLM_MODEL_CODE")
@@ -77,7 +79,9 @@ def _llm_json(prompt: str, *, max_tokens: int = 800) -> dict[str, Any] | None:
 def _llm_code(prompt: str, *, max_tokens: int = 2500) -> str:
     try:
         from openai import OpenAI
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         model = (
             os.getenv("CODER_MODEL")
             or os.getenv("LLM_MODEL_CODE")
@@ -161,20 +165,46 @@ def plan_composition(message: str) -> list[dict[str, str]]:
 
 
 def _boost_from_compose_recipes(user_id: str, query: str) -> list[str]:
-    """Ids de snippets déjà liés par une recette A⊕B acceptée (causalité prouvée)."""
+    """Ids de snippets déjà liés par une recette A⊕B acceptée (causalité prouvée).
+
+    Score = similarité hypothèse + poids graphe COMPOSE (A ∪ B ⇒ C).
+    """
     try:
         from exploration.compose_causal import list_recipes
+        from core.relations_store import list_compose
+        from world.code_syntax import extract_tags
 
-        recipes = list_recipes(user_id, statut="accepted", limit=20).get("data") or []
+        recipes = list_recipes(user_id, statut="accepted", limit=30).get("data") or []
         if not recipes:
             return []
         q = (query or "").casefold()
-        # priorise les recettes dont l'hypothèse touche la query
+        q_tags = set(extract_tags(query or "", langage="python", limit=10))
+        poids_by_recipe: dict[str, float] = {}
+        try:
+            for c in list_compose(user_id, limit=100):
+                rid = c.get("recipe_id")
+                if rid:
+                    poids_by_recipe[str(rid)] = float(c.get("poids") or 1.0)
+                # aussi match tags query ↔ left/right/result
+                hit = sum(
+                    1
+                    for t in (c.get("left_el"), c.get("right_el"), c.get("result"))
+                    if t in q_tags
+                )
+                if hit and rid:
+                    poids_by_recipe[str(rid)] = max(
+                        poids_by_recipe.get(str(rid), 0),
+                        float(c.get("poids") or 1.0) + hit,
+                    )
+        except Exception:
+            pass
+
         scored = []
         for r in recipes:
             hyp = (r.get("hypothesis") or "").casefold()
-            score = sum(1 for w in q.split() if len(w) > 2 and w in hyp)
-            scored.append((score, r))
+            lex = sum(1 for w in q.split() if len(w) > 2 and w in hyp)
+            gp = float(poids_by_recipe.get(str(r.get("id") or ""), 0.0))
+            scored.append((lex * 2 + gp, r))
         scored.sort(key=lambda x: -x[0])
         ids: list[str] = []
         for _, r in scored[:3]:
@@ -184,7 +214,6 @@ def _boost_from_compose_recipes(user_id: str, query: str) -> list[str]:
                     ids.append(str(sid))
         if ids:
             return ids
-        # sinon : 1re recette acceptée
         r0 = recipes[0]
         return [str(x) for x in (r0.get("snippet_a"), r0.get("snippet_b")) if x]
     except Exception:
@@ -305,11 +334,14 @@ def compose_proposal(
         )
     learn_block = ""
     try:
-        from world.loop_learn import load_prior, prior_hint
+        from world.code_prior import build_code_prior, prior_prompt_block
 
-        learn_block = prior_hint(load_prior(user_id, "code", limit=5), max_items=3)
-        if learn_block:
-            learn_block = f"\n{learn_block}\nTiens compte de ces leçons (sans coller de code brut).\n"
+        # snippets déjà dans catalog ; prior = leçons + faits code + projet
+        prior = build_code_prior(user_id, message)
+        prior = {**prior, "snippets": []}  # évite doublon avec catalog
+        block = prior_prompt_block(prior, max_chars=1800)
+        if block:
+            learn_block = f"\n{block}\n"
     except Exception:
         learn_block = ""
 
@@ -403,6 +435,8 @@ def retry_compose_after_tests(user_id: str) -> dict[str, Any]:
 
 def apply_and_test(user_id: str) -> dict[str, Any]:
     """Apply HITL puis lance test_cmd ; conserve l'erreur pour retry compose."""
+    prev = _PENDING.get(user_id) or {}
+    orig_message = str(prev.get("message") or "")
     applied = apply_pending(user_id, skip_learn=True)
     if not applied.get("ok"):
         return {
@@ -414,10 +448,24 @@ def apply_and_test(user_id: str) -> dict[str, Any]:
     meta = {
         "user_id": user_id,
         "path": applied.get("path"),
-        "message": "réessaie l'assemblage",
+        "message": orig_message or "réessaie l'assemblage",
         "mode": "compose",
     }
     tests = run_project_tests(user_id)
+    try:
+        from world.code_learn import learn_from_context
+        from session.projects import get_active_project
+
+        proj = get_active_project(user_id) or {}
+        learn_from_context(
+            user_id,
+            ok=bool(tests.get("ok")),
+            message=orig_message or str(meta.get("message") or ""),
+            path=applied.get("path"),
+            project_name=proj.get("name") or applied.get("project_id"),
+        )
+    except Exception:
+        pass
     try:
         from world.loop_learn import record_outcome
 
@@ -436,6 +484,19 @@ def apply_and_test(user_id: str) -> dict[str, Any]:
     except Exception:
         pass
     if tests.get("ok"):
+        try:
+            from world.graph_feed import feed_from_code_apply
+            from session.projects import get_active_project
+
+            proj = get_active_project(user_id) or {}
+            feed_from_code_apply(
+                user_id,
+                path=applied.get("path"),
+                project_name=proj.get("name") or applied.get("project_id"),
+                project_id=applied.get("project_id"),
+            )
+        except Exception:
+            pass
         return {
             "ok": True,
             "reply": (
@@ -450,6 +511,18 @@ def apply_and_test(user_id: str) -> dict[str, Any]:
     meta["last_test_error"] = err
     meta["message"] = f"Corrige après échec tests pour `{applied.get('path')}`"
     _PENDING[user_id] = meta
+    try:
+        from world.tool_request import note_code_failure
+
+        note_code_failure(
+            user_id,
+            message=orig_message or str(meta.get("message") or ""),
+            path=applied.get("path"),
+            error=str(err)[:500],
+            kind="tests_ko",
+        )
+    except Exception:
+        pass
     return {
         "ok": False,
         "reply": (

@@ -20,6 +20,8 @@ type Props = {
   pending?: boolean;
   /** Ouvre le brouillon mail dans le Workspace (édition + envoi). */
   onOpenMailWorkspace?: (artifactId: string) => void;
+  /** Racine projet code actif → chemins relatifs d’écriture. */
+  projectRoot?: string | null;
 };
 
 /**
@@ -29,6 +31,14 @@ type Props = {
 function isDocumentText(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
+
+  // Confirmations mémoire / assertions → bulle texte, pas panneau « Créer le fichier »
+  if (
+    /^(C['’]est noté|Je le savais déjà|R[eè]gle enregistrée|Noté\b)/i.test(t)
+  ) {
+    return false;
+  }
+
   const lines = t.split(/\n/).filter((l) => l.trim().length > 0);
   if (lines.length <= 1 && t.length < 160) return false;
 
@@ -44,9 +54,31 @@ function isDocumentText(text: string): boolean {
   return lines.length >= 4 || (lines.length >= 2 && t.length >= 220);
 }
 
-function suggestPath(msgText: string, lang: string): string {
-  const m = msgText.match(/Fichier suggéré\s*:\s*`([^`]+)`/i);
-  if (m) return m[1];
+function suggestPath(
+  msgText: string,
+  lang: string,
+  projectRoot?: string | null,
+): string {
+  const created = msgText.match(/Fichier créé[^`]*`([^`]+)`/i);
+  if (created) return created[1];
+  const suggested = msgText.match(/Fichier suggéré\s*:\s*`([^`]+)`/i);
+  if (suggested) {
+    const s = suggested[1];
+    if (projectRoot && !s.startsWith("/") && !s.startsWith("~")) {
+      return `${projectRoot.replace(/\/$/, "")}/${s}`;
+    }
+    return s;
+  }
+  const named = msgText.match(
+    /([\w./~\-]+\.(?:py|txt|md|json|ts|tsx|js|jsx|css|html|csv|sh|yml|yaml|toml))/i,
+  );
+  if (named) {
+    const s = named[1];
+    if (projectRoot && !s.startsWith("/") && !s.startsWith("~")) {
+      return `${projectRoot.replace(/\/$/, "")}/${s}`;
+    }
+    return s;
+  }
   const ext =
     lang.startsWith("py")
       ? "py"
@@ -56,10 +88,18 @@ function suggestPath(msgText: string, lang: string): string {
           ? "js"
           : lang === "tsx"
             ? "tsx"
-            : lang === "code" || lang === "snippet"
-              ? "txt"
-              : lang || "txt";
-  return `snippets/sindia.${ext}`;
+            : lang === "md" || lang === "markdown"
+              ? "md"
+              : lang === "code" || lang === "snippet"
+                ? "txt"
+                : lang === "txt" || lang === "text" || lang === "plain"
+                  ? "txt"
+                  : lang || "txt";
+  const rel = `snippets/sindia.${ext}`;
+  if (projectRoot) {
+    return `${projectRoot.replace(/\/$/, "")}/${rel}`;
+  }
+  return rel;
 }
 
 function ArtifactChrome({
@@ -99,15 +139,20 @@ function DocPanel({
   body: initial,
   artifactId,
   onOpenMailWorkspace,
+  defaultPath,
 }: {
   lang: string;
   body: string;
   artifactId?: string;
   onOpenMailWorkspace?: (artifactId: string) => void;
+  defaultPath?: string;
 }) {
   const isMail = lang.toLowerCase() === "mail";
-  const [text] = useState(initial);
+  const canWrite = !isMail && Boolean(defaultPath);
+  const [text, setText] = useState(initial);
+  const [path, setPath] = useState(defaultPath || "");
   const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const label = docLabel(lang);
 
@@ -128,6 +173,23 @@ function DocPanel({
     }
   }
 
+  async function onWrite() {
+    const p = path.trim();
+    if (!p) {
+      setStatus("Chemin requis");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await writeLocalFile(p, text);
+      setStatus(res.ok ? `Fichier créé : ${res.path}` : res.error || "échec");
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "échec écriture");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <ArtifactChrome
       label={label}
@@ -137,6 +199,16 @@ function DocPanel({
           <button type="button" className="bubble-code-btn" onClick={() => void onCopy()}>
             Copier
           </button>
+          {canWrite ? (
+            <button
+              type="button"
+              className="bubble-code-btn bubble-code-btn-send"
+              disabled={busy}
+              onClick={() => void onWrite()}
+            >
+              Créer le fichier
+            </button>
+          ) : null}
           {isMail && artifactId && onOpenMailWorkspace ? (
             <button
               type="button"
@@ -149,6 +221,18 @@ function DocPanel({
         </>
       }
     >
+      {canWrite ? (
+        <div className="bubble-code-path">
+          <label>
+            chemin
+            <input
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              spellCheck={false}
+            />
+          </label>
+        </div>
+      ) : null}
       {isMail ? (
         <textarea
           ref={areaRef}
@@ -157,6 +241,14 @@ function DocPanel({
           readOnly
           spellCheck
           rows={1}
+        />
+      ) : canWrite ? (
+        <textarea
+          className="bubble-code-edit bubble-doc-edit"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          spellCheck
+          rows={Math.max(4, text.split("\n").length + 1)}
         />
       ) : (
         <pre className="bubble-code-edit bubble-doc-edit bubble-doc-readonly">{text}</pre>
@@ -198,7 +290,7 @@ function CodeBlock({
     setBusy(true);
     try {
       const res = await writeLocalFile(p, code);
-      setStatus(res.ok ? `Écrit : ${res.path}` : res.error || "échec");
+      setStatus(res.ok ? `Fichier créé : ${res.path}` : res.error || "échec");
     } catch (e) {
       setStatus(e instanceof Error ? e.message : "échec écriture");
     } finally {
@@ -221,11 +313,11 @@ function CodeBlock({
           </button>
           <button
             type="button"
-            className="bubble-code-btn"
+            className="bubble-code-btn bubble-code-btn-send"
             disabled={busy}
             onClick={() => void onWrite()}
           >
-            Écrire
+            Créer le fichier
           </button>
         </span>
       </div>
@@ -256,6 +348,8 @@ function renderTextPart(
   text: string,
   key: number,
   asDocument: boolean,
+  msgText?: string,
+  projectRoot?: string | null,
 ): ReactNode {
   const trimmed = text.replace(/^\n+|\n+$/g, "");
   if (!trimmed.trim()) return null;
@@ -265,6 +359,7 @@ function renderTextPart(
         key={key}
         lang="text"
         body={trimmed.trim()}
+        defaultPath={suggestPath(msgText || trimmed, "txt", projectRoot)}
       />
     );
   }
@@ -279,6 +374,7 @@ export function MessageBubble({
   msg,
   pending,
   onOpenMailWorkspace,
+  projectRoot,
 }: Props) {
   const parts = useMemo(() => splitCodeFences(msg.text), [msg.text]);
   const hasFence = parts.some((p) => p.kind === "fence");
@@ -291,11 +387,23 @@ export function MessageBubble({
     .join(" ");
 
   let body: ReactNode;
-  if (!hasFence) {
+  if (pending) {
+    body = (
+      <span className="bubble-typing" aria-label="S.I.N.D.I.A. réfléchit" role="status">
+        <i />
+        <i />
+        <i />
+      </span>
+    );
+  } else if (!hasFence) {
     if (wholeDoc) {
       body = (
         <div className="bubble-rich">
-          <DocPanel lang="text" body={msg.text.trim()} />
+          <DocPanel
+            lang="text"
+            body={msg.text.trim()}
+            defaultPath={suggestPath(msg.text, "txt", projectRoot)}
+          />
         </div>
       );
     } else {
@@ -307,7 +415,13 @@ export function MessageBubble({
       <div className="bubble-rich">
         {parts.map((p, i) => {
           if (p.kind === "text") {
-            return renderTextPart(p.text, i, promoteDocs);
+            return renderTextPart(
+              p.text,
+              i,
+              promoteDocs,
+              msg.text,
+              projectRoot,
+            );
           }
           const thisFence = fenceIndex;
           fenceIndex += 1;
@@ -317,11 +431,18 @@ export function MessageBubble({
                 key={i}
                 lang={p.lang}
                 code={p.body}
-                defaultPath={suggestPath(msg.text, p.lang)}
+                defaultPath={suggestPath(msg.text, p.lang, projectRoot)}
               />
             );
           }
           const artId = artifactIdForFence(msg.id, thisFence, p.lang || "text");
+          const docLang = (p.lang || "text").toLowerCase();
+          const writableDoc =
+            docLang === "text" ||
+            docLang === "txt" ||
+            docLang === "md" ||
+            docLang === "markdown" ||
+            docLang === "plain";
           return (
             <DocPanel
               key={i}
@@ -329,6 +450,15 @@ export function MessageBubble({
               body={p.body}
               artifactId={artId}
               onOpenMailWorkspace={onOpenMailWorkspace}
+              defaultPath={
+                writableDoc
+                  ? suggestPath(
+                      msg.text,
+                      docLang === "markdown" ? "md" : "txt",
+                      projectRoot,
+                    )
+                  : undefined
+              }
             />
           );
         })}

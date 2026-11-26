@@ -117,12 +117,31 @@ def resolve_write_path(user_id: str, path: str | None, message: str) -> Path:
     return (base / p).resolve()
 
 
-def _llm_content(message: str, path: Path, hint: str) -> str:
+_LLM_CONTENT_TIMEOUT = float(os.getenv("FILE_CREATE_LLM_TIMEOUT", "20"))
+
+
+def _py_fallback(hint: str, message: str) -> str:
+    note = (hint or message).replace("\n", " ")[:120]
+    return (
+        '"""Généré par SINDIA."""\n\n'
+        f"# Demande : {note}\n\n"
+        "def main() -> None:\n"
+        '    print("hello")\n\n'
+        'if __name__ == "__main__":\n'
+        "    main()\n"
+    )
+
+
+def _llm_content(
+    message: str, path: Path, hint: str, *, user_id: str = "moise"
+) -> str:
     ext = path.suffix.lstrip(".").lower() or "txt"
     lang = _EXT_LANG.get("." + ext, ext)
     try:
         from openai import OpenAI
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         model = (
             os.getenv("CODER_MODEL")
             or os.getenv("LLM_MODEL_CODE")
@@ -133,6 +152,15 @@ def _llm_content(message: str, path: Path, hint: str) -> str:
             base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
             api_key=os.getenv("LLM_API_KEY", "ollama"),
         )
+        prior_block = ""
+        try:
+            from world.code_prior import build_code_prior, prior_prompt_block
+
+            prior_block = prior_prompt_block(
+                build_code_prior(user_id, message), max_chars=1500
+            )
+        except Exception:
+            prior_block = ""
         prompt = (
             "Tu génères le contenu COMPLET d'un fichier à créer sur disque.\n"
             "Réponds UNIQUEMENT avec le contenu du fichier, sans explication, "
@@ -142,32 +170,81 @@ def _llm_content(message: str, path: Path, hint: str) -> str:
             f"Demande utilisateur : {message}\n"
             f"Précision contenu : {hint or '(aucune — contenu minimal utile)'}\n"
         )
+        if prior_block:
+            prompt += (
+                f"\nContexte projet / leçons / briques (inspire-toi, "
+                f"ne colle pas de journal) :\n{prior_block}\n"
+            )
         resp = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=2500,
-            timeout=90,
+            timeout=_LLM_CONTENT_TIMEOUT,
         )
         raw = (resp.choices[0].message.content or "").strip()
         fence = re.search(r"```(?:\w+)?\s*\n(.*?)```", raw, re.S)
         return (fence.group(1) if fence else raw).strip() + "\n"
     except Exception as exc:
-        # Fallback déterministe minimal
+        # Fallback déterministe minimal (LLM lent / down → ne pas bloquer le chat)
         if ext == "py":
-            note = (hint or message).replace("\n", " ")[:120]
-            return (
-                '"""Généré par SINDIA."""\n\n'
-                f"# Demande : {note}\n\n"
-                "def main() -> None:\n"
-                '    print("hello")\n\n'
-                'if __name__ == "__main__":\n'
-                "    main()\n"
-            )
+            return _py_fallback(hint, message)
         if ext in ("txt", "md"):
             body = hint or message
             return f"{body.strip()}\n"
         return f"# Généré par SINDIA ({exc})\n{hint or message}\n"
+
+
+def _template_python(hint: str, message: str) -> str | None:
+    """Squelettes déterministes pour demandes code courantes (sans LLM)."""
+    src = f"{hint or ''} {message or ''}".casefold()
+    if re.search(r"occur+ence|compter|count", src) and re.search(
+        r"\bmot|word|liste\b", src
+    ):
+        return (
+            '"""Compte les occurrences d\'un mot dans une liste."""\n\n'
+            "from collections import Counter\n\n\n"
+            "def compter_occurrences(mots: list[str], cible: str) -> int:\n"
+            '    """Nombre d\'occurrences de ``cible`` dans ``mots``."""\n'
+            "    return sum(1 for m in mots if m == cible)\n\n\n"
+            "def compter_tout(mots: list[str]) -> dict[str, int]:\n"
+            "    return dict(Counter(mots))\n\n\n"
+            "def main() -> None:\n"
+            '    mots = ["chat", "chien", "chat", "oiseau", "chat"]\n'
+            '    cible = "chat"\n'
+            "    n = compter_occurrences(mots, cible)\n"
+            '    print(f"{cible!r} apparaît {n} fois")\n'
+            '    print("Totaux :", compter_tout(mots))\n\n\n'
+            'if __name__ == "__main__":\n'
+            "    main()\n"
+        )
+    return None
+
+
+_CODE_SNIPPET_RE = re.compile(
+    r"(?x)^\s*(?:"
+    r"print\s*\(.*\)|"
+    r"(?:def|class|async\s+def)\s+\w+|"
+    r"(?:import|from)\s+\w+|"
+    r"(?:const|let|var|function|export)\s+\w+|"
+    r"console\.(?:log|error|warn)\s*\(.*\)|"
+    r"echo\s+.|"
+    r"[A-Za-z_]\w*\s*=\s*.+"
+    r")\s*$"
+)
+
+
+def _looks_like_code_snippet(h: str) -> bool:
+    """True si le hint est déjà du code collable (pas une consigne FR)."""
+    t = (h or "").strip()
+    if not t or len(t) > 800:
+        return False
+    if "\n" in t and not re.search(
+        r"(?i)\b(qui\s+fait|fonction|classe|impl[ée]mente|compter)\b", t
+    ):
+        # multi-ligne sans consigne → snippet
+        return True
+    return bool(_CODE_SNIPPET_RE.match(t))
 
 
 def _direct_content(hint: str, *, path: Path | None = None) -> str | None:
@@ -175,16 +252,18 @@ def _direct_content(hint: str, *, path: Path | None = None) -> str | None:
     h = (hint or "").strip()
     if not h:
         return None
-    # consignes / code demandé → laisser le LLM
+    # consignes / code demandé → laisser le LLM / template
     if re.search(
         r"(?i)\b(qui\s+(?:fait|calcule|affiche)|fonction|classe|script|programme|"
-        r"impl[ée]mente|g[ée]n[èe]re|calcule|affiche)\b",
+        r"impl[ée]mente|g[ée]n[èe]re|calcule|affiche|compter|code)\b",
         h,
     ):
         return None
-    # fichiers code : ne pas coller une consigne courte comme corps
     ext = (path.suffix if path else "").lower()
+    # fichiers code : accepter un snippet explicite (ex. print(1)), sinon LLM
     if ext in {".py", ".ts", ".tsx", ".js", ".jsx", ".sh"}:
+        if _looks_like_code_snippet(h):
+            return h.rstrip() + "\n"
         return None
     if len(h) > 4000:
         return h[:4000] + "\n"
@@ -208,9 +287,24 @@ def handle_create_file(
     target = resolve_write_path(user_id, path or extracted, message)
 
     body = (content or "").strip()
+    # Ne jamais écrire la consigne utilisateur comme corps de fichier code
+    if body and body.strip() == (message or "").strip():
+        body = ""
     if not body:
-        direct = _direct_content(hint, path=target)
-        body = direct if direct is not None else _llm_content(message, target, hint)
+        templ = (
+            _template_python(hint, message)
+            if target.suffix.lower() == ".py"
+            else None
+        )
+        if templ:
+            body = templ
+        else:
+            direct = _direct_content(hint, path=target)
+            body = (
+                direct
+                if direct is not None
+                else _llm_content(message, target, hint, user_id=user_id)
+            )
 
     out = create_file(user_id=user_id, path=str(target), content=body)
     if not out.get("ok"):
@@ -236,9 +330,31 @@ def handle_create_file(
     )
     try:
         from session.projects import get_active_project
+        from world.graph_feed import feed_from_code_apply
         from world.loop_learn import record_outcome
 
         proj = get_active_project(user_id)
+        try:
+            feed_from_code_apply(
+                user_id,
+                path=str(target),
+                project_name=(proj or {}).get("name"),
+                project_id=(proj or {}).get("id"),
+            )
+        except Exception:
+            pass
+        try:
+            from world.code_learn import learn_from_context
+
+            learn_from_context(
+                user_id,
+                ok=True,
+                message=str(message or ""),
+                path=str(target),
+                project_name=(proj or {}).get("name"),
+            )
+        except Exception:
+            pass
         record_outcome(
             user_id,
             "code",

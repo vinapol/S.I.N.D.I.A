@@ -1,5 +1,5 @@
 import { useState, type MouseEvent } from "react";
-import { deleteDocument, deleteSession } from "../api/index";
+import { deleteDocument, deleteSession, patchSession } from "../api/index";
 import type { DocumentDetail } from "../api/documents";
 import { newSessionId } from "../session";
 
@@ -28,6 +28,16 @@ export function useAppActions(o: Opts) {
     setPending({ kind: "doc", id });
   }
 
+  async function renameSession(id: string, title: string) {
+    try {
+      const res = await patchSession(id, { title });
+      if (!res.ok) throw new Error(res.error || "renommage impossible");
+      await o.refresh();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function confirmPending() {
     const p = pending;
     if (!p) return;
@@ -54,5 +64,12 @@ export function useAppActions(o: Opts) {
     setPending(null);
   }
 
-  return { removeSession, removeDoc, pending, confirmPending, cancelPending };
+  return {
+    removeSession,
+    removeDoc,
+    renameSession,
+    pending,
+    confirmPending,
+    cancelPending,
+  };
 }

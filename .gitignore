@@ -3,42 +3,63 @@
 venv/
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+.tox/
+*.egg-info/
+dist/
+build/
 
-# Node
+# Node / Vite
 node_modules/
+frontend/node_modules/
 frontend/dist/
+frontend/.vite/
 *.tsbuildinfo
 
 # Environnement / secrets
 .env
 .env.*
 !.env.example
+!.env.*.example
+backend/credentials.json
+backend/**/google_token.json
+backend/**/auth_secret.txt
+*.pem
+*.key
 
-# docker volumes locaux
+# État runtime / volumes locaux
 backend/data/
 backend/media/
+backend/snippets/
+*.sqlite
+*.sqlite3
 
-# IDE
+# MCP : config locale (chemins / tokens machine)
+backend/mcp_servers.json
+!backend/mcp_servers.json.example
+
+# Google OAuth (si hors data/)
+backend/token.json
+backend/client_secret*.json
+
+# IDE / OS
 .idea/
 .vscode/
 *.swp
-
-# OS
+*~
 .DS_Store
 Thumbs.db
 
-#logs
+# Logs / locks
 *.log
 logs/
-
-# Google OAuth (secrets locaux)
-backend/credentials.json
-
-# MCP : config locale (chemins/exécutables propres à la machine)
-backend/mcp_servers.json
+*.pid
+/tmp/sindia-*.lock
 
 # Mobile (Expo/React Native)
 mobile/.expo/
@@ -46,8 +67,20 @@ mobile/.dart_tool/
 mobile/build/
 mobile/node_modules/
 
-# Front (Vite)
-frontend/node_modules/
+# Tool requests HITL (contenu généré ; garder structure)
+tool_requests/fulfilled/*
+!tool_requests/fulfilled/.gitkeep
+tool_requests/pending/*
+!tool_requests/pending/.gitkeep
+tool_requests/rejected/*
+!tool_requests/rejected/.gitkeep
 
-# Artifacts de session / scratchpad
+# Scratchpads / artefacts locaux
 unified_harness_scratchpad:*.py
+script.py
+*.bak
+*.tmp
+
+# Cursor / agents (si présents dans le repo)
+.cursor/
+.agent-tools/

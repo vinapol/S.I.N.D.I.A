@@ -128,21 +128,18 @@ def generate_conversation_title(message: str) -> str:
     if not text:
         return fb
     try:
-        from input.models import client_for
+        from input.ollama_chat import ollama_chat
 
-        client, model = client_for("chitchat")
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[
+        content = ollama_chat(
+            [
                 {"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": text[:800]},
             ],
-            max_tokens=32,
+            role="chitchat",
             temperature=0.4,
+            think=False,
             timeout=12.0,
         )
-        choice = (resp.choices or [None])[0]
-        content = (choice.message.content if choice and choice.message else "") or ""
         cleaned = _clean(content)
         # Rejeter un titre qui ressemble encore au dump brut / URL
         if not cleaned or _URL_RE.search(cleaned) or "@" in cleaned:

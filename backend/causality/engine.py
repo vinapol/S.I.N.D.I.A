@@ -33,6 +33,12 @@ AUTO_SAFE_TOOLS = frozenset(
         "mail_list",
         "list_documents",
         "list_files",
+        "read_pdf_invoice",
+        "weather_free",
+        "github_rest",
+        "desktop_notify",
+        "ensure_world_plan",
+        "system_stats",
     }
 )
 

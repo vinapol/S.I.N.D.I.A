@@ -109,7 +109,8 @@ _ARG_SYMBOL_KEYS = (
 # Assertions dont la nouveauté peut être tranchée par le graphe avant écriture.
 _PRE_CHECK = frozenset({"assert_instance", "assert_subset"})
 
-_CHAIN_BUDGET = 2
+# web_search → 2× read_page (+ remember post-chaîne) ; pdf/ocr → create_memory
+_CHAIN_BUDGET = 3
 
 
 def _symbols_of(task: str, args: dict) -> tuple[str, str]:
@@ -148,14 +149,67 @@ def _known_result(task: str, args: dict) -> dict:
     return {"ok": True, "child": element, "parent": target, "already_known": True}
 
 
+def _chain_auto_remember_pages(result: dict, args: dict) -> dict:
+    """Après web→pages : un seul create_memory à partir des textes lus."""
+    from core.plan_next import _auto_remember_enabled, plan_next
+
+    if not _auto_remember_enabled():
+        return result
+    chain = result.get("chain") or []
+    if any(
+        isinstance(c, dict) and c.get("tool") == "create_memory" for c in chain
+    ):
+        return result
+    pages: list[dict] = []
+    for c in chain:
+        if not isinstance(c, dict) or c.get("tool") != "read_page" or not c.get("ok"):
+            continue
+        for p in c.get("pages") or []:
+            if isinstance(p, dict) and (p.get("text") or "").strip():
+                pages.append(p)
+    if not pages:
+        return result
+    steps = plan_next("read_page", {"ok": True, "data": pages[:2]})
+    if not steps:
+        return result
+    step = steps[0]
+    if step.get("task") != "create_memory" or not is_enabled("create_memory"):
+        return result
+    fn = get_tool("create_memory")
+    if fn is None:
+        return result
+    sargs = {"user_id": args.get("user_id", "moise"), **(step.get("args") or {})}
+    try:
+        res = fn(**prepare_args("create_memory", sargs))
+    except Exception as e:
+        result.setdefault("chain", []).append(
+            {"tool": "create_memory", "ok": False, "error": str(e)}
+        )
+        return result
+    result.setdefault("chain", []).append(
+        {
+            "tool": "create_memory",
+            "ok": bool(res.get("ok")),
+            "remembered": True,
+            "content": (sargs.get("content") or "")[:160],
+        }
+    )
+    return result
+
+
 def _run_chain(task: str, result: dict, args: dict) -> dict:
     """Exécute les étapes déduites par plan_next (déterministe, sans boucle)."""
     # dédoublonnage par (tool, args) : le même tool peut revenir avec d'autres args
     seen: set[tuple[str, str]] = {(task, "")}
+    current_task = task
+    current_result = result
     for _ in range(_CHAIN_BUDGET):
-        if not result.get("ok"):
+        if not current_result.get("ok"):
             break
-        candidates = plan_next(task, result)
+        # web_search : toujours planifier depuis le résultat search (multi-URL)
+        plan_task = task if task == "web_search" else current_task
+        plan_res = result if task == "web_search" else current_result
+        candidates = plan_next(plan_task, plan_res)
         step = next(
             (
                 s
@@ -191,6 +245,9 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
                 for r in data
                 if isinstance(r, dict)
             ]
+        if step["task"] == "create_memory":
+            entry["remembered"] = True
+            entry["content"] = (sargs.get("content") or "")[:160]
         if step["task"] == "recall_memory":
             entry["query"] = sargs.get("query")
             if sargs.get("query"):
@@ -224,8 +281,13 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
                 if isinstance(r, dict)
             ]
         result.setdefault("chain", []).append(entry)
+        current_task = step["task"]
+        current_result = res if isinstance(res, dict) else {"ok": False}
         if not entry["ok"] and step["task"] != "read_page":
             break
+
+    if task == "web_search":
+        result = _chain_auto_remember_pages(result, args)
     return result
 
 
@@ -267,47 +329,24 @@ def _attach_derived(result: dict, args: dict) -> None:
 
 
 def _graph_context(user_id: str, message: str) -> list[dict]:
-    """Faits du graphe dérivé pertinents pour le message (rien → liste vide)."""
+    """Faits graphe pertinents — pairs nommées d'abord, filtre bruit code."""
     if not _AUTO_INFER:
         return []
-    d = derive_graph(user_id, cap=500, new_only=False)
-    if not d.get("ok"):
+    try:
+        from world.graph_prior import recall_lines
+
+        rows = recall_lines(user_id, message, limit=8)
+        out: list[dict] = []
+        for r in rows:
+            content = str(r.get("content") or "").strip()
+            if not content:
+                continue
+            if "(vérifié par le graphe)" not in content and "⊆" not in content:
+                content = f"{content} (vérifié par le graphe)"
+            out.append({**r, "content": content, "source": "graphe"})
+        return out
+    except Exception:
         return []
-
-    tokens = {norm_symbol(w) for w in re.split(r"\W+", message or "")}
-    tokens.discard("")
-    if not tokens:
-        return []
-
-    def relevant(row) -> bool:
-        return any(norm_symbol(s) in tokens for s in row)
-
-    lines = [
-        {"content": f"{el} est un(e) {s} (vérifié par le graphe)"}
-        for el, s in d.get("instances") or []
-        if relevant((el, s))
-    ]
-    lines += [
-        {"content": f"{child} est une sous-catégorie de {parent} (vérifié par le graphe)"}
-        for child, parent in d.get("subsets") or []
-        if relevant((child, parent))
-    ]
-    lines += [
-        {"content": f"{l} et {r} sont liés ({rel}) (vérifié par le graphe)"}
-        for rel, l, r in d.get("pairs") or []
-        if relevant((l, r))
-    ]
-    lines += [
-        {"content": f"{l} n'est pas {r} (négation explicite)"}
-        for kind, l, r in d.get("negatives") or []
-        if kind == "not_instance" and relevant((l, r))
-    ]
-    lines += [
-        {"content": f"{l} n'est pas {r} (négation explicite)"}
-        for kind, l, r in d.get("negatives") or []
-        if kind == "not_subset" and relevant((l, r))
-    ]
-    return lines[:6]
 
 
 def _triggered_of_message(user_id: str, message: str, args: dict) -> list[str]:
@@ -338,6 +377,9 @@ def _summarize_triggered(tool: str, res: dict) -> list[dict]:
         "list_documents": ("title",),
         "recall_memory": ("content",),
         "list_files": ("name",),
+        "read_pdf_invoice": ("title", "amount", "date", "invoice_number", "vendor"),
+        "ocr_pdf": ("title", "text", "path"),
+        "system_stats": ("cpu", "ram", "disk"),
     }.get(tool, ())
     if not keep:
         return out
@@ -392,6 +434,14 @@ def _run_triggered_tools(result: dict, args: dict, user_message: str) -> dict:
         if summary:
             result.setdefault("triggered_data", []).extend(summary)
         executed.append(tool)
+        try:
+            from world.tool_learn import learn_from_dispatch
+
+            learn_from_dispatch(
+                str(user_id), tool=tool, ok=ok, message=user_message or ""
+            )
+        except Exception:
+            pass
 
     if executed or available_not_run:
         result["deduced_tools"] = {
@@ -411,13 +461,28 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
         }
     fn = get_tool(task)
     if fn is None:
+        try:
+            from world.tool_request import note_missing_tool
+
+            req = note_missing_tool(
+                str(args.get("user_id") or "moise"),
+                task,
+                message=user_message or "",
+            )
+        except Exception:
+            req = None
+        extra = ""
+        if isinstance(req, dict) and req.get("ok"):
+            extra = f" Demande d'outil ouverte : voir Suivi → Outils (`{req.get('data', {}).get('name_slug')}`)."
         return {
             "ok": False,
             "reply": narrate(
                 user_message,
                 task=task,
                 result={"ok": False, "error": f"outil inconnu: {task}"},
-            ),
+            )
+            + extra,
+            "tool_request": req,
         }
 
     call_args = prepare_args(task, args)
@@ -473,39 +538,6 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
     return out
 
 
-_CODE_SNIPPET_ASK = re.compile(
-    r"(?i)\b("
-    r"montre|donn(?:e|er)|affiche|code|fonction|snippet|"
-    r"comment\s+(?:tu|on)|impl[eé]ment|"
-    r"tri(?:er|s)?|occurrences?|aplatir|palindrome|premier|"
-    r"inverser|extraire|compter"
-    r")\b"
-)
-
-
-def _reply_from_snippet(snip: dict) -> str:
-    """Réponse déterministe à partir d'un snippet prouvé par exécution."""
-    sujet = snip.get("sujet") or "code"
-    desc = (snip.get("description") or "").strip()
-    code = (snip.get("code") or "").strip()
-    lang = (snip.get("langage") or "python").strip() or "python"
-    # path hint pour le bouton « Écrire » du chat
-    safe = re.sub(r"[^\w\-]+", "_", sujet.casefold())[:40] or "snippet"
-    path_hint = f"snippets/{safe}.{ 'py' if lang.startswith('py') else lang}"
-    lines = [
-        f"Snippet validé par exécution (Niveau 2 — sujet : {sujet}).",
-        f"Fichier suggéré : `{path_hint}`",
-        "",
-    ]
-    if desc:
-        lines.append(desc)
-        lines.append("")
-    lines.append(f"```{lang}")
-    lines.append(code)
-    lines.append("```")
-    return "\n".join(lines)
-
-
 def dispatch(
     intent: str,
     payload: dict,
@@ -519,11 +551,15 @@ def dispatch(
         try:
             from session.file_create import handle_create_file
 
+            # content du payload = corps explicite seulement (pas le message user)
+            raw_content = payload.get("content")
+            if isinstance(raw_content, str) and raw_content.strip() == (message or "").strip():
+                raw_content = None
             return handle_create_file(
                 user_id,
                 message,
                 path=payload.get("path"),
-                content=payload.get("content"),
+                content=raw_content,
             )
         except Exception as exc:
             return {
@@ -542,31 +578,8 @@ def dispatch(
         except Exception:
             pass
 
-    # Priorité : snippets de code prouvés (N2) avant le LLM générique
-    if intent in {"CHITCHAT", "RECALL"} and message and _CODE_SNIPPET_ASK.search(message):
-        try:
-            from exploration.snippet_store import find_matching_snippets
-
-            hits = find_matching_snippets(user_id, message, limit=3, min_score=2)
-            if hits:
-                parts = [_reply_from_snippet(hits[0])]
-                for extra in hits[1:]:
-                    created = extra.get("created_at") or ""
-                    parts.append(
-                        f"\n---\nAutre snippet ({extra.get('sujet')}"
-                        f"{', prouvé ' + str(created)[:10] if created else ''}):\n"
-                    )
-                    parts.append(_reply_from_snippet(extra))
-                return {
-                    "ok": True,
-                    "reply": "\n".join(parts),
-                    "source": "exploration:level2",
-                    "snippet_id": hits[0].get("id"),
-                    "snippet_ids": [h.get("id") for h in hits],
-                    "deterministic": True,
-                }
-        except Exception:
-            pass
+    # Snippets N2 : plus injectés dans le chat (panneaux « Créer le fichier »
+    # trompeurs). Ils restent dans le panneau Exploration.
 
     if intent == "CHITCHAT" and _PERSONAL_RECALL.search(message or ""):
         intent = "RECALL"
@@ -604,6 +617,72 @@ def dispatch(
                 f"({st.get('total_discovered', 0)} découvert(s))."
             ),
             "exploration": st,
+            "deterministic": True,
+        }
+
+    # Renommage / rattachement conversation
+    if intent == "RENAME_CONVERSATION":
+        from session.history import update_conversation
+
+        sid = payload.get("session_id")
+        title = (payload.get("title") or "").strip()
+        if not sid:
+            return {
+                "ok": False,
+                "reply": "Session inconnue — impossible de renommer.",
+                "deterministic": True,
+            }
+        if not title:
+            return {
+                "ok": False,
+                "reply": "Indique le nouveau titre : « renomme la conversation en … ».",
+                "deterministic": True,
+            }
+        res = update_conversation(sid, title=title)
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "reply": res.get("error") or "Renommage impossible.",
+                "deterministic": True,
+            }
+        return {
+            "ok": True,
+            "reply": f"Conversation renommée : « {title} ».",
+            "session": res.get("data"),
+            "deterministic": True,
+        }
+
+    if intent == "ATTACH_CONVERSATION":
+        from session.history import update_conversation
+
+        sid = payload.get("session_id")
+        pid = payload.get("project_id")
+        if not sid:
+            return {
+                "ok": False,
+                "reply": "Session inconnue — impossible de rattacher.",
+                "deterministic": True,
+            }
+        if not pid:
+            return {
+                "ok": False,
+                "reply": (
+                    "Aucun projet actif. Active un projet dans Workspace → Projet, "
+                    "puis dis « ajoute cette conversation au projet »."
+                ),
+                "deterministic": True,
+            }
+        res = update_conversation(sid, project_id=str(pid))
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "reply": res.get("error") or "Rattachement impossible.",
+                "deterministic": True,
+            }
+        return {
+            "ok": True,
+            "reply": "Conversation rattachée au projet actif.",
+            "session": res.get("data"),
             "deterministic": True,
         }
 
@@ -702,6 +781,38 @@ def dispatch(
 
         return prospect_assist(user_id, message)
 
+    # Exploration web → liste de besoins d'outils (sans bruter le graphe)
+    try:
+        from world.tool_explore import explore_tool_needs, is_tool_explore_utterance
+
+        if is_tool_explore_utterance(message):
+            res = explore_tool_needs(user_id, max_propose=6)
+            return {
+                "ok": bool(res.get("ok")),
+                "reply": res.get("reply") or "exploration terminée",
+                "tool_explore": res,
+                "deterministic": True,
+                **({} if res.get("ok") else {"error": res.get("error")}),
+            }
+    except Exception:
+        pass
+
+    # Demande d'outil explicite (Sindia → Cursor)
+    try:
+        from world.tool_request import handle_utterance, is_tool_request_utterance
+
+        if is_tool_request_utterance(message):
+            res = handle_utterance(user_id, message)
+            return {
+                "ok": bool(res.get("ok")),
+                "reply": res.get("reply") or res.get("error") or "demande enregistrée",
+                "tool_request": res.get("data") or res,
+                "deterministic": True,
+                **({} if res.get("ok") else {"error": res.get("error")}),
+            }
+    except Exception:
+        pass
+
     # Phase 15 — plan court HITL
     if intent == "PLANIFY":
         from world.plan import format_plan_reply, propose_plan
@@ -772,6 +883,27 @@ def dispatch(
             from world.state import context_lines_for_recall
 
             memory_facts = context_lines_for_recall(user_id, message) + memory_facts
+        except Exception:
+            pass
+        # Prior code (snippets / faits code:* / leçons) si la question y touche
+        try:
+            low = (message or "").casefold()
+            if any(
+                k in low
+                for k in (
+                    "code",
+                    "fonction",
+                    "fichier",
+                    "python",
+                    "snippet",
+                    "projet",
+                    "patch",
+                    "module",
+                )
+            ):
+                from world.code_prior import recall_code_lines
+
+                memory_facts = recall_code_lines(user_id, message) + memory_facts
         except Exception:
             pass
 

@@ -43,13 +43,13 @@ export function WorldPlansPanel() {
     <div className="wp-panel">
       {error ? <p className="wp-error">{error}</p> : null}
       <p className="wp-hint">
-        Plans courts (1–2 pas) issus du simulateur / errance. Rien ne s&apos;exécute
-        sans acceptation.
+        Plans courts HITL. Pour le tri mail, préfère Suivi → Tri mail
+        (Valider le tri).
       </p>
       {plans.length === 0 ? (
         <p className="wp-empty">
-          Aucun plan en attente. Au chat : « prépare un plan pour stabiliser le
-          cpu ».
+          Aucun plan en attente. Au chat : « trie mes mails » ou « prépare un
+          plan pour… ».
         </p>
       ) : (
         <ul className="wp-list">

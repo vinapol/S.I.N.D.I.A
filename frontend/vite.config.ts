@@ -8,6 +8,36 @@ declare const process: { env: Record<string, string | undefined> };
 const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 const frontendPort = Number(process.env.FRONTEND_PORT ?? 5175);
 
+/** Proxy durable : évite les 502 brefs (restart backend / Gmail lent). */
+const proxyOpts = {
+  target: backendUrl,
+  changeOrigin: true,
+  timeout: 180_000,
+  proxyTimeout: 180_000,
+  configure: (proxy: {
+    on: (ev: string, fn: (...args: unknown[]) => void) => void;
+  }) => {
+    proxy.on("error", (err: unknown, _req: unknown, res: unknown) => {
+      const r = res as {
+        writeHead?: (code: number, h: Record<string, string>) => void;
+        end?: (b: string) => void;
+        headersSent?: boolean;
+      } | undefined;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (r && !r.headersSent && r.writeHead && r.end) {
+        r.writeHead(502, { "Content-Type": "application/json" });
+        r.end(
+          JSON.stringify({
+            ok: false,
+            error: "backend_unavailable",
+            detail: msg,
+          }),
+        );
+      }
+    });
+  },
+};
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -15,21 +45,24 @@ export default defineConfig({
     port: frontendPort,
     strictPort: true,
     proxy: {
-      "/chat": { target: backendUrl, changeOrigin: true },
-      "/health": { target: backendUrl, changeOrigin: true },
-      "/documents": { target: backendUrl, changeOrigin: true },
-      "/tools": { target: backendUrl, changeOrigin: true },
-      "/mcp": { target: backendUrl, changeOrigin: true },
-      "/system": { target: backendUrl, changeOrigin: true },
-      "/perception": { target: backendUrl, changeOrigin: true },
-      "/causality": { target: backendUrl, changeOrigin: true },
-      "/tts": { target: backendUrl, changeOrigin: true },
-      "/sessions": { target: backendUrl, changeOrigin: true },
-      "/memory": { target: backendUrl, changeOrigin: true },
-      "/exploration": { target: backendUrl, changeOrigin: true },
-      "/world": { target: backendUrl, changeOrigin: true },
-      "/files": { target: backendUrl, changeOrigin: true },
-      "/assist": { target: backendUrl, changeOrigin: true },
+      "/chat": { ...proxyOpts },
+      "/health": { ...proxyOpts, timeout: 10_000, proxyTimeout: 10_000 },
+      "/documents": { ...proxyOpts },
+      "/tools": { ...proxyOpts },
+      "/mcp": { ...proxyOpts },
+      "/system": { ...proxyOpts },
+      "/perception": { ...proxyOpts },
+      "/causality": { ...proxyOpts },
+      "/tts": { ...proxyOpts },
+      "/sessions": { ...proxyOpts },
+      "/memory": { ...proxyOpts },
+      "/exploration": { ...proxyOpts },
+      "/world": { ...proxyOpts },
+      "/files": { ...proxyOpts },
+      "/assist": { ...proxyOpts },
+      "/auth": { ...proxyOpts },
+      "/llm": { ...proxyOpts },
+      "/code": { ...proxyOpts },
     },
   },
 });

@@ -109,7 +109,7 @@ def read_local_file(
     max_chars: int = 0,
 ) -> dict[str, Any]:
     """Fichier texte → { ok, path, name, chars, data: [{path, name, text}] }."""
-    p = _resolve(path)
+    p = _resolve(path, user_id=user_id)
     err = _guard(p)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
@@ -140,7 +140,7 @@ def list_files(
     limit: int = 50,
 ) -> dict[str, Any]:
     """Liste le contenu d'un dossier → data = [{name, path, kind, size, mtime}]."""
-    p = _resolve(path)
+    p = _resolve(path, user_id=user_id)
     err = _guard(p)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
@@ -173,5 +173,121 @@ def list_files(
         "user_id": user_id,
         "path": str(p),
         "count": len(entries),
+        "data": entries,
+    }
+
+
+_TREE_SKIP = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    "dist",
+    "build",
+    ".next",
+    ".turbo",
+    "target",
+    ".idea",
+    ".cursor",
+}
+
+_TREE_SKIP_EXT = {
+    ".wav",
+    ".mp3",
+    ".ogg",
+    ".flac",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".pyc",
+    ".so",
+    ".o",
+    ".exe",
+    ".bin",
+    ".blend",
+    ".blend1",
+    ".fbx",
+    ".glb",
+    ".gltf",
+    ".stl",
+    ".obj",
+    ".mtl",
+    ".dae",
+    ".3ds",
+}
+
+
+def list_project_tree(
+    user_id: str,
+    path: str | None = None,
+    max_entries: int = 400,
+    max_depth: int = 6,
+) -> dict[str, Any]:
+    """Arborescence relative pour l'éditeur Code (projet actif ou path)."""
+    if path:
+        root = _resolve(path, user_id=user_id)
+    else:
+        root = _active_code_root(user_id)
+        if root is None:
+            return {
+                "ok": False,
+                "error": "aucun projet code actif — définis un root_path",
+                "data": [],
+            }
+    err = _guard(root)
+    if err:
+        return {"ok": False, "error": err, "path": str(root), "data": []}
+    if not root.is_dir():
+        return {"ok": False, "error": "racine invalide", "path": str(root), "data": []}
+
+    cap = max(1, min(int(max_entries or 400), 2000))
+    depth_cap = max(1, min(int(max_depth or 6), 12))
+    entries: list[dict[str, Any]] = []
+
+    def walk(cur: Path, depth: int, rel: str) -> None:
+        if len(entries) >= cap or depth > depth_cap:
+            return
+        try:
+            children = sorted(cur.iterdir(), key=lambda c: (not c.is_dir(), c.name.casefold()))
+        except OSError:
+            return
+        for child in children:
+            if len(entries) >= cap:
+                return
+            name = child.name
+            if name in _TREE_SKIP or name.startswith(".git"):
+                continue
+            if child.is_file() and child.suffix.casefold() in _TREE_SKIP_EXT:
+                continue
+            child_rel = f"{rel}/{name}" if rel else name
+            kind = "dir" if child.is_dir() else "file"
+            entries.append(
+                {
+                    "name": name,
+                    "path": str(child),
+                    "rel": child_rel,
+                    "kind": kind,
+                    "depth": depth,
+                }
+            )
+            if kind == "dir":
+                walk(child, depth + 1, child_rel)
+
+    walk(root, 0, "")
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "root": str(root),
+        "count": len(entries),
+        "truncated": len(entries) >= cap,
         "data": entries,
     }

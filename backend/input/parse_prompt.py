@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"COMMON_SET"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"READ_PDF_INVOICE"|"OCR_PDF"|"PDF_ADOBE"|"GITHUB_REST"|"WEATHER_FREE"|"WHISPER_SPEECH"|"SPEECH_TEXT"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -74,6 +74,17 @@ Règles d'intent :
   → path (chemin complet, ~ accepté), content (le texte à écrire), append=true si « ajoute à/concatène ».
 - READ_LOCAL_FILE : lire un fichier du disque (« lis le fichier ~/notes.md », « ouvre /home/…/cv.pdf.txt »)
   → path, max_chars (nombre de caractères max si précisé).
+- READ_PDF_INVOICE : lire une facture PDF locale (« lis la facture ~/Documents/facture.pdf »,
+  « extrais le montant de la facture invoice.pdf »)
+  → path ou query (chemin .pdf), max_chars optionnel. Pas d'OCR (PDF texte seulement).
+- OCR_PDF / PDF_ADOBE : OCR ou extraction texte PDF (« OCR ce PDF ~/scan.pdf »)
+  → path/query .pdf ; OCR via tesseract si le PDF est scanné.
+- GITHUB_REST : issues GitHub (« issues de microsoft/vscode », « cherche issues label:bug »)
+  → repo ou query ; action=list_issues|get_issue|search_issues.
+- WEATHER_FREE : météo d'une ville (« météo à Lyon », « weather Paris »)
+  → query/city.
+- WHISPER_SPEECH / SPEECH_TEXT : transcription audio (« transcris ~/audio.wav »)
+  → path audio ; nécessite WHISPER_BASE_URL ou CLI whisper.
 - LIST_FILES : lister un dossier (« liste mon dossier Documents », « qu'y a-t-il dans ~/projets ? »)
   → path (défaut « . » si non précisé), limit si précisé.
 - ASSERT_RULE : règle générale si/alors applicable à TOUS les éléments d'un ensemble
@@ -103,8 +114,8 @@ Règles d'intent :
   consulte mon agenda », « quand je parle d'une ville, lis une page web à son sujet »).
   → condition (le sujet, singulier court, ex. oiseau) et tool_name (parmi :
   web_search, read_page, agenda_list, agenda_create, mail_list, mail_send, list_documents,
-  read_document, recall_memory, create_memory, create_file, read_local_file, list_files,
-  fill_relations, save_document_text).
+  read_document, recall_memory, create_memory, create_file, read_local_file,
+  read_pdf_invoice, list_files, fill_relations, save_document_text).
   NE PAS confondre avec ASSERT_RULE (qui relie deux ensembles entre eux, jamais à un outil).
 - ASSERT_* / DEDUCE* / docs / CHITCHAT : comme avant.
 - Si l'utilisateur veut seulement des liens/infos web → SEARCH_WEB.
@@ -123,6 +134,7 @@ Payload :
 - FILL_RELATIONS : content (texte source) et/ou query (recherche puis extraction).
 - CREATE_FILE : path et content obligatoires (le chemin tel que dicter, ~ = dossier maison).
 - READ_LOCAL_FILE : path obligatoire.
+- READ_PDF_INVOICE : path ou query (chemin .pdf) ; user_id injecté.
 - ASSERT_RULE : condition et conclusion obligatoires (symboles courts, ex. oiseau → vole), exception si « sauf ».
 - ASSERT_NEGATIVE : kind, left_el et right_el obligatoires (symboles courts au singulier).
 - QUANT_QUERY : mode et set_name obligatoires ; superset obligatoire si mode=forall.
@@ -142,6 +154,7 @@ Exemples :
 "cherche Platon philosophe et remplis le graphe" → FILL_RELATIONS query=Platon philosophe
 "crée un fichier ~/Documents/todo.md avec « acheter du pain »" → CREATE_FILE path=~/Documents/todo.md content=acheter du pain
 "lis le fichier ~/Documents/notes.md" → READ_LOCAL_FILE path=~/Documents/notes.md
+"lis la facture ~/Documents/facture-acme.pdf" → READ_PDF_INVOICE path=~/Documents/facture-acme.pdf
 "qu'y a-t-il dans mon dossier Documents ?" → LIST_FILES path=~/Documents
 "tous les oiseaux volent sauf les pingouins" → ASSERT_RULE condition=oiseau conclusion=vole exception=pingouin
 "si un truc est dangereux alors ça fait peur" → ASSERT_RULE condition=dangereux conclusion=fait peur
@@ -157,6 +170,9 @@ Exemples :
 "quand je parle d'une ville, lis une page web à son sujet" → ASSERT_TOOL_TRIGGER condition=ville tool_name=read_page
 "les humains sont mortels" → ASSERT_SUBSET child=humain parent=mortel
 "est-ce que Platon est mortel ?" → DEDUCE element=Platon set_name=mortel
+"quel est le premier ensemble commun entre mozart et einstein ?" → COMMON_SET left_el=mozart right_el=einstein
+"quelle relation y a-t-il entre mozart et épicure dans ton graphe ?" → COMMON_SET left_el=mozart right_el=épicure
+"ensemble commun de socrate et platon" → COMMON_SET left_el=socrate right_el=platon
 "note que je préfère le thé vert" → REMEMBER content=je préfère le thé vert
 "quels sont mes fichiers dans le drive ?" → DRIVE_LIST
 "cherche « budget » dans mon drive" → DRIVE_LIST query=budget

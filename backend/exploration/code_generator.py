@@ -93,7 +93,9 @@ def generate_code(
     """Génère un snippet via le LLM local."""
     try:
         from openai import OpenAI  # type: ignore
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         client = OpenAI(base_url=_LLM_BASE_URL, api_key=_LLM_API_KEY)
         prompt = _build_prompt(
             description, assertions, previous_error, langage=langage

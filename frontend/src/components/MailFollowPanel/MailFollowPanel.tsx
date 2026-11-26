@@ -27,7 +27,6 @@ export function MailFollowPanel({ refreshKey = 0 }: { refreshKey?: number }) {
 
   const refresh = useCallback(async (opts?: { sync?: boolean }) => {
     try {
-      // Liste d'abord — ne pas bloquer l'UI sur un sync Gmail lent/planté
       const [t, r] = await Promise.all([listMailThreads(), listMailRelances()]);
       setThreads(t.data || []);
       setDue(r.data || []);

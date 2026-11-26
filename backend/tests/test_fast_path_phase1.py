@@ -1,0 +1,49 @@
+"""Phase 1 — élargissement fast_path (sans LLM)."""
+
+from __future__ import annotations
+
+import pytest
+
+from input.parse_guard import fast_path
+
+
+@pytest.mark.parametrize(
+    "msg,intent",
+    [
+        ("ouvre mon agenda", "LIST_AGENDA"),
+        ("mes prochains rdv", "LIST_AGENDA"),
+        ("agenda de la semaine", "LIST_AGENDA"),
+        ("montre mes mails", "LIST_MAIL"),
+        ("mes derniers mails", "LIST_MAIL"),
+        ("météo à Lyon", "WEATHER_FREE"),
+        ("weather Paris", "WEATHER_FREE"),
+        ("quelle est la charge de ma machine ?", "SYSTEM_STATS"),
+        ("cherche Ollama news", "SEARCH_WEB"),
+        ("liste les fichiers", "LIST_FILES"),
+        ("lis le fichier notes.txt", "READ_LOCAL_FILE"),
+        ("lis la facture pdf", "READ_PDF_INVOICE"),
+        ("remplis les relations depuis ce texte", "FILL_RELATIONS"),
+        ("rappelle-moi mes compétences React", "RECALL"),
+        ("note que je bosse sur Sindia", "REMEMBER"),
+    ],
+)
+def test_fast_path_phase1_hits(msg: str, intent: str):
+    hit = fast_path(msg)
+    assert hit is not None, msg
+    assert hit[0] == intent, (msg, hit[0])
+
+
+def test_fast_path_search_query():
+    hit = fast_path("cherche embeddings nomic")
+    assert hit and hit[0] == "SEARCH_WEB"
+    assert "embeddings" in (hit[1].get("query") or "")
+
+
+def test_fast_path_leaves_chitchat():
+    assert fast_path("bonjour ça va ?") is None
+    assert fast_path("explique-moi ton architecture en détail") is None
+
+
+def test_mail_triage_not_swallowed_by_list():
+    hit = fast_path("trie mes mails pub")
+    assert hit and hit[0] == "MAIL_TRIAGE"

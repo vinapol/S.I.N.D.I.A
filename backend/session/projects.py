@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,132 @@ _SELECT_COLS = """
     remote_url, default_branch, clone_path, created_at
 """
 
+_SLUG_RE = re.compile(r"[^a-zA-Z0-9._\-]+")
+
 
 def _ensure(conn: Any) -> None:
     from exploration.code_challenges import ensure_schema
 
     ensure_schema(conn)
+
+
+def _slug(name: str) -> str:
+    s = _SLUG_RE.sub("-", (name or "").strip()).strip("-._").casefold()
+    return (s[:48] or "projet").strip("-") or "projet"
+
+
+def _projects_home() -> Path:
+    raw = (os.getenv("SINDIA_CODE_PROJECTS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / "Documents" / "sindia-projects").resolve()
+
+
+def _starter_for_stack(stack: str, name: str, description: str | None) -> tuple[str, str]:
+    """(filename, content) du document initial du projet code."""
+    desc = (description or "").strip() or "Document de démarrage du projet."
+    title = name.strip() or "Projet"
+    if stack == "python":
+        return (
+            "main.py",
+            f'"""{title}\n\n{desc}\n"""\n\n\ndef main() -> None:\n    print("hello {title}")\n\n\nif __name__ == "__main__":\n    main()\n',
+        )
+    if stack == "react":
+        return (
+            "App.tsx",
+            f"/** {title}\n * {desc}\n */\nexport default function App() {{\n  return <main>{title}</main>;\n}}\n",
+        )
+    return (
+        "README.md",
+        f"# {title}\n\n{desc}\n\nProjet code S.I.N.D.I.A. — édite ce document ou ajoute des fichiers ici.\n",
+    )
+
+
+def _is_too_broad_root(path: Path) -> bool:
+    """Refuse HOME / Documents / Desktop comme racine projet (trop de bruit)."""
+    try:
+        home = Path.home().resolve()
+        p = path.resolve()
+    except OSError:
+        return True
+    if p == home:
+        return True
+    broad = {
+        home / "Documents",
+        home / "Desktop",
+        home / "Téléchargements",
+        home / "Downloads",
+        Path("/home"),
+        Path("/"),
+    }
+    return p in broad
+
+
+def _resolve_code_root(name: str, root_path: str | None) -> Path:
+    """Racine dédiée : jamais HOME/Documents à nu."""
+    slug = _slug(name)
+    home_projects = _projects_home() / slug
+    raw = (root_path or "").strip()
+    if not raw:
+        root = home_projects
+    else:
+        # « Documents » seul → pas ~/Documents, mais sindia-projects/slug
+        if raw.casefold() in {"documents", "document", "~/documents", "~/Documents"}:
+            root = home_projects
+        else:
+            cand = Path(raw).expanduser()
+            if not cand.is_absolute():
+                # relatif ambigu (ex. Documents) → sandbox projet
+                root = home_projects
+            else:
+                root = cand.resolve()
+                if _is_too_broad_root(root):
+                    root = home_projects
+                elif root.name != slug and (
+                    root == Path.home() / "Documents" / "sindia-projects"
+                    or root == _projects_home()
+                ):
+                    root = root / slug
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _bootstrap_code_workspace(
+    *,
+    user_id: str,
+    name: str,
+    description: str | None,
+    stack: str,
+    root_path: str | None,
+) -> tuple[str, str, dict[str, Any] | None]:
+    """Crée le dossier projet + document initial (+ entrée Documents).
+
+    Returns (root, starter_relpath, document_payload_or_None).
+    """
+    root = _resolve_code_root(name, root_path)
+
+    fname, body = _starter_for_stack(stack, name, description)
+    starter = root / fname
+    if not starter.exists():
+        starter.write_text(body, encoding="utf-8")
+
+    doc_meta: dict[str, Any] | None = None
+    try:
+        from memory.documents import save_document
+
+        res = save_document(
+            user_id=user_id,
+            filename=fname,
+            data=body.encode("utf-8"),
+            mime_type="text/markdown" if fname.endswith(".md") else "text/plain",
+            title=f"{name} — {fname}",
+        )
+        if res.get("ok"):
+            doc_meta = res.get("data")
+    except Exception:
+        doc_meta = None
+
+    return str(root), fname, doc_meta
 
 
 def _row(r: Any) -> dict[str, Any]:
@@ -148,21 +271,26 @@ def create_project(
         return {"ok": False, "error": "nom requis"}
 
     root: str | None = None
+    starter_rel: str | None = None
+    document: dict[str, Any] | None = None
     if kind == "code":
-        if not root_path or not str(root_path).strip():
-            return {"ok": False, "error": "root_path requis pour un projet code"}
-        root = str(Path(root_path).expanduser().resolve())
-        if not Path(root).is_dir():
-            return {"ok": False, "error": f"root_path introuvable : {root}"}
         if stack not in ("python", "react", "fullstack"):
             return {"ok": False, "error": "stack invalide"}
+        # Racine optionnelle : sinon dossier dédié + document de démarrage
+        try:
+            root, starter_rel, document = _bootstrap_code_workspace(
+                user_id=user_id,
+                name=name,
+                description=description,
+                stack=stack,
+                root_path=root_path,
+            )
+        except OSError as exc:
+            return {"ok": False, "error": f"création workspace impossible : {exc}"}
     else:
-        # pro : pas de root obligatoire
-        if root_path and str(root_path).strip():
-            root = str(Path(root_path).expanduser().resolve())
-            if not Path(root).is_dir():
-                root = None
-        stack = stack if stack in ("python", "react", "fullstack") else "fullstack"
+        # pro : jamais de chemin requis
+        root = None
+        stack = "fullstack"
 
     if remote_provider and remote_provider not in ("github", "gitlab"):
         return {"ok": False, "error": "remote_provider invalide"}
@@ -205,7 +333,12 @@ def create_project(
             ),
         ).fetchone()
         conn.commit()
-        return {"ok": True, "project": _row(row)}
+        out: dict[str, Any] = {"ok": True, "project": _row(row)}
+        if starter_rel:
+            out["starter"] = starter_rel
+        if document:
+            out["document"] = document
+        return out
     except Exception as exc:
         conn.rollback()
         return {"ok": False, "error": str(exc)}

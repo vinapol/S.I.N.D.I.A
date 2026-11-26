@@ -73,6 +73,20 @@ def propose_candidates(
 
     out: list[dict] = []
     for cand in extract_candidates(content):
+        # Anti-AST seulement — le whitelist métier reste dans graph_feed
+        # (mail/code/plan). Ici on protège la Phase 2bis (faits → candidates).
+        try:
+            from world.graph_feed import is_ast_noise_candidate
+
+            if is_ast_noise_candidate(
+                cand.get("kind") or "",
+                cand.get("gauche") or "",
+                cand.get("rel") or "",
+                cand.get("droite") or "",
+            ):
+                continue
+        except Exception:
+            pass
         try:
             initial_support = support_from_source(source, 1)
             row = conn.execute(

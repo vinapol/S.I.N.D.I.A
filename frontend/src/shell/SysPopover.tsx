@@ -21,6 +21,7 @@ type SysTab =
 type Props = {
   open: boolean;
   onClose: () => void;
+  onLogout?: () => void;
 };
 
 const TABS: { id: SysTab; label: string }[] = [
@@ -33,7 +34,7 @@ const TABS: { id: SysTab; label: string }[] = [
   { id: "causal", label: "Causal" },
 ];
 
-export function SysPopover({ open, onClose }: Props) {
+export function SysPopover({ open, onClose, onLogout }: Props) {
   const [tab, setTab] = useState<SysTab>("outils");
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -249,6 +250,29 @@ export function SysPopover({ open, onClose }: Props) {
                 </span>
               </div>
             </div>
+            {onLogout ? (
+              <div className="sys-row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onLogout();
+                  }}
+                  style={{
+                    font: "inherit",
+                    fontSize: 12,
+                    padding: "6px 10px",
+                    borderRadius: 6,
+                    border: "1px solid var(--line)",
+                    background: "transparent",
+                    color: "var(--text)",
+                    cursor: "pointer",
+                  }}
+                >
+                  Déconnexion
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

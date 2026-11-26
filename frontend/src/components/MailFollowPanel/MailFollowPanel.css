@@ -70,6 +70,75 @@
   align-items: start;
 }
 
+.mail-follow-triage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mail-scan-btn {
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.35rem 0.75rem;
+  border-radius: 0.35rem;
+  border: 1px solid rgba(255, 1, 226, 0.45);
+  background: var(--neon-soft, rgba(255, 1, 226, 0.16));
+  color: var(--neon, #ff01e2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mail-scan-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.mail-scan-btn-lg {
+  align-self: flex-start;
+  font-size: 0.8rem;
+  padding: 0.5rem 1rem;
+}
+
+.mail-follow-empty-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.5rem 0 0.25rem;
+}
+
+.mail-follow-msg {
+  margin: 0;
+  padding: 0.4rem 0.55rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--line);
+  background: rgba(8, 12, 10, 0.35);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+
+.mail-follow-guess {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  align-self: start;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.mail-follow-guess.guess-promo {
+  border-color: color-mix(in srgb, #c2554f 50%, var(--line));
+  color: #c2554f;
+}
+
+.mail-follow-guess.guess-utile {
+  border-color: color-mix(in srgb, #3d8b6e 50%, var(--line));
+  color: #3d8b6e;
+}
+
 .mail-follow-actions button {
   font: inherit;
   font-size: 0.68rem;
@@ -82,6 +151,38 @@
 }
 
 .mail-follow-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mail-follow-actions button.is-active {
+  border-color: var(--ink);
+  opacity: 1;
+}
+
+.mail-triage-validate {
+  margin-top: 0.35rem;
+  justify-content: flex-start;
+  gap: 0.45rem;
+}
+
+.mail-triage-validate button {
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.mail-triage-validate button.mail-triage-ok {
+  border-color: color-mix(in srgb, #3d8b6e 55%, var(--line));
+  color: #3d8b6e;
+}
+
+.mail-triage-validate button:disabled {
   opacity: 0.5;
   cursor: default;
 }

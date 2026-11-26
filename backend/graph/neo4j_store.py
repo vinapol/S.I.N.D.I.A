@@ -16,6 +16,9 @@ Modèle :
   (:Negatif  {user_id, kind, gauche, droite})
   (:Trigger  {user_id, condition, tool_name})
   (condition)-[:REGLE]->(conclusion)   // pour les chaînes causales Cypher
+  (:ComposeUnion {user_id, a, b})      // paire canonique a <= b
+    -[:IMPLIES {poids, recipe_id?, source}]-> (:Symbole)  // A ∪ B ⇒ C
+  (:Symbole)-[:COMPOSE_IN]->(:ComposeUnion)
 """
 
 from __future__ import annotations
@@ -99,23 +102,93 @@ def add_subset(user_id: str, child: str, parent: str) -> dict:
         return _fail(e)
 
 
-def add_instance(user_id: str, element: str, set_name: str) -> dict:
+def add_instance(
+    user_id: str,
+    element: str,
+    set_name: str,
+    poids: float | None = None,
+) -> dict:
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
         return {"ok": False, "error": "element et set_name requis"}
+    p = max(0.0, min(10.0, float(poids if poids is not None else 1.0)))
     try:
         _assurer_contraintes()
         run(
             """
             MERGE (a:Symbole {user_id: $u, nom: $e})
             MERGE (b:Symbole {user_id: $u, nom: $s})
-            MERGE (a)-[:INSTANCE]->(b)
+            MERGE (a)-[r:INSTANCE]->(b)
+            ON CREATE SET r.poids = $p
+            """,
+            u=user_id, e=element, s=set_name, p=p,
+        )
+        return {
+            "ok": True,
+            "relation": "instance",
+            "element": element,
+            "set_name": set_name,
+            "poids": p,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def bump_instance(
+    user_id: str, element: str, set_name: str, delta: float
+) -> dict:
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    if not element or not set_name:
+        return {"ok": False, "error": "element et set_name requis"}
+    d = float(delta)
+    try:
+        _assurer_contraintes()
+        rows = run(
+            """
+            MERGE (a:Symbole {user_id: $u, nom: $e})
+            MERGE (b:Symbole {user_id: $u, nom: $s})
+            MERGE (a)-[r:INSTANCE]->(b)
+            ON CREATE SET r.poids = 1.0
+            WITH r
+            SET r.poids = CASE
+                WHEN coalesce(r.poids, 1.0) + $d < 0 THEN 0.0
+                WHEN coalesce(r.poids, 1.0) + $d > 10 THEN 10.0
+                ELSE coalesce(r.poids, 1.0) + $d
+            END
+            RETURN r.poids AS poids
+            """,
+            u=user_id, e=element, s=set_name, d=d,
+        )
+        new_p = float((rows[0]["poids"] if rows else 1.0) or 1.0)
+        return {
+            "ok": True,
+            "relation": "instance",
+            "element": element,
+            "set_name": set_name,
+            "poids": new_p,
+            "delta": d,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def get_instance_poids(
+    user_id: str, element: str, set_name: str
+) -> float | None:
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    try:
+        rows = run(
+            """
+            MATCH (a:Symbole {user_id: $u, nom: $e})-[r:INSTANCE]->(b:Symbole {nom: $s})
+            RETURN coalesce(r.poids, 1.0) AS poids
             """,
             u=user_id, e=element, s=set_name,
         )
-        return {"ok": True, "relation": "instance", "element": element, "set_name": set_name}
-    except Exception as e:
-        return _fail(e)
+        if not rows:
+            return None
+        return float(rows[0]["poids"])
+    except Exception:
+        return None
 
 
 def add_pair(user_id: str, rel_name: str, left_el: str, right_el: str) -> dict:
@@ -205,6 +278,177 @@ def add_rule(user_id: str, condition: str, conclusion: str, exception: str = "")
         return _fail(e)
 
 
+def _canon_compose_pair(a: str, b: str) -> tuple[str, str]:
+    a, b = norm_symbol(a), norm_symbol(b)
+    if a > b:
+        a, b = b, a
+    return a, b
+
+
+def add_compose(
+    user_id: str,
+    a: str,
+    b: str,
+    c: str,
+    *,
+    poids: float | None = None,
+    recipe_id: str | None = None,
+    source: str = "compose",
+) -> dict:
+    """A ∪ B ⇒ C avec poids sur IMPLIES."""
+    left, right = _canon_compose_pair(a, b)
+    result = norm_symbol(c)
+    if not left or not right or not result:
+        return {"ok": False, "error": "a, b, c requis"}
+    if left == right:
+        return {"ok": False, "error": "paire triviale (a = b)"}
+    p = max(0.0, min(10.0, float(poids if poids is not None else 1.0)))
+    src = (source or "compose").strip() or "compose"
+    rid = (recipe_id or "").strip() or None
+    try:
+        _assurer_contraintes()
+        run(
+            """
+            MERGE (sa:Symbole {user_id: $u, nom: $a})
+            MERGE (sb:Symbole {user_id: $u, nom: $b})
+            MERGE (sc:Symbole {user_id: $u, nom: $c})
+            MERGE (un:ComposeUnion {user_id: $u, a: $a, b: $b})
+            MERGE (sa)-[:COMPOSE_IN]->(un)
+            MERGE (sb)-[:COMPOSE_IN]->(un)
+            MERGE (un)-[r:IMPLIES]->(sc)
+            ON CREATE SET r.poids = $p, r.source = $src, r.recipe_id = $rid
+            ON MATCH SET
+              r.source = coalesce(r.source, $src),
+              r.recipe_id = coalesce($rid, r.recipe_id)
+            """,
+            u=user_id, a=left, b=right, c=result, p=p, src=src, rid=rid,
+        )
+        return {
+            "ok": True,
+            "relation": "compose",
+            "left_el": left,
+            "right_el": right,
+            "result": result,
+            "poids": p,
+            "recipe_id": rid,
+            "source": src,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def bump_compose(
+    user_id: str,
+    a: str,
+    b: str,
+    c: str,
+    delta: float,
+    *,
+    recipe_id: str | None = None,
+    source: str = "compose",
+) -> dict:
+    left, right = _canon_compose_pair(a, b)
+    result = norm_symbol(c)
+    if not left or not right or not result:
+        return {"ok": False, "error": "a, b, c requis"}
+    if left == right:
+        return {"ok": False, "error": "paire triviale (a = b)"}
+    d = float(delta)
+    src = (source or "compose").strip() or "compose"
+    rid = (recipe_id or "").strip() or None
+    try:
+        _assurer_contraintes()
+        rows = run(
+            """
+            MERGE (sa:Symbole {user_id: $u, nom: $a})
+            MERGE (sb:Symbole {user_id: $u, nom: $b})
+            MERGE (sc:Symbole {user_id: $u, nom: $c})
+            MERGE (un:ComposeUnion {user_id: $u, a: $a, b: $b})
+            MERGE (sa)-[:COMPOSE_IN]->(un)
+            MERGE (sb)-[:COMPOSE_IN]->(un)
+            MERGE (un)-[r:IMPLIES]->(sc)
+            ON CREATE SET r.poids = 1.0, r.source = $src, r.recipe_id = $rid
+            WITH r
+            SET r.poids = CASE
+                WHEN coalesce(r.poids, 1.0) + $d < 0 THEN 0.0
+                WHEN coalesce(r.poids, 1.0) + $d > 10 THEN 10.0
+                ELSE coalesce(r.poids, 1.0) + $d
+            END,
+            r.source = coalesce(r.source, $src),
+            r.recipe_id = coalesce($rid, r.recipe_id)
+            RETURN r.poids AS poids
+            """,
+            u=user_id, a=left, b=right, c=result, d=d, src=src, rid=rid,
+        )
+        new_p = float((rows[0]["poids"] if rows else 1.0) or 1.0)
+        return {
+            "ok": True,
+            "relation": "compose",
+            "left_el": left,
+            "right_el": right,
+            "result": result,
+            "poids": new_p,
+            "delta": d,
+            "recipe_id": rid,
+            "source": src,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def list_compose(user_id: str, *, limit: int = 100) -> list[dict]:
+    try:
+        rows = run(
+            """
+            MATCH (un:ComposeUnion {user_id: $u})-[r:IMPLIES]->(c:Symbole)
+            RETURN un.a AS left_el, un.b AS right_el, c.nom AS result,
+                   coalesce(r.poids, 1.0) AS poids,
+                   r.recipe_id AS recipe_id,
+                   r.source AS source
+            ORDER BY coalesce(r.poids, 1.0) DESC, un.a, un.b, c.nom
+            LIMIT $lim
+            """,
+            u=user_id, lim=max(1, min(int(limit), 500)),
+        )
+        return [
+            {
+                "left_el": r["left_el"],
+                "right_el": r["right_el"],
+                "result": r["result"],
+                "poids": float(r.get("poids") or 1.0),
+                "recipe_id": r.get("recipe_id") or None,
+                "source": r.get("source") or "compose",
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def top_compose_for(
+    user_id: str, symbols: list[str], *, limit: int = 6
+) -> list[dict]:
+    """Règles dont A ou B intersecte ``symbols``, triées par poids."""
+    wanted = {norm_symbol(s) for s in symbols if s}
+    if not wanted:
+        return list_compose(user_id, limit=limit)[:limit]
+    rows = list_compose(user_id, limit=200)
+    scored: list[tuple[float, dict]] = []
+    for r in rows:
+        hit = 0
+        if r["left_el"] in wanted:
+            hit += 1
+        if r["right_el"] in wanted:
+            hit += 1
+        if r["result"] in wanted:
+            hit += 0.5
+        if hit <= 0:
+            continue
+        scored.append((hit * 10 + float(r.get("poids") or 0), r))
+    scored.sort(key=lambda x: -x[0])
+    return [r for _, r in scored[:limit]]
+
+
 _NEG_KINDS = frozenset({"not_instance", "not_subset"})
 
 
@@ -235,26 +479,92 @@ def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
     try:
         _assurer_contraintes()
         run(
-            "MERGE (t:Trigger {user_id: $u, condition: $c, tool_name: $t})",
+            """
+            MERGE (t:Trigger {user_id: $u, condition: $c, tool_name: $t})
+            ON CREATE SET t.poids = 1.0
+            """,
             u=user_id, c=condition, t=tool_name,
         )
-        return {"ok": True, "condition": condition, "tool_name": tool_name}
+        return {
+            "ok": True,
+            "condition": condition,
+            "tool_name": tool_name,
+            "poids": 1.0,
+        }
     except Exception as e:
         return _fail(e)
+
+
+def bump_tool_trigger(
+    user_id: str, condition: str, tool_name: str, delta: float
+) -> dict:
+    condition = norm_symbol(condition)
+    tool_name = (tool_name or "").strip()
+    if not condition or not tool_name:
+        return {"ok": False, "error": "condition et tool_name requis"}
+    d = float(delta)
+    try:
+        _assurer_contraintes()
+        rows = run(
+            """
+            MERGE (t:Trigger {user_id: $u, condition: $c, tool_name: $t})
+            ON CREATE SET t.poids = 1.0
+            WITH t
+            SET t.poids = CASE
+                WHEN coalesce(t.poids, 1.0) + $d < 0 THEN 0.0
+                WHEN coalesce(t.poids, 1.0) + $d > 10 THEN 10.0
+                ELSE coalesce(t.poids, 1.0) + $d
+            END
+            RETURN t.poids AS poids
+            """,
+            u=user_id, c=condition, t=tool_name, d=d,
+        )
+        new_p = float((rows[0]["poids"] if rows else 1.0) or 1.0)
+        return {
+            "ok": True,
+            "condition": condition,
+            "tool_name": tool_name,
+            "poids": new_p,
+            "delta": d,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def list_tool_triggers(user_id: str, *, limit: int = 100) -> list[dict]:
+    try:
+        rows = run(
+            """
+            MATCH (t:Trigger {user_id: $u})
+            RETURN t.condition AS condition, t.tool_name AS tool_name,
+                   coalesce(t.poids, 1.0) AS poids
+            ORDER BY coalesce(t.poids, 1.0) DESC, t.condition, t.tool_name
+            LIMIT $lim
+            """,
+            u=user_id, lim=max(1, min(int(limit), 500)),
+        )
+        return [
+            {
+                "condition": r["condition"],
+                "tool_name": r["tool_name"],
+                "poids": float(r.get("poids") or 1.0),
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
 
 
 # ------------------------------------------------------------------ lectures
 
 def get_tool_triggers(user_id: str) -> set[tuple[str, str]]:
     try:
-        rows = run(
-            """
-            MATCH (t:Trigger {user_id: $u})
-            RETURN t.condition AS condition, t.tool_name AS tool_name
-            """,
-            u=user_id,
-        )
-        return {(r["condition"], r["tool_name"]) for r in rows}
+        rows = list_tool_triggers(user_id, limit=300)
+        return {
+            (r["condition"], r["tool_name"])
+            for r in rows
+            if float(r.get("poids") or 0) >= 0.4
+        }
     except Exception:
         return set()
 
@@ -266,7 +576,8 @@ def get_full_graph(user_id: str) -> dict:
             """
             MATCH (a:Symbole {user_id: $u})-[r:SUBSET|INSTANCE|PAIR]->(b:Symbole)
             RETURN type(r) AS t, coalesce(r.rel, '') AS rel,
-                   a.nom AS gauche, b.nom AS droite
+                   a.nom AS gauche, b.nom AS droite,
+                   coalesce(r.poids, 1.0) AS poids
             """,
             u=user_id,
         )
@@ -290,17 +601,29 @@ def get_full_graph(user_id: str) -> dict:
             "RETURN n.kind AS kind, n.gauche AS l, n.droite AS r",
             u=user_id,
         )
+        composes = list_compose(user_id, limit=500)
     except Exception as e:
         raise RuntimeError(f"lecture graphe Neo4j impossible : {e}") from e
 
+    instances_w = [
+        {
+            "element": r["gauche"],
+            "set_name": r["droite"],
+            "poids": float(r.get("poids") or 1.0),
+        }
+        for r in liens
+        if r["t"] == "INSTANCE"
+    ]
     return {
         "subsets": {(r["gauche"], r["droite"]) for r in liens if r["t"] == "SUBSET"},
         "instances": {(r["gauche"], r["droite"]) for r in liens if r["t"] == "INSTANCE"},
+        "instances_weighted": instances_w,
         "set_ops": {(r["result"], r["op"], r["l"], r["r"]) for r in setops},
         "decls": {(r["name"], r["d"], r["cd"]) for r in decls},
         "pairs": {(r["rel"], r["gauche"], r["droite"]) for r in liens if r["t"] == "PAIR"},
         "rules": {(r["c"], r["k"], r["x"] or "") for r in regles},
         "negatives": {(r["kind"], r["l"], r["r"]) for r in negatifs},
+        "composes": composes,
     }
 
 
@@ -315,7 +638,19 @@ def list_relations(user_id: str) -> dict:
         "data": {
             "subsets": [{"child": c, "parent": p} for c, p in sorted(g["subsets"])],
             "instances": [
-                {"element": e, "set_name": s} for e, s in sorted(g["instances"])
+                {
+                    "element": w["element"],
+                    "set_name": w["set_name"],
+                    "poids": w.get("poids", 1.0),
+                }
+                for w in sorted(
+                    g.get("instances_weighted")
+                    or [
+                        {"element": e, "set_name": s, "poids": 1.0}
+                        for e, s in g["instances"]
+                    ],
+                    key=lambda x: (x["element"], x["set_name"]),
+                )
             ],
             "set_ops": [
                 {"result": r, "op": o, "left": l, "right": rt}
@@ -329,6 +664,7 @@ def list_relations(user_id: str) -> dict:
                 {"rel_name": rel, "left_el": l, "right_el": rt}
                 for rel, l, rt in sorted(g["pairs"])
             ],
+            "composes": list(g.get("composes") or []),
         },
     }
 
@@ -606,6 +942,144 @@ def membres_derivees(user_id: str, max_hops: int = 20) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+# Relations AST issues de l'exploration code — bruit massif pour le world model.
+AST_PAIR_RELS = frozenset({"definit_fonction", "definit_methode", "importe"})
+
+
+def preview_noise_pairs(user_id: str) -> dict:
+    """Compte les pairs bruit (AST + symboles test_*) sans écrire."""
+    try:
+        cnt = run(
+            """
+            MATCH (a:Symbole {user_id: $u})-[r:PAIR]->(b:Symbole)
+            WHERE r.rel IN $rels
+               OR a.nom STARTS WITH 'test_' OR b.nom STARTS WITH 'test_'
+               OR a.nom ENDS WITH '_test' OR b.nom ENDS WITH '_test'
+            RETURN count(r) AS n
+            """,
+            u=user_id,
+            rels=list(AST_PAIR_RELS),
+        )
+        rows = run(
+            """
+            MATCH (a:Symbole {user_id: $u})-[r:PAIR]->(b:Symbole)
+            WHERE r.rel IN $rels
+               OR a.nom STARTS WITH 'test_' OR b.nom STARTS WITH 'test_'
+               OR a.nom ENDS WITH '_test' OR b.nom ENDS WITH '_test'
+            RETURN r.rel AS rel, a.nom AS left_el, b.nom AS right_el
+            LIMIT 8
+            """,
+            u=user_id,
+            rels=list(AST_PAIR_RELS),
+        )
+        samples = [
+            {"rel_name": r["rel"], "left_el": r["left_el"], "right_el": r["right_el"]}
+            for r in rows
+        ]
+        return {
+            "ok": True,
+            "count": int((cnt[0]["n"] if cnt else 0) or 0),
+            "samples": samples,
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def purge_noise_pairs(user_id: str, *, dry_run: bool = True) -> dict:
+    """Supprime en bulk les pairs AST / test_* (dry_run = preview seulement)."""
+    prev = preview_noise_pairs(user_id)
+    if not prev.get("ok"):
+        return prev
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "deleted": 0,
+            "would_delete": prev["count"],
+            "samples": prev.get("samples") or [],
+        }
+    try:
+        rows = run(
+            """
+            MATCH (a:Symbole {user_id: $u})-[r:PAIR]->(b:Symbole)
+            WHERE r.rel IN $rels
+               OR a.nom STARTS WITH 'test_' OR b.nom STARTS WITH 'test_'
+               OR a.nom ENDS WITH '_test' OR b.nom ENDS WITH '_test'
+            WITH r
+            DELETE r
+            RETURN count(*) AS n
+            """,
+            u=user_id,
+            rels=list(AST_PAIR_RELS),
+        )
+        deleted = int((rows[0]["n"] if rows else 0) or 0)
+        return {
+            "ok": True,
+            "dry_run": False,
+            "deleted": deleted,
+            "would_delete": prev["count"],
+            "samples": prev.get("samples") or [],
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def preview_orphan_symbols(user_id: str) -> dict:
+    """Symboles sans aucune arête (après purge pairs typiquement)."""
+    try:
+        rows = run(
+            """
+            MATCH (s:Symbole {user_id: $u})
+            WHERE NOT (s)--()
+            RETURN s.nom AS nom
+            LIMIT 5000
+            """,
+            u=user_id,
+        )
+        return {
+            "ok": True,
+            "count": len(rows),
+            "samples": [r["nom"] for r in rows[:8]],
+        }
+    except Exception as e:
+        return _fail(e)
+
+
+def purge_orphan_symbols(user_id: str, *, dry_run: bool = True) -> dict:
+    prev = preview_orphan_symbols(user_id)
+    if not prev.get("ok"):
+        return prev
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "deleted": 0,
+            "would_delete": prev["count"],
+            "samples": prev.get("samples") or [],
+        }
+    try:
+        rows = run(
+            """
+            MATCH (s:Symbole {user_id: $u})
+            WHERE NOT (s)--()
+            WITH s
+            DETACH DELETE s
+            RETURN count(*) AS n
+            """,
+            u=user_id,
+        )
+        deleted = int((rows[0]["n"] if rows else 0) or 0)
+        return {
+            "ok": True,
+            "dry_run": False,
+            "deleted": deleted,
+            "would_delete": prev["count"],
+            "samples": prev.get("samples") or [],
+        }
+    except Exception as e:
+        return _fail(e)
+
+
 def nettoyer_user(user_id: str) -> dict:
     """Purge complète d'un user (benchmark/tests)."""
     try:
@@ -616,7 +1090,7 @@ def nettoyer_user(user_id: str) -> dict:
             """,
             u=user_id,
         )
-        for label in ("SetOp", "Decl", "Negatif", "Trigger"):
+        for label in ("SetOp", "Decl", "Negatif", "Trigger", "ComposeUnion"):
             run(f"MATCH (n:{label} {{user_id: $u}}) DETACH DELETE n", u=user_id)
         return {"ok": True}
     except Exception as e:

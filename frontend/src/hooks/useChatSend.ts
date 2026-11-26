@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { setLlmMode } from "../api/llmRuntime";
 import type { Msg } from "../types/chat";
 import { push, uploadThenChat } from "./chatSendHelpers";
 
@@ -6,17 +7,16 @@ type Opts = {
   sessionId: string;
   setMessages: React.Dispatch<React.SetStateAction<Msg[]>>;
   onDone?: () => Promise<void>;
+  projectId?: string | null;
 };
 
-export function useChatSend({ sessionId, setMessages, onDone }: Opts) {
+export function useChatSend({ sessionId, setMessages, onDone, projectId }: Opts) {
   const [input, setInput] = useState("");
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const text = input.trim();
-    const file = pendingFile;
+  async function sendText(rawText: string, file: File | null = pendingFile) {
+    const text = rawText.trim();
     if ((!text && !file) || loading) return;
     const label = file
       ? text
@@ -28,16 +28,35 @@ export function useChatSend({ sessionId, setMessages, onDone }: Opts) {
     push(setMessages, "user", label);
     setLoading(true);
     try {
-      await uploadThenChat(file, text, sessionId, setMessages, onDone);
-    } catch (err) {
-      push(
+      // Chat principal = instruct (décharge le coder si besoin)
+      try {
+        await setLlmMode("chat", false);
+      } catch {
+        /* bascule best-effort */
+      }
+      await uploadThenChat(
+        file,
+        text,
+        sessionId,
         setMessages,
-        "assistant",
-        `Connexion échouée : ${err instanceof Error ? err.message : String(err)}`,
+        onDone,
+        projectId,
       );
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      const soft =
+        /failed to fetch|networkerror|backend|502|503/i.test(raw)
+          ? "Backend indisponible un instant — réessaie, il se relance tout seul."
+          : raw;
+      push(setMessages, "assistant", `Connexion échouée : ${soft}`);
     } finally {
       setLoading(false);
     }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    await sendText(input, pendingFile);
   }
 
   function injectExchange(userText: string, reply: string) {
@@ -52,6 +71,7 @@ export function useChatSend({ sessionId, setMessages, onDone }: Opts) {
     setPendingFile,
     loading,
     submit,
+    sendText,
     injectExchange,
   };
 }

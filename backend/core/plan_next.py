@@ -1,12 +1,13 @@
 """Planification déterministe : le résultat d'un tool déduit l'outil suivant.
 
-Aucun LLM ici : rules pures sur les résultats tools. Chaque règle renvoie
+Aucun LLM ici : rules pures sur les résultats tools. Chaque rule renvoie
 une liste d'étapes (tool + args partiels) ; dispatch les exécute en s'arrêtant
 dès qu'un outil est déjà passé (pas de boucles) et avec un budget d'étapes.
 """
 
 from __future__ import annotations
 
+import os
 import re
 
 # URLs impropres à une lecture de page (binaires, agrégateurs, images…)
@@ -15,6 +16,15 @@ _JUNK_URL_RE = re.compile(
     r"(youtube\.com|youtu\.be|twitter\.com|x\.com|facebook\.com|instagram\.com|tiktok\.com)/",
     re.I,
 )
+
+
+def _auto_remember_enabled() -> bool:
+    return os.getenv("PLAN_NEXT_AUTO_REMEMBER", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def _readable_urls(result: dict, limit: int) -> list[str]:
@@ -32,15 +42,66 @@ def _readable_urls(result: dict, limit: int) -> list[str]:
     return urls
 
 
+def _pdf_digest(result: dict, *, max_chars: int = 900) -> str | None:
+    """Résumé court d'une facture / OCR pour create_memory."""
+    rows = [r for r in (result.get("data") or []) if isinstance(r, dict)]
+    parts: list[str] = []
+    if rows:
+        r0 = rows[0]
+        for key in (
+            "title",
+            "vendor",
+            "invoice_number",
+            "amount",
+            "date",
+            "text",
+            "content",
+            "excerpt",
+        ):
+            val = r0.get(key)
+            if val is None or val == "":
+                continue
+            parts.append(f"{key}: {val}" if key != "text" else str(val))
+    if not parts:
+        err = result.get("error")
+        if err:
+            return None
+        # fallback : champs top-level
+        for key in ("title", "vendor", "amount", "text", "content"):
+            if result.get(key):
+                parts.append(str(result[key]))
+    if not parts:
+        return None
+    text = " | ".join(str(p) for p in parts)
+    text = " ".join(text.split())
+    if len(text) < 40:
+        return None
+    return text[:max_chars]
+
+
+def _page_digest_from_result(result: dict, *, max_chars: int = 900) -> str | None:
+    rows = [r for r in (result.get("data") or []) if isinstance(r, dict)]
+    if not rows:
+        return None
+    r0 = rows[0]
+    title = (r0.get("title") or "").strip()
+    text = (r0.get("text") or "").strip()
+    url = (r0.get("url") or "").strip()
+    if len(text) < 80:
+        return None
+    head = f"{title} — " if title else ""
+    body = f"{head}{text}"
+    if url:
+        body = f"{body} (source: {url})"
+    return " ".join(body.split())[:max_chars]
+
+
 def plan_next(task: str, result: dict) -> list[dict]:
     """Résultat d'un tool → étapes suivantes déduites (↑ = déterministe).
 
-    Règle 1 — une déduction sans réponse (belongs=False, monde clos) envoie
-    d'abord chercher un fait stocké parlant des mêmes symboles : mieux vaut
-    « je ne sais pas, mais voici ce que je sais de Napoléon » qu'un « Non » sec.
-
-    Règle 2 — une recherche web aboutie déclenche la lecture des 3 premières
-    pages lisibles (les snippets seuls ne suffisent pas à répondre).
+    Règle 1 — déduction sans réponse → recall_memory sur les symboles.
+    Règle 2 — web_search OK → lecture des 2 premières pages lisibles.
+    Règle 3 — page / PDF / OCR OK → create_memory court (si PLAN_NEXT_AUTO_REMEMBER).
     """
     if task in {"deduce_membership", "deduce_pair"}:
         if result.get("ok") and not result.get("belongs"):
@@ -55,9 +116,44 @@ def plan_next(task: str, result: dict) -> list[dict]:
                 ]
 
     if task == "web_search" and result.get("ok"):
+        # 2 pages max : laisse 1 slot de budget pour un éventuel remember
         return [
-            {"task": "read_page", "args": {"url": url}}
-            for url in _readable_urls(result, 3)
+            {
+                "task": "read_page",
+                "args": {"url": url, "max_chars": 4000},
+            }
+            for url in _readable_urls(result, 2)
         ]
+
+    if task == "read_page" and result.get("ok") and _auto_remember_enabled():
+        digest = _page_digest_from_result(result)
+        if digest:
+            return [
+                {
+                    "task": "create_memory",
+                    "args": {
+                        "content": digest,
+                        "tags": ["plan_next", "web"],
+                        "source": "plan_next:read_page",
+                        "confiance": 0.7,
+                    },
+                }
+            ]
+
+    if task in {"read_pdf_invoice", "ocr_pdf"} and result.get("ok") and _auto_remember_enabled():
+        digest = _pdf_digest(result)
+        if digest:
+            tag = "pdf" if task == "read_pdf_invoice" else "ocr"
+            return [
+                {
+                    "task": "create_memory",
+                    "args": {
+                        "content": digest,
+                        "tags": ["plan_next", tag],
+                        "source": f"plan_next:{task}",
+                        "confiance": 0.75,
+                    },
+                }
+            ]
 
     return []

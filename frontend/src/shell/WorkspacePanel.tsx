@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import type { DocumentDetail, DocumentSummary } from "../api/documents";
 import { documentFileUrl } from "../api/documents";
 import type { Fact } from "../api/memoryTypes";
@@ -6,13 +13,18 @@ import { sendMailDraft } from "../api/mail";
 import { DocModal } from "../components/DocPreview/DocModal";
 import { DocPreview } from "../components/DocPreview/DocPreview";
 import { MailFollowPanel } from "../components/MailFollowPanel/MailFollowPanel";
+import { MailTriagePanel } from "../components/MailTriagePanel/MailTriagePanel";
+import { ToolRequestsPanel } from "../components/ToolRequestsPanel/ToolRequestsPanel";
 import { MemoryGraph3D } from "../components/MemoryView/MemoryGraph3D";
+import { RelationsCandidates } from "../components/MemoryView/RelationsCandidates";
 import { WorldPlansPanel } from "../components/WorldPlansPanel/WorldPlansPanel";
 import {
   channelTone,
   useChannelAlerts,
 } from "../hooks/useChannelAlerts";
+import type { ProjectKind } from "../api/exploration";
 import type { useMemory } from "../hooks/useMemory";
+import type { useProjects } from "../hooks/useProjects";
 import { formatBytes } from "../utils/format";
 import { formatDateFr } from "../lib/dates";
 import type { ChannelAlert } from "../api/perception";
@@ -25,15 +37,23 @@ import {
   buildMemoryItems,
   buildRelationItems,
   TYPE_LABELS,
-  type MemType,
   type RelationListItem,
 } from "./memoryItems";
+import { CodeEditorModal } from "../components/CodeEditor/CodeEditorModal";
 import "../components/ChannelAlertDot/ChannelAlertDot.css";
 
-type WsView = "memoire" | "relation" | "document" | "workspace" | "suivi";
-type SuiviPage = "relances" | "plans";
+type WsView =
+  | "memoire"
+  | "relation"
+  | "document"
+  | "workspace"
+  | "suivi"
+  | "projet";
+type SuiviPage = "relances" | "tri" | "plans" | "outils";
+type RelPage = "list" | "validate" | "graph";
 
 type Mem = ReturnType<typeof useMemory>;
+type ProjectsHook = ReturnType<typeof useProjects>;
 
 type Props = {
   documents: DocumentSummary[];
@@ -46,18 +66,33 @@ type Props = {
   onClosePreview: () => void;
   /** Ajoute un artefact externe (mail/Slack) au Workspace. */
   onAddArtifact?: (art: WorkspaceArtifact) => void;
+  /** Retire un artefact du Workspace (brouillon / code / alerte). */
+  onRemoveArtifact?: (id: string) => void;
+  /** Supprime un document importé. */
+  onRemoveDoc?: (id: string) => void;
   /** Préremplit le composer chat pour répondre avec S.I.N.D.I.A. */
   onAskSindia?: (prompt: string) => void;
   /** Focus un artefact (ex. brouillon mail depuis le chat). */
   focusArtifactId?: string | null;
   focusNonce?: number;
+  /** Ouvre Suivi → Tri mail (ex. après « trie mes mails »). */
+  focusSuiviTriNonce?: number;
   /** Après envoi mail : injecte l’échange dans le chat. */
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
+  projects?: ProjectsHook;
+  scopeLabel?: string;
 };
 
-const MEM_FILTERS: { type: MemType | "all"; label: string }[] = [
-  { type: "all", label: "Tous" },
-  { type: "texte", label: "Texte" },
+const MEM_PROV_OPTIONS: { id: string; label: string }[] = [
+  { id: "all", label: "Toutes les sources" },
+  { id: "moise.pro", label: "moise.pro" },
+  { id: "user", label: "Moi" },
+  { id: "mail", label: "Mail" },
+  { id: "web", label: "Web" },
+  { id: "doc", label: "Docs" },
+  { id: "code", label: "Code" },
+  { id: "machine", label: "Machine" },
+  { id: "causal", label: "Causal" },
 ];
 
 const ART_FILTERS: { type: string; label: string }[] = [
@@ -100,8 +135,16 @@ function RelationListPage({
   if (items.length === 0) {
     return <p className="ws-empty-list">Aucune relation pour l’instant.</p>;
   }
+  const selected = items.find((r) => r.id === selectedId);
+  const withPoids = items.filter((r) => typeof r.poids === "number").length;
   return (
     <div className="rel-page-list no-scrollbar">
+      {withPoids > 0 ? (
+        <p className="ws-empty-list" style={{ marginBottom: "0.75rem" }}>
+          {withPoids} appartenances ∈ avec poids (triées du plus fort au plus
+          faible) — ex. linkedin ∈ promo.
+        </p>
+      ) : null}
       {items.map((rel) => (
         <button
           key={rel.id}
@@ -110,19 +153,26 @@ function RelationListPage({
           aria-current={selectedId === rel.id}
           onClick={() => onSelect(rel.id)}
         >
-          <span className="item-icon">REL</span>
+          <span className="item-icon">
+            {typeof rel.poids === "number" ? `×${rel.poids.toFixed(1)}` : "REL"}
+          </span>
           <span className="item-meta">
             <span className="item-title od-clamp-2">{rel.title}</span>
             <span className="item-sub od-truncate">{rel.sub}</span>
           </span>
         </button>
       ))}
-      {items.find((r) => r.id === selectedId) ? (
+      {selected ? (
         <article className="rel-card">
-          <h3>{items.find((r) => r.id === selectedId)?.title}</h3>
-          <p>{items.find((r) => r.id === selectedId)?.desc}</p>
+          <h3>{selected.title}</h3>
+          <p>{selected.desc}</p>
+          {typeof selected.poids === "number" ? (
+            <p>
+              <strong>Poids :</strong> ×{selected.poids.toFixed(2)}
+            </p>
+          ) : null}
           <div className="rel-tags">
-            {(items.find((r) => r.id === selectedId)?.tags || []).map((t) => (
+            {(selected.tags || []).map((t) => (
               <span key={t} className="tag">
                 {t}
               </span>
@@ -147,11 +197,13 @@ function ArtifactViewer({
   onAskSindia,
   onMailExchange,
   onMailSent,
+  onRemove,
 }: {
   art: WorkspaceArtifact;
   onAskSindia?: (prompt: string) => void;
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
   onMailSent?: () => void;
+  onRemove?: () => void;
 }) {
   const isInbox =
     art.source === "alert-mail" ||
@@ -243,8 +295,26 @@ function ArtifactViewer({
             Répondre avec S.I.N.D.I.A.
           </button>
         ) : null}
-        {isOutboundMail ? (
-          <span className="bubble-code-actions ws-mail-actions">
+        <span className="bubble-code-actions ws-mail-actions">
+          {isOutboundMail ? (
+            <>
+              <button
+                type="button"
+                className="bubble-code-btn"
+                onClick={() => void onCopy()}
+              >
+                Copier
+              </button>
+              <button
+                type="button"
+                className="bubble-code-btn bubble-code-btn-send"
+                disabled={busy || sent}
+                onClick={() => void onSend()}
+              >
+                {sent ? "Envoyé" : "Envoyer"}
+              </button>
+            </>
+          ) : (
             <button
               type="button"
               className="bubble-code-btn"
@@ -252,16 +322,19 @@ function ArtifactViewer({
             >
               Copier
             </button>
+          )}
+          {onRemove ? (
             <button
               type="button"
-              className="bubble-code-btn bubble-code-btn-send"
-              disabled={busy || sent}
-              onClick={() => void onSend()}
+              className="bubble-code-btn ws-art-del-btn"
+              title="Supprimer du Workspace"
+              aria-label="Supprimer du Workspace"
+              onClick={onRemove}
             >
-              {sent ? "Envoyé" : "Envoyer"}
+              Supprimer
             </button>
-          </span>
-        ) : null}
+          ) : null}
+        </span>
       </div>
       {isOutboundMail ? (
         <textarea
@@ -283,19 +356,208 @@ function ArtifactViewer({
 const NAV: {
   id: WsView;
   label: string;
-  icon: "mem" | "rel" | "doc" | "ws" | "suivi";
+  icon: "mem" | "rel" | "doc" | "ws" | "suivi" | "projet";
 }[] = [
   { id: "memoire", label: "Mémoire", icon: "mem" },
   { id: "relation", label: "Relation", icon: "rel" },
   { id: "document", label: "Document", icon: "doc" },
   { id: "workspace", label: "Workspace", icon: "ws" },
+  { id: "projet", label: "Projet", icon: "projet" },
   { id: "suivi", label: "Suivi", icon: "suivi" },
 ];
+
+function ProjectsPage({ projects }: { projects: ProjectsHook }) {
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<ProjectKind>("pro");
+  const [description, setDescription] = useState("");
+  const [rootPath, setRootPath] = useState("");
+  const [stack, setStack] = useState("fullstack");
+
+  async function onCreate(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    const out = await projects.addProject({
+      name: name.trim(),
+      kind,
+      description: description.trim() || undefined,
+      // Code : racine optionnelle (sinon dossier + document auto). Pro : jamais de chemin.
+      root_path:
+        kind === "code" && rootPath.trim() ? rootPath.trim() : undefined,
+      stack: kind === "code" ? stack : undefined,
+      activate: true,
+    });
+    if (out?.ok) {
+      setName("");
+      setDescription("");
+      setRootPath("");
+      setKind("pro");
+    }
+  }
+
+  return (
+    <div className="projet-page no-scrollbar">
+      <div className="projet-toolbar">
+        <button
+          type="button"
+          className="chip"
+          aria-pressed={!projects.activeId}
+          disabled={projects.busy}
+          onClick={() => void projects.selectProject(null)}
+        >
+          Hors projet
+        </button>
+        {projects.active ? (
+          <span className="projet-active-pill">
+            Actif · {projects.active.name}
+          </span>
+        ) : (
+          <span className="projet-active-pill dim">Historique de base</span>
+        )}
+      </div>
+
+      {projects.error ? (
+        <p className="ws-empty-list">{projects.error}</p>
+      ) : null}
+
+      <div className="projet-split">
+        <section className="projet-col projet-col-list" aria-label="Liste des projets">
+          <h3 className="projet-col-title">Projets</h3>
+          {projects.projects.length === 0 ? (
+            <p className="ws-empty-list">Aucun projet pour l’instant.</p>
+          ) : (
+            <ul className="projet-list">
+              {projects.projects.map((pr) => (
+                <li
+                  key={pr.id}
+                  className={`projet-card${pr.id === projects.activeId ? " is-active" : ""}`}
+                >
+                  <div className="projet-card-main">
+                    <span className={`projet-kind kind-${pr.kind || "code"}`}>
+                      {(pr.kind || "code") === "pro" ? "Pro" : "Code"}
+                    </span>
+                    <strong>{pr.name}</strong>
+                    {pr.description ? (
+                      <span className="projet-desc">{pr.description}</span>
+                    ) : null}
+                    {pr.root_path ? (
+                      <span className="projet-path od-truncate">{pr.root_path}</span>
+                    ) : null}
+                  </div>
+                  <div className="projet-card-actions">
+                    {pr.id === projects.activeId ? (
+                      <button
+                        type="button"
+                        className="bubble-code-btn"
+                        disabled={projects.busy}
+                        onClick={() => void projects.selectProject(null)}
+                      >
+                        Désélectionner
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="bubble-code-btn bubble-code-btn-send"
+                        disabled={projects.busy}
+                        onClick={() => void projects.selectProject(pr.id)}
+                      >
+                        Activer
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="bubble-code-btn ws-art-del-btn"
+                      disabled={projects.busy}
+                      onClick={() => void projects.removeProject(pr.id)}
+                    >
+                      Suppr.
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="projet-col projet-col-create" aria-label="Création de projet">
+          <form className="projet-create" onSubmit={(e) => void onCreate(e)}>
+            <h3>Nouveau projet</h3>
+            <label>
+              Nom
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="moise.pro, Client X…"
+                required
+              />
+            </label>
+            <label>
+              Type
+              <select
+                value={kind}
+                onChange={(e) => setKind(e.target.value as ProjectKind)}
+              >
+                <option value="pro">Pro (métier)</option>
+                <option value="code">Code (repo)</option>
+              </select>
+            </label>
+            <label>
+              Description
+              <input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Optionnel"
+              />
+            </label>
+            {kind === "code" ? (
+              <>
+                <label>
+                  Racine (optionnel)
+                  <input
+                    value={rootPath}
+                    onChange={(e) => setRootPath(e.target.value)}
+                    placeholder="Vide = dossier + document créés automatiquement"
+                  />
+                </label>
+                <p className="projet-hint">
+                  Sans chemin :{" "}
+                  <code>~/Documents/sindia-projects/…</code> + un document de
+                  démarrage (seul contenu affiché dans l’éditeur).
+                </p>
+                <label>
+                  Stack
+                  <select
+                    value={stack}
+                    onChange={(e) => setStack(e.target.value)}
+                  >
+                    <option value="fullstack">fullstack</option>
+                    <option value="python">python</option>
+                    <option value="react">react</option>
+                  </select>
+                </label>
+              </>
+            ) : (
+              <p className="projet-hint">
+                Projet pro : pas de chemin disque — suivi métier uniquement.
+              </p>
+            )}
+            <button
+              type="submit"
+              className="bubble-code-btn bubble-code-btn-send"
+              disabled={projects.busy || !name.trim()}
+            >
+              Créer et activer
+            </button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}
 
 function NavIcon({
   kind,
 }: {
-  kind: "mem" | "rel" | "doc" | "ws" | "suivi";
+  kind: "mem" | "rel" | "doc" | "ws" | "suivi" | "projet";
 }) {
   if (kind === "mem") {
     return (
@@ -363,6 +625,21 @@ function NavIcon({
       </svg>
     );
   }
+  if (kind === "projet") {
+    return (
+      <svg
+        className="od-icon"
+        style={{ ["--od-icon-size" as string]: "15px" }}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        aria-hidden="true"
+      >
+        <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6H10l2 2h5.5A2.5 2.5 0 0 1 20 10.5v7A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z" />
+      </svg>
+    );
+  }
   return (
     <svg
       className="od-icon"
@@ -383,15 +660,20 @@ function NavIcon({
 
 export function WorkspacePanel(p: Props) {
   const [wsView, setWsView] = useState<WsView>("memoire");
-  const [typeFilter, setTypeFilter] = useState<MemType | "all">("all");
   const [artFilter, setArtFilter] = useState("all");
   const [selectedFactId, setSelectedFactId] = useState<string | null>(null);
   const [selectedRelId, setSelectedRelId] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedArtId, setSelectedArtId] = useState<string | null>(null);
-  const [relPage, setRelPage] = useState<"list" | "graph">("list");
+  const [relPage, setRelPage] = useState<RelPage>("list");
   const [suiviPage, setSuiviPage] = useState<SuiviPage>("relances");
   const [docModalOpen, setDocModalOpen] = useState(false);
+  const [codeModalOpen, setCodeModalOpen] = useState(false);
+  const isCodeProject = (p.projects?.active?.kind || "") === "code";
+
+  useEffect(() => {
+    if (!isCodeProject) setCodeModalOpen(false);
+  }, [isCodeProject]);
   const [docListExpanded, setDocListExpanded] = useState(false);
   const [artListExpanded, setArtListExpanded] = useState(false);
   const [pinnedArt, setPinnedArt] = useState<WorkspaceArtifact | null>(null);
@@ -419,6 +701,13 @@ export function WorkspacePanel(p: Props) {
     setWsView("workspace");
   }, [p.focusNonce, p.focusArtifactId, p.artifacts, pinnedArt]);
 
+  useEffect(() => {
+    if (!p.focusSuiviTriNonce) return;
+    setSuiviPage("tri");
+    setSuiviRefreshKey((k) => k + 1);
+    setWsView("suivi");
+  }, [p.focusSuiviTriNonce]);
+
   function openChannelAlert(alert: ChannelAlert) {
     const art = artifactFromChannelAlert(alert);
     if (!art) return;
@@ -433,10 +722,11 @@ export function WorkspacePanel(p: Props) {
     p.onAskSindia?.(replyPromptForArtifact(art));
   }
 
-  const factItems = useMemo(() => {
-    const all = buildMemoryItems([], p.mem.facts);
-    return all.filter((i) => typeFilter === "all" || i.type === typeFilter);
-  }, [p.mem.facts, typeFilter]);
+  const factProv = p.mem.factsFilter.provenance || "all";
+  const factItems = useMemo(
+    () => buildMemoryItems([], p.mem.facts),
+    [p.mem.facts],
+  );
 
   const relationItems = useMemo(
     () =>
@@ -446,8 +736,16 @@ export function WorkspacePanel(p: Props) {
         subsets: p.mem.subsets,
         instances: p.mem.instances,
         setOps: p.mem.setOps,
+        composes: p.mem.composes,
       }),
-    [p.mem.pairs, p.mem.decls, p.mem.subsets, p.mem.instances, p.mem.setOps],
+    [
+      p.mem.pairs,
+      p.mem.decls,
+      p.mem.subsets,
+      p.mem.instances,
+      p.mem.setOps,
+      p.mem.composes,
+    ],
   );
 
   const filteredArts = useMemo(() => {
@@ -483,9 +781,11 @@ export function WorkspacePanel(p: Props) {
         ? "Relations"
         : wsView === "document"
           ? "Documents"
-          : wsView === "suivi"
-            ? "Suivi"
-            : "Artefacts";
+          : wsView === "projet"
+            ? "Projets"
+            : wsView === "suivi"
+              ? "Suivi"
+              : "Artefacts";
 
   const viewerPath =
     wsView === "memoire"
@@ -496,13 +796,21 @@ export function WorkspacePanel(p: Props) {
           ? p.previewDoc
             ? `docs/${p.previewDoc.filename || p.previewDoc.id}`
             : "Sélectionnez un document"
-          : wsView === "suivi"
-            ? suiviPage === "relances"
-              ? "suivi / relances mail"
-              : "suivi / planification"
-            : selectedArt
-              ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
-              : "Sélectionnez un artefact";
+          : wsView === "projet"
+            ? p.scopeLabel
+              ? `projet / ${p.scopeLabel}`
+              : "projet / hors projet"
+            : wsView === "suivi"
+              ? suiviPage === "relances"
+                ? "suivi / relances mail"
+                : suiviPage === "tri"
+                  ? "suivi / tri mail"
+                  : suiviPage === "outils"
+                    ? "suivi / demandes outils"
+                    : "suivi / planification"
+              : selectedArt
+                ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
+                : "Sélectionnez un artefact";
 
   const viewerBadge =
     wsView === "memoire"
@@ -515,17 +823,27 @@ export function WorkspacePanel(p: Props) {
           ? p.previewDoc
             ? "Document"
             : null
-          : wsView === "suivi"
-            ? suiviPage === "relances"
-              ? "Relances"
-              : "Plans"
-            : selectedArt
-              ? selectedArt.kind === "mail"
-                ? "Mail"
-                : selectedArt.kind === "code"
-                  ? "Code"
-                  : "Texte"
-              : null;
+          : wsView === "projet"
+            ? p.projects?.active
+              ? p.projects.active.kind === "pro"
+                ? "Pro"
+                : "Code"
+              : "Base"
+            : wsView === "suivi"
+              ? suiviPage === "relances"
+                ? "Relances"
+                : suiviPage === "tri"
+                  ? "Tri mail"
+                  : suiviPage === "outils"
+                    ? "Outils"
+                    : "Plans"
+              : selectedArt
+                ? selectedArt.kind === "mail"
+                  ? "Mail"
+                  : selectedArt.kind === "code"
+                    ? "Code"
+                    : "Texte"
+                : null;
 
   return (
     <aside className="panel workspace" aria-label="Workspace">
@@ -551,9 +869,7 @@ export function WorkspacePanel(p: Props) {
             onClick={() => alerts.setOpen((o) => !o)}
           >
             {alerts.unacked > 0 ? (
-              <span className="logo-alert-badge">
-                {alerts.unacked > 9 ? "9+" : alerts.unacked}
-              </span>
+              <span className="logo-alert-badge" aria-hidden="true" />
             ) : null}
           </button>
 
@@ -563,14 +879,27 @@ export function WorkspacePanel(p: Props) {
             >
               <div className="channel-alert-panel-head">
                 <strong>Extérieur</strong>
-                <button
-                  type="button"
-                  className="channel-alert-link"
-                  disabled={alerts.busy || alerts.unacked === 0}
-                  onClick={() => void alerts.handleAckAll()}
-                >
-                  Tout acquitter
-                </button>
+                <span className="channel-alert-head-actions">
+                  {alerts.notifyPermission !== "granted" &&
+                  alerts.notifyPermission !== "unsupported" ? (
+                    <button
+                      type="button"
+                      className="channel-alert-link"
+                      title="Notifications même hors onglet (navigateur ouvert)"
+                      onClick={() => void alerts.enableDesktopNotify()}
+                    >
+                      Activer notifs
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="channel-alert-link"
+                    disabled={alerts.busy || alerts.unacked === 0}
+                    onClick={() => void alerts.handleAckAll()}
+                  >
+                    Tout acquitter
+                  </button>
+                </span>
               </div>
               {alerts.unacked === 0 ? (
                 <p className="channel-alert-empty">Aucune alerte en attente.</p>
@@ -628,6 +957,29 @@ export function WorkspacePanel(p: Props) {
           <div className="brand-name">S.I.N.D.I.A.</div>
           <div className="brand-sub">Symbolique · déterministe</div>
         </div>
+        {isCodeProject ? (
+          <button
+            type="button"
+            className="ws-code-launch"
+            title="Ouvrir l'éditeur Code"
+            onClick={() => setCodeModalOpen(true)}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              aria-hidden="true"
+            >
+              <path d="M8 8 4.5 12 8 16" />
+              <path d="M16 8 19.5 12 16 16" />
+              <path d="M13 6 11 18" />
+            </svg>
+            Éditeur
+          </button>
+        ) : null}
       </header>
 
       <nav className="ws-nav" aria-label="Navigation workspace">
@@ -649,9 +1001,11 @@ export function WorkspacePanel(p: Props) {
 
       <div
         className={`ws-body${
-          wsView === "relation" || wsView === "suivi" || slimRail
-            ? " ws-body-relation"
-            : ""
+          wsView === "projet"
+            ? " ws-body-projet"
+            : wsView === "relation" || wsView === "suivi" || slimRail
+              ? " ws-body-relation"
+              : ""
         }`}
       >
         {wsView === "relation" ? (
@@ -668,6 +1022,20 @@ export function WorkspacePanel(p: Props) {
                 <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
               </svg>
               <span>Liste</span>
+            </button>
+            <button
+              type="button"
+              className="rel-side-btn"
+              aria-pressed={relPage === "validate"}
+              title="À valider"
+              aria-label="Relations à valider"
+              onClick={() => setRelPage("validate")}
+            >
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <path d="M9 11.5 11 13.5 15.5 9" />
+                <rect x="4" y="4" width="16" height="16" rx="2" />
+              </svg>
+              <span>À valider</span>
             </button>
             <button
               type="button"
@@ -690,6 +1058,19 @@ export function WorkspacePanel(p: Props) {
 
         {wsView === "suivi" ? (
           <nav className="rel-side-nav" aria-label="Pages Suivi">
+            <button
+              type="button"
+              className="rel-side-btn"
+              aria-pressed={suiviPage === "tri"}
+              title="Tri mail"
+              aria-label="Tri mail pub / utile"
+              onClick={() => setSuiviPage("tri")}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <path d="M4 6h16M7 12h10M10 18h4" />
+              </svg>
+              <span>Tri mail</span>
+            </button>
             <button
               type="button"
               className="rel-side-btn"
@@ -717,6 +1098,21 @@ export function WorkspacePanel(p: Props) {
                 <path d="M8 3v4M16 3v4M4 10h16" />
               </svg>
               <span>Plans</span>
+            </button>
+            <button
+              type="button"
+              className="rel-side-btn"
+              aria-pressed={suiviPage === "outils"}
+              title="Demandes d'outils"
+              aria-label="Demandes d'outils"
+              onClick={() => setSuiviPage("outils")}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <path d="M14.7 6.3a4 4 0 0 1 0 5.7l-1.4 1.4-5.7-5.7 1.4-1.4a4 4 0 0 1 5.7 0Z" />
+                <path d="m12 12-7.5 7.5" />
+                <path d="m16 8 2-2 2 2-2 2" />
+              </svg>
+              <span>Outils</span>
             </button>
           </nav>
         ) : null}
@@ -796,10 +1192,18 @@ export function WorkspacePanel(p: Props) {
           </nav>
         ) : null}
 
-        {wsView !== "relation" && wsView !== "suivi" && !slimRail ? (
+        {wsView !== "relation" &&
+        wsView !== "suivi" &&
+        wsView !== "projet" &&
+        !slimRail ? (
         <div className="ws-list-pane no-scrollbar">
           <div className="ws-list-head">
-            <span className="ws-list-title">{listTitle}</span>
+            <span className="ws-list-title">
+              {listTitle}
+              {wsView === "workspace" && p.scopeLabel ? (
+                <span className="ws-scope-chip">{p.scopeLabel}</span>
+              ) : null}
+            </span>
             {(wsView === "document" && docSelected) ||
             (wsView === "workspace" && artSelected) ? (
               <button
@@ -818,22 +1222,27 @@ export function WorkspacePanel(p: Props) {
           </div>
 
           {wsView === "memoire" ? (
-            <div
-              className="type-filter"
-              role="toolbar"
-              aria-label="Filtrer les faits"
-            >
-              {MEM_FILTERS.map((f) => (
-                <button
-                  key={f.type}
-                  type="button"
-                  className="chip"
-                  aria-pressed={typeFilter === f.type}
-                  onClick={() => setTypeFilter(f.type)}
+            <div className="type-filter type-filter-select">
+              <label className="ws-fact-select-wrap">
+                <span className="ws-fact-select-label">Filtrer</span>
+                <select
+                  className="ws-fact-select"
+                  value={factProv}
+                  aria-label="Filtrer les faits par source"
+                  onChange={(e) =>
+                    p.mem.setFactsFilter((prev) => ({
+                      ...prev,
+                      provenance: e.target.value,
+                    }))
+                  }
                 >
-                  {f.label}
-                </button>
-              ))}
+                  {MEM_PROV_OPTIONS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
           ) : null}
 
@@ -889,33 +1298,63 @@ export function WorkspacePanel(p: Props) {
                 <p className="ws-empty-list">Aucun document importé.</p>
               ) : (
                 p.documents.map((doc) => (
-                  <button
+                  <div
                     key={doc.id}
-                    type="button"
-                    className="item-btn"
+                    className="item-row"
                     role="option"
                     aria-current={
                       selectedDocId === doc.id || p.previewDoc?.id === doc.id
+                        ? "true"
+                        : undefined
                     }
-                    onClick={() => {
-                      setSelectedDocId(doc.id);
-                      setDocListExpanded(false);
-                      setDocModalOpen(true);
-                      void p.onOpenDoc(doc);
-                    }}
                   >
-                    <span className="item-icon">DOC</span>
-                    <span className="item-meta">
-                      <span className="item-title od-clamp-2">
-                        {doc.title || doc.filename}
+                    <button
+                      type="button"
+                      className="item-btn"
+                      aria-current={
+                        selectedDocId === doc.id || p.previewDoc?.id === doc.id
+                      }
+                      onClick={() => {
+                        setSelectedDocId(doc.id);
+                        setDocListExpanded(false);
+                        setDocModalOpen(true);
+                        void p.onOpenDoc(doc);
+                      }}
+                    >
+                      <span className="item-icon">DOC</span>
+                      <span className="item-meta">
+                        <span className="item-title od-clamp-2">
+                          {doc.title || doc.filename}
+                        </span>
+                        <span className="item-sub od-truncate">
+                          {[
+                            formatBytes(doc.byte_size),
+                            formatDateFr(doc.created_at),
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
                       </span>
-                      <span className="item-sub od-truncate">
-                        {[formatBytes(doc.byte_size), formatDateFr(doc.created_at)]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    </span>
-                  </button>
+                    </button>
+                    {p.onRemoveDoc ? (
+                      <button
+                        type="button"
+                        className="item-del"
+                        title="Supprimer le document"
+                        aria-label={`Supprimer ${doc.title || doc.filename}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          p.onRemoveDoc?.(doc.id);
+                          if (selectedDocId === doc.id) {
+                            setSelectedDocId(null);
+                            setDocModalOpen(false);
+                          }
+                        }}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </div>
                 ))
               )
             ) : null}
@@ -928,25 +1367,52 @@ export function WorkspacePanel(p: Props) {
                 </p>
               ) : (
                 filteredArts.map((art) => (
-                  <button
+                  <div
                     key={art.id}
-                    type="button"
-                    className="item-btn"
+                    className="item-row"
                     role="option"
-                    aria-current={(selectedArtId || selectedArt?.id) === art.id}
-                    onClick={() => {
-                      setSelectedArtId(art.id);
-                      setArtListExpanded(false);
-                    }}
+                    aria-current={
+                      (selectedArtId || selectedArt?.id) === art.id
+                        ? "true"
+                        : undefined
+                    }
                   >
-                    <span className="item-icon">{art.short}</span>
-                    <span className="item-meta">
-                      <span className="item-title od-clamp-2">{art.title}</span>
-                      <span className="item-sub od-truncate">
-                        {art.lang} · {art.kind}
+                    <button
+                      type="button"
+                      className="item-btn"
+                      aria-current={
+                        (selectedArtId || selectedArt?.id) === art.id
+                      }
+                      onClick={() => {
+                        setSelectedArtId(art.id);
+                        setArtListExpanded(false);
+                      }}
+                    >
+                      <span className="item-icon">{art.short}</span>
+                      <span className="item-meta">
+                        <span className="item-title od-clamp-2">{art.title}</span>
+                        <span className="item-sub od-truncate">
+                          {art.lang} · {art.kind}
+                        </span>
                       </span>
-                    </span>
-                  </button>
+                    </button>
+                    {p.onRemoveArtifact ? (
+                      <button
+                        type="button"
+                        className="item-del"
+                        title="Supprimer du Workspace"
+                        aria-label={`Supprimer ${art.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          p.onRemoveArtifact?.(art.id);
+                          if (selectedArtId === art.id) setSelectedArtId(null);
+                          if (pinnedArt?.id === art.id) setPinnedArt(null);
+                        }}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </div>
                 ))
               )
             ) : null}
@@ -960,7 +1426,9 @@ export function WorkspacePanel(p: Props) {
               {wsView === "relation"
                 ? relPage === "list"
                   ? "relations / liste"
-                  : "relations / graphe 3D"
+                  : relPage === "validate"
+                    ? "relations / à valider"
+                    : "relations / graphe 3D"
                 : viewerPath}
             </span>
             {wsView === "document" && p.previewDoc ? (
@@ -973,17 +1441,38 @@ export function WorkspacePanel(p: Props) {
               </button>
             ) : wsView === "relation" ? (
               <span className="viewer-badge">
-                {relPage === "list" ? "Liste" : "Graphe"}
+                {relPage === "list"
+                  ? "Liste"
+                  : relPage === "validate"
+                    ? "À valider"
+                    : "Graphe"}
               </span>
             ) : wsView === "suivi" ? (
               <span className="viewer-badge">
-                {suiviPage === "relances" ? "Relances" : "Plans"}
+                {suiviPage === "relances"
+                  ? "Relances"
+                  : suiviPage === "tri"
+                    ? "Tri mail"
+                    : "Plans"}
               </span>
+            ) : wsView === "projet" ? (
+              <span className="viewer-badge">{viewerBadge || "Projet"}</span>
             ) : viewerBadge ? (
               <span className="viewer-badge">{viewerBadge}</span>
             ) : null}
           </div>
           <div className="viewer-content no-scrollbar">
+            {wsView === "projet" ? (
+              p.projects ? (
+                <ProjectsPage projects={p.projects} />
+              ) : (
+                <div className="viewer-empty">
+                  <strong>Projets indisponibles</strong>
+                  <span>Rechargez l’application.</span>
+                </div>
+              )
+            ) : null}
+
             {wsView === "memoire" ? (
               selectedFact?.fact ? (
                 <FactViewer fact={selectedFact.fact} />
@@ -1002,6 +1491,10 @@ export function WorkspacePanel(p: Props) {
                   selectedId={selectedRelId || selectedRel?.id || null}
                   onSelect={setSelectedRelId}
                 />
+              ) : relPage === "validate" ? (
+                <div className="suivi-embed no-scrollbar">
+                  <RelationsCandidates mem={p.mem} />
+                </div>
               ) : (
                 <RelationGraphPage mem={p.mem} />
               )
@@ -1042,6 +1535,17 @@ export function WorkspacePanel(p: Props) {
                     setSuiviRefreshKey((k) => k + 1);
                     setWsView("suivi");
                   }}
+                  onRemove={
+                    p.onRemoveArtifact
+                      ? () => {
+                          p.onRemoveArtifact?.(selectedArt.id);
+                          setSelectedArtId(null);
+                          if (pinnedArt?.id === selectedArt.id) {
+                            setPinnedArt(null);
+                          }
+                        }
+                      : undefined
+                  }
                 />
               ) : (
                 <div className="viewer-empty">
@@ -1058,6 +1562,10 @@ export function WorkspacePanel(p: Props) {
               <div className="suivi-embed no-scrollbar">
                 {suiviPage === "relances" ? (
                   <MailFollowPanel refreshKey={suiviRefreshKey} />
+                ) : suiviPage === "tri" ? (
+                  <MailTriagePanel refreshKey={suiviRefreshKey} />
+                ) : suiviPage === "outils" ? (
+                  <ToolRequestsPanel />
                 ) : (
                   <WorldPlansPanel />
                 )}
@@ -1072,6 +1580,13 @@ export function WorkspacePanel(p: Props) {
           doc={p.previewDoc}
           fileSrc={documentFileUrl(p.previewDoc.id)}
           onClose={() => setDocModalOpen(false)}
+        />
+      ) : null}
+
+      {codeModalOpen && isCodeProject ? (
+        <CodeEditorModal
+          projects={p.projects}
+          onClose={() => setCodeModalOpen(false)}
         />
       ) : null}
     </aside>

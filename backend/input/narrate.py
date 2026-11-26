@@ -16,7 +16,6 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from input.models import client_for
 from input.persona import PERSONA_PROMPT
 
 NARRATE_SYSTEM = """
@@ -248,6 +247,34 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         if rel == "situe_dan":
             return f"Je ne peux pas déduire de localisation de {left} vers {right}."
         return f"Je ne peux pas déduire de relation « {rel} » entre {left} et {right}."
+
+    if task == "common_sets":
+        left = result.get("left_el") or "?"
+        right = result.get("right_el") or "?"
+        if result.get("same_element"):
+            return f"{left} et {right} désignent le même symbole."
+        specific = result.get("specific") or []
+        common = result.get("common") or []
+        pairs = result.get("pairs") or []
+        if not common:
+            extra = ""
+            if pairs:
+                rels = ", ".join(f"« {p[0]} »" for p in pairs[:3])
+                extra = f" En revanche, paire(s) directe(s) : {rels}."
+            return (
+                f"Dans le graphe, aucun ensemble commun entre {left} et {right}."
+                f"{extra}"
+            )
+        top = ", ".join(specific[:5]) if specific else ", ".join(common[:5])
+        more = ""
+        if len(common) > len(specific) and specific:
+            rest = [c for c in common if c not in specific][:4]
+            if rest:
+                more = f" Ancêtres plus larges : {', '.join(rest)}."
+        return (
+            f"Premier(s) ensemble(s) commun(s) entre {left} et {right} : {top}."
+            f"{more}"
+        )
 
     if task == "drive_list":
         if not data:
@@ -652,6 +679,7 @@ TEMPLATE_TOOLS = {
     "journal_causal",
     "world_simulate",
     "deduce_pair",
+    "common_sets",
 }
 
 
@@ -765,7 +793,6 @@ def narrate(
     if task in ASSERT_TOOLS:
         return _assert_reply(task, result)
 
-    client, model = client_for("chitchat")
     payload = {
         "outil": task,
         "ok": bool(result.get("ok")),
@@ -776,22 +803,27 @@ def narrate(
     # Recall : timeout court — si Ollama est saturé, repli template
     timeout = 45.0 if task == "recall_memory" else 90.0
     try:
-        r = client.chat.completions.create(
-            model=model,
-            temperature=temp,
-            timeout=timeout,
-            messages=[
-                {"role": "system", "content": PERSONA_PROMPT},
-                {"role": "system", "content": NARRATE_SYSTEM},
-                {
-                    "role": "system",
-                    "content": "Résultat outil (JSON) :\n"
-                    + json.dumps(payload, ensure_ascii=False, default=str),
-                },
-                {"role": "user", "content": user_message},
-            ],
+        from input.ollama_chat import ollama_chat
+
+        text = (
+            ollama_chat(
+                [
+                    {"role": "system", "content": PERSONA_PROMPT},
+                    {"role": "system", "content": NARRATE_SYSTEM},
+                    {
+                        "role": "system",
+                        "content": "Résultat outil (JSON) :\n"
+                        + json.dumps(payload, ensure_ascii=False, default=str),
+                    },
+                    {"role": "user", "content": user_message},
+                ],
+                role="chitchat",
+                temperature=temp,
+                think=False,
+                timeout=timeout,
+            ).strip()
+            or "…"
         )
-        text = (r.choices[0].message.content or "").strip() or "…"
         if task is None:
             return text
         return _verify_facts(text, task, result, user_message)

@@ -56,6 +56,22 @@ _FILL_RE = re.compile(
     r"(?i)\b(remplis?\s+les\s+relations|extrais?\s+les\s+(?:ensembles|relations)|"
     r"mets?\s+[àa]\s+jour\s+le\s+graphe|alimente\s+le\s+graphe)\b"
 )
+# Ensemble commun / relation entre A et B (graphe symbolique)
+_COMMON_SET_RE = re.compile(
+    r"(?i)(?:premier\s+|premi[eè]re\s+)?(?:ensemble|set)\s+commun\w*"
+    r"\s+(?:entre|de)\s+(.+?)\s+et\s+(.+?)(?:\s*\?|$)"
+)
+_RELATION_ENTRE_RE = re.compile(
+    r"(?i)(?:quelle\s+)?relations?\s+"
+    r"(?:y\s+a[- ]t[- ]il\s+)?"
+    r"(?:entre|de)\s+(.+?)\s+et\s+(.+?)(?:\s*\?|$)"
+)
+_GRAPH_NOISE_RE = re.compile(
+    r"(?i)\s*(?:dans\s+(?:ton|le)\s+graph(?:he)?(?:\s+de\s+relations?)?"
+    r"|en\s+te\s+basant\s+sur.{0,40}"
+    r"|sur\s+(?:les\s+)?relations?\s+que\s+tu\s+connais"
+    r"|d['’]apr[eè]s\s+(?:ton|le)\s+graph(?:he)?)\s*"
+)
 _CREATE_FILE_RE = re.compile(
     r"(?i)\b(?:"
     r"cr[ée](?:[ée]z?|er|[ée])\s+(?:moi\s+)?(?:un\s+|le\s+|nouveau\s+)?"
@@ -74,6 +90,19 @@ _CREATE_FILE_PATH_RE = re.compile(
     r"[\w./\-]+\.(?:py|txt|md|json|ts|tsx|js|jsx|css|html|csv|sh|yml|yaml|toml))"
 )
 _READ_FILE_RE = re.compile(r"(?i)\b(lis|ouvre|affiche)\s+(?:le\s+|la\s+)?fichier\b")
+_READ_PDF_INVOICE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"(?:lis|ouvre|affiche|extrais?|parse)\s+(?:moi\s+)?(?:la\s+|le\s+|une?\s+)?"
+    r"(?:facture|invoice)\b"
+    r"|"
+    r"facture\s+(?:pdf|PDF)\b"
+    r"|"
+    r"(?:lis|ouvre)\s+(?:le\s+)?(?:pdf|PDF)\s+(?:de\s+)?(?:la\s+)?facture\b"
+    r")"
+)
+_PDF_PATH_RE = re.compile(
+    r"(?i)(~/[\w./\-]+\.pdf|/[\w./\-]+\.pdf|[\w./\-]+\.pdf)"
+)
 _LIST_FILES_RE = re.compile(r"(?i)\b(liste|liste-moi|lister)\s+(?:les\s+fichiers|le\s+dossier|mon\s+dossier|le\s+contenu)")
 # « tous les X sont Y sauf Z » → règle avec exception
 _RULE_SAUFA_ALL_RE = re.compile(
@@ -195,9 +224,63 @@ def spatial_pair(msg: str) -> tuple[str, str] | None:
     return None
 
 
+def _clean_common_entity(raw: str) -> str:
+    t = _GRAPH_NOISE_RE.sub(" ", raw or "")
+    t = re.sub(
+        r"(?i)\b(la\s+relation|leur\s+relation|une\s+relation|des\s+relations|"
+        r"le\s+premier|la\s+premi[eè]re|ensemble\s+commun|set\s+commun)\b",
+        " ",
+        t,
+    )
+    return singularize(_strip_deduce_noise(t)).strip(" ?.,;:«»\"'")
+
+
+def catch_common_set(message: str) -> tuple[str, dict] | None:
+    """COMMON_SET si « ensemble commun / relation entre A et B » est ancré."""
+    msg = (message or "").strip()
+    if not msg:
+        return None
+    # Évite de voler FILL_RELATIONS explicite
+    if _FILL_RE.search(msg) and not re.search(
+        r"(?i)\b(ensemble\s+commun|relation\s+entre)\b", msg
+    ):
+        return None
+    m = _COMMON_SET_RE.search(msg) or _RELATION_ENTRE_RE.search(msg)
+    if not m:
+        # Variante « quelle relation … mozart et einstein … graph »
+        m2 = re.search(
+            r"(?i)\b(?:relation|lien)\b.{0,40}?\b([A-Za-zÀ-ÖØ-öø-ÿ][\w\-']{1,40})"
+            r"\s+et\s+([A-Za-zÀ-ÖØ-öø-ÿ][\w\-']{1,40})\b",
+            msg,
+        )
+        if not m2:
+            return None
+        left, right = _clean_common_entity(m2.group(1)), _clean_common_entity(m2.group(2))
+    else:
+        left, right = _clean_common_entity(m.group(1)), _clean_common_entity(m.group(2))
+    if not left or not right or left == right:
+        return None
+    if left.lower().startswith(_INTERROGATIVES) or right.lower().startswith(_INTERROGATIVES):
+        return None
+    return "COMMON_SET", _nulled(left_el=left, right_el=right)
+
+
 def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]:
     out = dict(payload)
     msg = message or ""
+
+    # Ensemble commun / relation entre A et B → avant FILL / DEDUCE foireux
+    caught = catch_common_set(msg)
+    if caught and intent in {
+        "CHITCHAT",
+        "DEDUCE",
+        "DEDUCE_PAIR",
+        "FILL_RELATIONS",
+        "RECALL",
+        "SEARCH_WEB",
+        "QUANT_QUERY",
+    }:
+        return caught
 
     # Négation hallucinée : le parseur a la main lourde sous charge — une
     # ASSERT_*_NÉGATIVE sans marque de négation repasse par le chemin copule.
@@ -249,6 +332,31 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
                         out["query"] = None
                         out["content"] = None
 
+    # Rename / attach / objet mail — avant REMEMBER qui volerait le message
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL", "TRANCHER"}:
+        m_ren = re.search(
+            r"(?i)^\s*(?:renomm(?:e|er|ez)|change(?:r)?\s+(?:le\s+)?titre)"
+            r"(?:\s+(?:de\s+)?(?:cette|la)\s+(?:conversation|discussion))?"
+            r"\s+(?:en|:)\s*[«\"']?(.+?)[»\"']?\s*$",
+            msg.strip(),
+        )
+        if m_ren:
+            title = m_ren.group(1).strip().rstrip(".")
+            if title:
+                out["title"] = title
+                return "RENAME_CONVERSATION", out
+        if re.search(
+            r"(?i)\b(?:ajoute|mets?|rattache|assigne)\b.{0,40}\b"
+            r"(?:conversation|discussion)\b.{0,40}\bprojet\b",
+            msg,
+        ):
+            return "ATTACH_CONVERSATION", out
+        if re.search(
+            r"(?i)\b(?:objet|sujet)(?:\s+du\s+mail)?\s*(?:est\b|:|\ben\b)",
+            msg,
+        ):
+            return "DRAFT_MAIL", out
+
     if _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
         intent = "REMEMBER"
         if not out.get("content"):
@@ -288,6 +396,15 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
             pm = _CREATE_FILE_PATH_RE.search(msg)
             if pm:
                 out["path"] = pm.group(1)
+    elif _READ_PDF_INVOICE_RE.search(msg) and intent in {
+        "CHITCHAT", "READ_DOCUMENT", "READ_LOCAL_FILE", "RECALL",
+    }:
+        intent = "READ_PDF_INVOICE"
+        if not out.get("path") and not out.get("query"):
+            pm = _PDF_PATH_RE.search(msg)
+            if pm:
+                out["path"] = pm.group(1)
+                out["query"] = pm.group(1)
     elif _READ_FILE_RE.search(msg) and intent in {"CHITCHAT", "READ_DOCUMENT", "RECALL"}:
         intent = "READ_LOCAL_FILE"
     elif _LIST_FILES_RE.search(msg) and intent in {"CHITCHAT", "LIST_DOCUMENTS", "RECALL"}:
@@ -604,8 +721,35 @@ _FAST_RECALL_RE = re.compile(
     r"(?i)^(?:\s*"
     r"qu['’]as[- ]tu\s+(?:retenu|observ\w+|fait|appris)\b|"
     r"qu['’]est[- ]ce\s+que\s+tu\s+(?:as\s+(?:retenu|observ\w+|fait|appris)|sais)\b|"
-    r"où\s+(?:est[- ]ce\s+que\s+)?j['’]?\s*habite\b"
+    r"où\s+(?:est[- ]ce\s+que\s+)?j['’]?\s*habite\b|"
+    r"rappelle[- ]moi\b|"
+    r"tu\s+te\s+souviens\b|"
+    r"c['’]était\s+quoi\b|"
+    r"qu['’]est[- ]ce\s+que\s+tu\s+(?:connais|retiens)\s+(?:sur|de)\b|"
+    r"quel(?:le)?\s+(?:est|sont)\s+mes?\b"
     r")"
+)
+
+_FAST_WEATHER_RE = re.compile(
+    r"(?i)^\s*(?:m[eé]t[eé]o|weather)\b(?:\s+.+)?\s*\??\s*$"
+    r"|^\s*(?:quel\s+temps|il\s+fait\s+quel\s+temps)\b"
+)
+
+_FAST_SYSTEM_RE = re.compile(
+    r"(?i)\b(?:charge\s+(?:de\s+)?(?:ma\s+|la\s+)?machine|"
+    r"(?:stats?|statistiques?)\s+(?:syst[eè]me|machine|pc)|"
+    r"\bCPU\b.*\bRAM\b|\bRAM\b.*\bCPU\b|"
+    r"utilisation\s+(?:du\s+)?(?:cpu|processeur|m[eé]moire|ram)|"
+    r"combien\s+(?:de\s+)?(?:ram|m[eé]moire)\b|"
+    r"[eé]tat\s+(?:de\s+)?(?:ma\s+|la\s+)?machine)\b"
+)
+
+_FAST_MAIL_LIST_RE = re.compile(
+    r"(?i)^\s*(?:(?:montre|affiche|lis|liste|voir|check(?:e)?)\s+)?"
+    r"(?:mes\s+)?(?:derniers?\s+)?(?:mails?|e-?mails?|courriels?)\b"
+    r"(?:\s+(?:r[eé]cents?|non\s+lus?|du\s+jour))?\s*\??\s*$"
+    r"|^\s*(?:des?\s+mails?\s+(?:de|pour)\s+\w+)\s*\??\s*$"
+    r"|^\s*(?:ma\s+)?bo[iî]te\s+(?:mail|r[eé]ception)\s*\??\s*$"
 )
 
 
@@ -637,16 +781,26 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         return "JOURNAL_CAUSAL", _nulled()
 
     # Organisation — agenda
-    if re.match(
-        r"(?i)^\s*(?:qu['’]est[- ]ce\s+que\s+j['’]ai|"
-        r"montre[- ]moi\s+(?:mon\s+)?agenda|"
-        r"(?:liste|voir)\s+(?:mon\s+)?agenda|"
-        r"mes\s+(?:rdv|rendez[- ]vous|cr[eé]neaux)|"
-        r"aujourd['’]hui\s+dans\s+l['’]agenda|"
-        r"cette\s+semaine\s+(?:dans\s+l['’]agenda|pour\s+moi))\b",
-        msg,
-    ) or re.match(r"(?i)^\s*(?:mon\s+)?agenda\s*\??\s*$", msg):
+    if (
+        re.match(
+            r"(?i)^\s*(?:qu['’]est[- ]ce\s+que\s+j['’]ai|"
+            r"montre[- ]moi\s+(?:mon\s+)?agenda|"
+            r"(?:ouvre|ouvrir|liste|voir|affiche|consulte)\s+(?:mon\s+|le\s+|l['’])?agenda|"
+            r"mes\s+(?:rdv|rendez[- ]vous|cr[eé]neaux|prochains?\s+rdv)|"
+            r"aujourd['’]hui\s+dans\s+l['’]agenda|"
+            r"(?:demain|cette\s+semaine)\s+(?:dans\s+l['’]agenda|pour\s+moi)|"
+            r"agenda\s+(?:du\s+jour|de\s+la\s+semaine|demain))\b",
+            msg,
+        )
+        or re.match(r"(?i)^\s*(?:mon\s+|le\s+|l['’])?agenda\s*\??\s*$", msg)
+        or re.match(
+            r"(?i)^\s*(?:mes\s+)?(?:prochains?\s+)?(?:rdv|rendez[- ]vous)\s*\??\s*$",
+            msg,
+        )
+    ):
         days = 7 if re.search(r"(?i)semaine", msg) else 1
+        if re.search(r"(?i)\bdemain\b", msg):
+            days = 2
         return "LIST_AGENDA", _nulled(days=days, content=msg, query=None)
 
     if re.match(
@@ -671,9 +825,64 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             title=title[:120], start=start, minutes=60, content=msg, query=None
         )
 
+    # Mails — lecture seule (avant triage qui est plus spécifique)
+    if _FAST_MAIL_LIST_RE.search(msg) and not re.search(
+        r"(?i)\b(?:tri(?:er|e)?|classifie|s[eé]pare|relance|r[eé]dige|"
+        r"[eé]cris|envoie|envoyer|prospect)\b",
+        msg,
+    ):
+        return "LIST_MAIL", _nulled(content=msg, query=msg, max_results=8)
+
+    # Météo
+    if _FAST_WEATHER_RE.search(msg):
+        q = re.sub(
+            r"(?i)^\s*(?:m[eé]t[eé]o|weather)\s*(?:[àa]|de|pour|sur)?\s*",
+            "",
+            msg,
+        ).strip(" ?.") or msg
+        return "WEATHER_FREE", _nulled(query=q[:120], content=msg)
+
+    # Stats machine
+    if _FAST_SYSTEM_RE.search(msg):
+        return "SYSTEM_STATS", _nulled(content=msg, query=None)
+
+    # Recherche web ancrée
+    m_search = _SEARCH_RE.match(msg)
+    if m_search:
+        return "SEARCH_WEB", _nulled(query=m_search.group(1).strip()[:300], content=msg)
+
+    # Lecture d'une URL explicite
+    m_url = re.search(r"(?i)(https?://\S+)", msg)
+    if m_url and re.search(
+        r"(?i)\b(?:lis|lire|ouvre|ouvrir|affiche|consulte|charge)\b", msg
+    ):
+        url = m_url.group(1).rstrip(").,;]")
+        return "READ_PAGE", _nulled(url=url, content=msg, query=None)
+
+    # Fichiers locaux / facture PDF
+    if _READ_PDF_INVOICE_RE.search(msg):
+        out = _nulled(content=msg, query=None)
+        pm = _PDF_PATH_RE.search(msg)
+        if pm:
+            out["path"] = pm.group(1)
+            out["query"] = pm.group(1)
+        return "READ_PDF_INVOICE", out
+    if _LIST_FILES_RE.search(msg):
+        return "LIST_FILES", _nulled(content=msg, query=None)
+    if _READ_FILE_RE.search(msg):
+        out = _nulled(content=msg, text=msg, query=None)
+        pm = _CREATE_FILE_PATH_RE.search(msg)
+        if pm:
+            out["path"] = pm.group(1)
+        return "READ_LOCAL_FILE", out
+
+    # Remplir le graphe depuis un texte
+    if _FILL_RE.search(msg):
+        return "FILL_RELATIONS", _nulled(content=msg, query=None)
+
     # Triage inbox pub / utiles (boucle HITL)
     if re.search(
-        r"(?i)\b(?:tri(?:er|e)?\s+(?:mes\s+)?mails?|"
+        r"(?i)\b(?:tri(?:er|e|age)?\s+(?:mes\s+)?mails?|"
         r"mails?\s+(?:pub(?:licitaires?)?|promo)|"
         r"s[eé]pare(?:r)?\s+(?:les\s+)?(?:pubs?|publicit[eé]s?)|"
         r"classifie(?:r)?\s+(?:mes\s+)?mails?|"
@@ -699,6 +908,34 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         msg,
     ):
         return "CONFIRM_MAIL", _nulled(content=msg, query=None)
+
+    # Renommage discussion (avant REMEMBER / TRANCHER qui voleraient le message)
+    m_ren = re.search(
+        r"(?i)^\s*(?:renomm(?:e|er|ez)|change(?:r)?\s+(?:le\s+)?titre)"
+        r"(?:\s+(?:de\s+)?(?:cette|la)\s+(?:conversation|discussion))?"
+        r"\s+(?:en|:)\s*[«\"']?(.+?)[»\"']?\s*$",
+        msg.strip(),
+    )
+    if m_ren:
+        title = m_ren.group(1).strip().rstrip(".")
+        if title:
+            return "RENAME_CONVERSATION", _nulled(title=title, content=msg, text=msg)
+
+    # Rattacher la conversation au projet actif
+    if re.search(
+        r"(?i)\b(?:ajoute|mets?|rattache|assigne)\b.{0,40}\b"
+        r"(?:conversation|discussion)\b.{0,40}\bprojet\b"
+        r"|\bau\s+projet\s+actif\b",
+        msg,
+    ):
+        return "ATTACH_CONVERSATION", _nulled(content=msg, text=msg, query=None)
+
+    # Correction d'objet mail (miroir du destinataire)
+    if re.search(
+        r"(?i)\b(?:objet|sujet)(?:\s+du\s+mail)?\s*(?:est\b|:|\ben\b)",
+        msg,
+    ):
+        return "DRAFT_MAIL", _nulled(content=msg, text=msg, query=None)
 
     # Correction d'adresse sur brouillon existant
     if re.search(
@@ -797,8 +1034,9 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             return "TRANCHER", _nulled(content=msg, query=None, mode="retire")
 
     # Création / écriture de fichier — sans LLM (évite JSON cassé du parse)
+    # Ne PAS mettre content=msg : ce serait collé tel quel comme corps du fichier.
     if _CREATE_FILE_RE.search(msg):
-        out = _nulled(content=msg, text=msg, query=None)
+        out = _nulled(text=msg, query=None)
         pm = _CREATE_FILE_PATH_RE.search(msg)
         if pm:
             out["path"] = pm.group(1)
@@ -819,6 +1057,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     # « où est-ce que j habite ? ») → RECALL requête = message entier.
     if _FAST_RECALL_RE.match(msg):
         return "RECALL", _nulled(query=msg)
+
+    # Ensemble commun / relation entre A et B (graphe)
+    caught = catch_common_set(msg)
+    if caught:
+        return caught
 
     # Question de déduction (plurielle ou « est un »), jamais une croyance.
     if msg.rstrip().endswith("?"):

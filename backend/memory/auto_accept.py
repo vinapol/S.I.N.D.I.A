@@ -26,6 +26,9 @@ CAUSAL_MIN_TAUX = float(os.getenv("HITL_AUTO_CAUSAL_MIN_TAUX", "0.85"))
 
 _GENERALIZE_RE = re.compile(r"^consolidation:generalize:(\d+)$")
 
+# Ne jamais auto-promouvoir le bruit AST exploration → graphe
+AST_PAIR_RELS = frozenset({"definit_fonction", "definit_methode", "importe"})
+
 
 def status() -> dict[str, Any]:
     return {
@@ -35,6 +38,7 @@ def status() -> dict[str, Any]:
         "min_source": MIN_SOURCE,
         "causal_min_occ": CAUSAL_MIN_OCC,
         "causal_min_taux": CAUSAL_MIN_TAUX,
+        "blocked_ast_rels": sorted(AST_PAIR_RELS),
     }
 
 
@@ -77,6 +81,9 @@ def _never_rejected_causal(conn, user_id: str, metrique_a: str, metrique_b: str)
 def eligible_relation(cand: dict, *, source_confiance: float | None = None) -> bool:
     """Test pur (sans I/O) — utile aux tests unitaires."""
     if not ACTIVE:
+        return False
+    rel = (cand.get("rel") or "").strip().casefold()
+    if rel in AST_PAIR_RELS:
         return False
     support = int(cand.get("support") or 1)
     support = max(support, support_from_source(cand.get("source"), support))
@@ -136,7 +143,11 @@ def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
         probe = {
             "support": cand.get("support") or 1,
             "source": cand.get("source"),
+            "rel": cand.get("rel") or "",
+            "kind": cand.get("kind") or "",
         }
+        if (probe["rel"] or "").strip().casefold() in AST_PAIR_RELS:
+            return {"ok": True, "accepted": False, "reason": "ast_noise"}
         if not eligible_relation(probe, source_confiance=conf):
             return {
                 "ok": True,

@@ -6,8 +6,9 @@ import os
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from datetime import datetime
 
@@ -75,6 +76,25 @@ async def _lifespan(app: FastAPI):
     exploration_scheduler.start()
     # Phase 10 : consolidation (« sommeil »)
     consolidation_scheduler.start()
+    # Phase 5 puissance : règles causales manuelles (pas de CAUSAL_LEARN)
+    try:
+        import os as _os
+
+        if _os.getenv("CAUSAL_MANUAL_SEED", "1").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            from causality.manual_rules import seed_manual_rules
+
+            seeded = seed_manual_rules()
+            print(
+                f"[causal] manual seed created={seeded.get('created')} "
+                f"skipped={seeded.get('skipped')} errors={seeded.get('errors')}"
+            )
+    except Exception as exc:
+        print(f"[causal] manual seed impossible : {exc}")
     yield
     consolidation_scheduler.stop()
     exploration_scheduler.stop()
@@ -117,6 +137,26 @@ from auth.middleware import AuthMiddleware  # noqa: E402
 app.add_middleware(AuthMiddleware)
 
 
+@app.exception_handler(Exception)
+async def _unhandled_exception(request: Request, exc: Exception):
+    """Jamais de crash worker nu : réponse JSON + log."""
+    if isinstance(exc, StarletteHTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"ok": False, "detail": exc.detail},
+        )
+    print(f"[error] {request.method} {request.url.path}: {exc!r}")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "ok": False,
+            "error": "internal_error",
+            "detail": str(exc)[:300],
+            "path": request.url.path,
+        },
+    )
+
+
 class ChatRequest(BaseModel):
     message: str
     user_id: str = Field(default="moise")
@@ -137,6 +177,12 @@ class SessionCreate(BaseModel):
     user_id: str = Field(default="moise")
     title: str | None = None
     project_id: str | None = None
+
+
+class SessionUpdate(BaseModel):
+    title: str | None = None
+    project_id: str | None = None
+    clear_project: bool = False
 
 
 class FactCreate(BaseModel):
@@ -344,6 +390,46 @@ def auth_change_password(body: AuthPasswordBody, request: Request):
 def chat(body: ChatRequest):
     # Pas d'ensure ici : une conversation vide ne doit pas apparaître
     # tant qu'aucun tour n'est enregistré (append_turn s'en charge).
+    try:
+        return _chat_impl(body)
+    except Exception as exc:
+        # Réponse exploitable même si parse/dispatch/DB plantent
+        print(f"[chat] échec : {exc!r}")
+        err_reply = (
+            "Désolé, une erreur interne est survenue. "
+            "Réessaie dans un instant — le backend reste disponible."
+        )
+        try:
+            append_turn(
+                body.session_id,
+                "user",
+                body.message,
+                intent="ERROR",
+                user_id=body.user_id,
+                project_id=body.project_id,
+            )
+            append_turn(
+                body.session_id,
+                "assistant",
+                err_reply,
+                intent="ERROR",
+                user_id=body.user_id,
+                project_id=body.project_id,
+            )
+        except Exception:
+            pass
+        return {
+            "ok": False,
+            "intent": "ERROR",
+            "payload": {"user_id": body.user_id},
+            "session_id": body.session_id,
+            "audio_url": None,
+            "error": str(exc)[:300],
+            "result": {"ok": False, "reply": err_reply, "error": str(exc)[:200]},
+        }
+
+
+def _chat_impl(body: ChatRequest) -> dict:
     from session import store as session_store
     from session.projects import context_for_chat
 
@@ -363,6 +449,13 @@ def chat(body: ChatRequest):
     if not parsed.get("ok"):
         return {"ok": False, "stage": "input", **parsed}
 
+    # session_id + project_id toujours dans le payload (rename / attach / mail)
+    payload = dict(parsed.get("payload") or {})
+    payload["session_id"] = body.session_id
+    if project_id:
+        payload["project_id"] = project_id
+    parsed["payload"] = payload
+
     # Contexte projet injecté dans l'historique pour le dispatch / recall
     hist_for_dispatch = list(history or [])
     ctx = context_for_chat(body.user_id, project_id=project_id)
@@ -371,23 +464,26 @@ def chat(body: ChatRequest):
             {"role": "system", "content": ctx},
             *hist_for_dispatch,
         ]
-        payload = parsed.get("payload") or {}
-        if isinstance(payload, dict) and project_id:
-            payload = {**payload, "project_id": project_id}
-            parsed["payload"] = payload
 
-    result = dispatch(
-        parsed["intent"],
-        parsed["payload"],
-        body.message,
-        history=hist_for_dispatch,
-    )
+    try:
+        result = dispatch(
+            parsed["intent"],
+            parsed["payload"],
+            body.message,
+            history=hist_for_dispatch,
+        )
+    except Exception as exc:
+        result = {
+            "ok": False,
+            "reply": f"Action interrompue : {exc}",
+            "error": str(exc),
+        }
 
     reply = result.get("reply") or result.get("message") or ""
     conv_title = None
     if title_fut is not None:
         try:
-            conv_title = title_fut.result(timeout=15)
+            conv_title = title_fut.result(timeout=3)
         except Exception:
             from session.title_gen import fallback_title
 
@@ -415,9 +511,12 @@ def chat(body: ChatRequest):
     # Voix : uniquement si demandé, phrase valide, jamais le JSON brut
     audio_url = None
     if body.voice and reply and result.get("ok"):
-        spoken = speak(str(reply))
-        if spoken.get("ok"):
-            audio_url = spoken.get("audio_url")
+        try:
+            spoken = speak(str(reply))
+            if spoken.get("ok"):
+                audio_url = spoken.get("audio_url")
+        except Exception:
+            audio_url = None
 
     return {
         "ok": result.get("ok", False),
@@ -467,6 +566,99 @@ def files_write(body: FileWriteBody):
         content=body.content,
         append=body.append,
     )
+
+
+class FileReadBody(BaseModel):
+    user_id: str = Field(default="moise")
+    path: str
+    max_chars: int = 0
+
+
+@app.post("/files/read")
+def files_read(body: FileReadBody):
+    from tools.file_ops import read_local_file
+
+    return read_local_file(
+        user_id=body.user_id,
+        path=body.path,
+        max_chars=body.max_chars or 0,
+    )
+
+
+class FileListBody(BaseModel):
+    user_id: str = Field(default="moise")
+    path: str | None = None
+    max_entries: int = 400
+    max_depth: int = 6
+
+
+@app.post("/files/list")
+def files_list(body: FileListBody):
+    """Arborescence projet pour l'éditeur Code."""
+    from tools.file_ops import list_project_tree
+
+    return list_project_tree(
+        body.user_id,
+        path=body.path,
+        max_entries=body.max_entries,
+        max_depth=body.max_depth,
+    )
+
+
+class LlmModeBody(BaseModel):
+    mode: str  # chat | code
+    warm: bool = False
+
+
+@app.get("/llm/runtime")
+def llm_runtime_get():
+    from input.ollama_runtime import runtime_status
+
+    return runtime_status()
+
+
+@app.post("/llm/runtime/mode")
+def llm_runtime_mode(body: LlmModeBody):
+    from input.ollama_runtime import ensure_mode
+
+    mode = (body.mode or "chat").strip().casefold()
+    if mode not in {"chat", "code"}:
+        raise HTTPException(status_code=400, detail="mode doit être chat|code")
+    return ensure_mode(mode, warm=bool(body.warm))  # type: ignore[arg-type]
+
+
+class CodeChatBody(BaseModel):
+    user_id: str = Field(default="moise")
+    session_id: str = Field(default="default")
+    message: str
+    path: str | None = None
+    file_content: str | None = None
+    selection: str | None = None
+
+
+@app.post("/code/chat")
+def code_chat_endpoint(body: CodeChatBody):
+    from session.code_chat import code_chat
+
+    return code_chat(
+        user_id=body.user_id,
+        session_id=body.session_id or "default",
+        message=body.message,
+        path=body.path,
+        file_content=body.file_content,
+        selection=body.selection,
+    )
+
+
+@app.get("/code/chat/history")
+def code_chat_history(
+    user_id: str = "moise",
+    session_id: str = "default",
+    limit: int = 200,
+):
+    from session.code_chat import list_turns
+
+    return list_turns(user_id, session_id, limit=limit)
 
 
 @app.get("/assist/themes")
@@ -558,21 +750,54 @@ def assist_mail_close(thread_id: str, user_id: str = "moise"):
 
 
 @app.post("/assist/mail/triage/run")
-def assist_mail_triage_run(user_id: str = "moise", force: bool = True):
-    """Scan inbox → classifie → propose 1 plan HITL."""
+def assist_mail_triage_run(
+    user_id: str = "moise",
+    force: bool = True,
+    train: bool = False,
+    limit: int | None = None,
+    query: str | None = None,
+):
+    """Scan inbox → classifie → propose 1 plan HITL.
+
+    ``train=true`` : jusqu'à TRAIN_MAX mails inbox (apprentissage historique).
+    """
     from session.mail_triage import run_triage
 
     try:
-        return run_triage(user_id, force=force)
+        return run_triage(
+            user_id,
+            force=force or train,
+            train=train,
+            limit=limit,
+            query=query,
+        )
     except Exception as e:
         return {"ok": False, "error": f"triage interrompu : {e}", "reply": "Aucun mail scanné."}
 
 
+@app.post("/assist/mail/triage/train-full")
+def assist_mail_triage_train_full(
+    user_id: str = "moise",
+    limit: int | None = None,
+    query: str | None = None,
+):
+    """Full-inbox : scan large + auto-learn des guesses nettes (sans Gmail)."""
+    from session.mail_triage import train_full_inbox
+
+    try:
+        return train_full_inbox(user_id, limit=limit, query=query)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 @app.get("/assist/mail/triage")
-def assist_mail_triage_list(user_id: str = "moise", limit: int = 30):
+def assist_mail_triage_list(user_id: str = "moise", limit: int = 200):
     from session.mail_triage import list_pending
 
-    return list_pending(user_id, limit=limit)
+    try:
+        return list_pending(user_id, limit=limit)
+    except Exception as e:
+        return {"ok": False, "data": [], "count": 0, "error": str(e)}
 
 
 class MailTriageGuessBody(BaseModel):
@@ -600,6 +825,22 @@ def assist_mail_triage_apply(user_id: str = "moise"):
     from session.mail_triage import apply_pending
 
     return apply_pending(user_id)
+
+
+@app.post("/assist/mail/triage/learn")
+def assist_mail_triage_learn(user_id: str = "moise"):
+    """Apprend les poids depuis les guesses — sans modifier Gmail."""
+    from session.mail_triage import learn_pending
+
+    return learn_pending(user_id)
+
+
+@app.post("/assist/mail/triage/purge-noise")
+def assist_mail_triage_purge_noise(user_id: str = "moise"):
+    """Retire les ∈ promo/utile/incertain dont l'élément est du bruit lexical."""
+    from world.mail_learn import purge_noise_weights
+
+    return purge_noise_weights(user_id)
 
 
 @app.post("/assist/mail/triage/reject")
@@ -745,6 +986,118 @@ def assist_code_test(user_id: str = "moise"):
     from session.code_edit import run_project_tests
 
     return run_project_tests(user_id)
+
+
+# --- Demandes d'outils HITL (Sindia → Cursor) ---
+
+
+@app.get("/assist/tools/requests")
+def assist_tool_requests_list(
+    user_id: str = "moise",
+    statut: str = "pending",
+    limit: int = 30,
+):
+    from world.tool_request import list_requests
+
+    return list_requests(user_id, statut=statut, limit=limit)
+
+
+class ToolRequestCreate(BaseModel):
+    user_id: str = "moise"
+    intent: str
+    why: str = ""
+    name_hint: str | None = None
+    priority: int = 5
+    source: str = "manual"
+    args_schema: dict | None = None
+
+
+@app.post("/assist/tools/requests")
+def assist_tool_requests_create(body: ToolRequestCreate):
+    from world.tool_request import propose_request
+
+    return propose_request(
+        body.user_id,
+        intent=body.intent,
+        why=body.why or body.intent,
+        name_hint=body.name_hint,
+        args_schema=body.args_schema,
+        source=body.source,
+        priority=body.priority,
+    )
+
+
+class ToolRequestDecide(BaseModel):
+    user_id: str = "moise"
+    accept: bool
+
+
+@app.post("/assist/tools/requests/{request_id}/decide")
+def assist_tool_requests_decide(request_id: str, body: ToolRequestDecide):
+    from world.tool_request import decide
+
+    return decide(body.user_id, request_id, accept=body.accept)
+
+
+class ToolRequestFulfill(BaseModel):
+    user_id: str = "moise"
+    tool_name: str
+    conditions: list[str] | None = None
+
+
+@app.post("/assist/tools/requests/{request_id}/fulfill")
+def assist_tool_requests_fulfill(request_id: str, body: ToolRequestFulfill):
+    from world.tool_request import fulfill
+
+    return fulfill(
+        body.user_id,
+        request_id,
+        tool_name=body.tool_name,
+        conditions=body.conditions,
+    )
+
+
+@app.get("/assist/tools/requests/{request_id}/spec")
+def assist_tool_requests_spec(request_id: str, user_id: str = "moise"):
+    from world.tool_request import read_spec_markdown
+
+    return read_spec_markdown(user_id, request_id)
+
+
+@app.post("/assist/tools/inbox/rebuild")
+def assist_tools_inbox_rebuild(user_id: str = "moise"):
+    """Régénère ``tool_requests/PENDING.md`` depuis la file PG."""
+    from world.tool_request import rebuild_inbox
+
+    path = rebuild_inbox(user_id=user_id)
+    return {"ok": True, "inbox": path}
+
+
+class ToolExploreBody(BaseModel):
+    user_id: str = "moise"
+    max_propose: int = 6
+    dry_run: bool = False
+    queries: list[str] | None = None
+
+
+@app.post("/assist/tools/explore")
+def assist_tools_explore(body: ToolExploreBody):
+    """Web → file tool_requests (HITL), sans écriture graphe."""
+    from world.tool_explore import explore_tool_needs
+    from world.tool_request import rebuild_inbox
+
+    out = explore_tool_needs(
+        body.user_id,
+        queries=body.queries,
+        max_propose=max(1, min(int(body.max_propose or 6), 8)),
+        dry_run=bool(body.dry_run),
+    )
+    if not body.dry_run:
+        try:
+            out["inbox"] = rebuild_inbox(user_id=body.user_id)
+        except Exception:
+            pass
+    return out
 
 
 class GitTokenBody(BaseModel):
@@ -947,6 +1300,18 @@ def sessions_create(body: SessionCreate):
 @app.get("/sessions/{session_id}")
 def sessions_get(session_id: str):
     return get_conversation(session_id)
+
+
+@app.patch("/sessions/{session_id}")
+def sessions_update(session_id: str, body: SessionUpdate):
+    from session.history import update_conversation
+
+    return update_conversation(
+        session_id,
+        title=body.title,
+        project_id=body.project_id,
+        clear_project=body.clear_project,
+    )
 
 
 @app.delete("/sessions/{session_id}")
@@ -1417,6 +1782,37 @@ def consolidation_proposal_reject(proposal_id: str, user_id: str = "moise"):
     )
 
 
+# --- Purge auto bruit mémoire + graphe --------------------------------------
+
+
+class MemoryPurgeBody(BaseModel):
+    user_id: str = Field(default="moise")
+    dry_run: bool = Field(default=True)
+
+
+@app.get("/memory/graph-schema")
+def memory_graph_schema():
+    """Schéma métier autorisé pour alimenter le graphe (candidates)."""
+    from world.graph_feed import schema_info
+
+    return schema_info()
+
+
+@app.get("/memory/purge/preview")
+def memory_purge_preview(user_id: str = "moise"):
+    from memory.purge import preview as purge_preview
+
+    return purge_preview(user_id)
+
+
+@app.post("/memory/purge")
+def memory_purge_run(body: MemoryPurgeBody | None = None):
+    from memory.purge import run as purge_run
+
+    body = body or MemoryPurgeBody()
+    return purge_run(body.user_id, dry_run=body.dry_run)
+
+
 @app.get("/memory/relations")
 def memory_relations_list(user_id: str = "moise"):
     return list_relations(user_id=user_id)
@@ -1743,6 +2139,27 @@ def causality_rule_create(body: CausalRuleCreate):
         anti_spam_s=body.anti_spam_s,
         active=body.active,
     )
+
+
+class CausalManualSeed(BaseModel):
+    user_id: str = Field(default="moise")
+
+
+@app.get("/causality/manual")
+def causality_manual_catalog():
+    """Catalogue Phase 5 — règles manuelles (RAM / mails / agenda)."""
+    from causality.manual_rules import list_manual_catalog
+
+    return list_manual_catalog()
+
+
+@app.post("/causality/manual/seed")
+def causality_manual_seed(body: CausalManualSeed | None = None):
+    """Installe (idempotent) les règles causales manuelles."""
+    from causality.manual_rules import seed_manual_rules
+
+    body = body or CausalManualSeed()
+    return seed_manual_rules(user_id=body.user_id)
 
 
 @app.delete("/causality/{regle_id}")

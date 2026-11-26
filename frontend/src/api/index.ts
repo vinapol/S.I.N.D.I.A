@@ -12,5 +12,7 @@ export * from "./exploration";
 export * from "./world";
 export * from "./plans";
 export * from "./files";
+export * from "./llmRuntime";
+export * from "./codeChat";
 export * from "./mail";
 export * from "./consolidation";

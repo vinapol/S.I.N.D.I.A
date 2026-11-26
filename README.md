@@ -66,21 +66,52 @@
 ```
 sindia/
 ├── README.md
+├── docs/
+│   ├── plan-puissance-deterministe.md   # plan local RAM + phases 0–5
+│   ├── plan-vision-graph.md
+│   └── handoff-*.md
 ├── backend/
 │   ├── main.py                 # orchestrateur / API
-│   ├── input/                  # LLM langage + vision, parse_guard, dates FR, narration
-│   ├── core/                   # ensembles, route_task, infer, dispatch, horloge
-│   ├── tools/                  # registry + exécuteurs (code, vision…)
-│   ├── memory/                 # SQL, RAG, médias, Neo4j, events, migrations
-│   ├── perception/             # boucle capteurs : engine + scheduler
-│   ├── causality/              # règles causales, prédictions, apprentissage
-│   ├── graph/                  # abstraction relations (postgres | neo4j)
-│   ├── session/                # chat, assist mail/code, projects, git_remote
-│   ├── exploration/            # N1 carto · N2 challenges/curriculum · runners
-│   ├── mcp_servers.json        # MCP stdio + HTTP (ex. GitHub)
+│   ├── input/                  # parse_guard, Ollama XOR chat/code, narration
+│   ├── core/                   # ensembles, plan_next, dispatch, tool_triggers
+│   ├── tools/                  # registry + notify, PDF, Google, MCP…
+│   ├── memory/                 # SQL, RAG (nomic), consolidation, purge
+│   ├── perception/             # capteurs machine/agenda/mail + toasts
+│   ├── causality/              # règles + seed manuel (Phase 5)
+│   ├── graph/                  # Neo4j (relations)
+│   ├── world/                  # graph_feed, mail_learn, plans HITL
+│   ├── session/                # chat, mail_triage, code editor, projects
+│   ├── exploration/            # N1/N2 (souvent off en RAM basse)
+│   ├── scripts/                # baseline_fast_path, seed_moise_graph…
 │   └── …
-├── frontend/                   # UI chat + Sys (Errance, MCP, mémoire…)
+├── frontend/                   # UI chat + Sys + Code modal + triage mail
 └── …
+```
+
+## Puissance déterministe (local, RAM basse)
+
+Plan : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.md) — **phases 0→5 faites**.
+
+| Brique | Réglage type |
+|--------|----------------|
+| Chat | `qwen2.5:3b` @ `LLM_NUM_CTX=2048` |
+| Code | `qwen2.5-coder:7b` **XOR** en RAM (`ensure_mode`) |
+| Embeddings | `nomic-embed-text` @ `EMBEDDING_NUM_CTX=512` |
+| Exploration lourde | `LEVEL2_ENABLED=0`, `CODE_LEARN_ACTIVE=0` |
+| Causalité auto | `CAUSAL_LEARN_ACTIVE=0` |
+| Causalité manuelle | `CAUSAL_MANUAL_SEED=1` (RAM→toast, mails→plan, agenda→rappel) |
+| Sommeil | `CONSOLIDATION_AUTO_START=1`, intervalle 900 s + purge L2/loop |
+| Mails | `MAIL_TRIAGE_ACTIVE=1`, `MAIL_GRAPH_FEED=1` (utiles → graphe/HITL) |
+
+```bash
+# Baseline fast-path
+cd backend && PYTHONPATH=. python scripts/baseline_fast_path.py
+
+# Seed profil Moïse → Neo4j + mémoire
+PYTHONPATH=. python scripts/seed_moise_graph.py
+
+# Règles causales manuelles (idempotent)
+curl -X POST http://127.0.0.1:8000/causality/manual/seed
 ```
 
 ## MVP
@@ -100,6 +131,9 @@ C’est le meilleur fit produit pour la couche **Input vision**.
 
 **On commence par MVP-1** pour valider le cœur (surtout le **déterminisme**), sans bloquer sur caméra / permissions / latence vidéo.  
 L’API reste la même : MVP-2 = nouveau client (caméra), pas une autre archi.
+
+Notes design vision × graphe (modèle léger, liens média, faits symboliques, cache temps réel) :
+[`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).
 
 ### Rôle MVP-1 : **Mémoire perso**
 
@@ -237,14 +271,31 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   s'y rattachent. GitHub/GitLab : `POST /assist/git/token|clone|pr` (HITL).
 - **UI** : Sys → Errance (`ExplorationPanel`) — N1/N2, galerie snippets, projets.
 
-### Consolidation « sommeil » (Phase 10)
+### Consolidation « sommeil » (Phase 10 / plan puissance Phase 4)
 
 - **Job déterministe** : `backend/memory/consolidation.py` propose des dédup
   de faits et des fusions de symboles (file HITL `consolidation_proposals`),
   verse des généralisations dans `relation_candidates`, et érode lentement
   la confiance des règles causales jamais vérifiées (soft-off, pas de DELETE).
+- **Purge bruit** : chaque `step` peut supprimer `loop:*` / `exploration:level2`
+  (`CONSOLIDATION_PURGE=1`) — les dédup exacts restent HITL.
+- **Cadence idle** : `CONSOLIDATION_AUTO_START=1`, `CONSOLIDATION_INTERVAL_S=900`.
 - **Pilotage** : `GET/POST /memory/consolidation` (+ proposals accept/reject)
   et panneau Système → Consolidation.
+
+### Triage mail & graphe (plan puissance Phase 3)
+
+- Heuristique pub/utile sans LLM (`session/mail_triage.py`) : factures / banque
+  passent ; abo / confirm-email restent bruit.
+- Utiles → candidates / instances via `world/graph_feed.py` (`MAIL_GRAPH_FEED=1`).
+- UI : panneau Tri mail ; API `/assist/mail/triage/*`.
+
+### Règles causales manuelles (plan puissance Phase 5)
+
+- Catalogue `causality/manual_rules.py` (pas d’apprentissage auto).
+- Capteurs `agenda` + métrique `mail_utile_pending` ; tools `desktop_notify`,
+  `ensure_world_plan`.
+- API : `GET /causality/manual`, `POST /causality/manual/seed`.
 
 ### Voix JARVIS / FRIDAY (Priorité 0)
 
@@ -265,18 +316,19 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   déterministe des règles actives, **sans écriture** en mémoire.
 - Intent `SIMULATE` / tool `world_simulate`.
 
-### Suite recommandée (après ce socle code)
+### Suite recommandée (après puissance 0–5)
 
-1. **Finir N2** — laisser tourner les jours suivants (38 challenges restants / paliers ↑).
-2. **Pack React réel** — hooks + composants + Vitest (au-delà des utils TS).
-3. **Prouver l’assemblage** — 1–2 features SINDIA via « assemble… avec tes snippets » + tests.
-4. **GitHub MCP** — `GITHUB_MCP_PAT` dans `.env`, sonde `GET /mcp/servers/github/tools`.
-5. **Brancher un 2ᵉ repo** — `/assist/projects` ou `/assist/git/clone`, puis N1 + assist HITL.
-6. **GitLab** — même flux (`/assist/git/…`, provider `gitlab`).
+1. **Relancer** stack + smoke (triage, toast RAM, consolidation, seed causal).
+2. **Rejouer la baseline** — viser ≥70 % intents quotidiens en `fast_path`.
+3. **Densifier le graphe** — mails utiles réels → 5+ entités déductibles (`common_sets`).
+4. **Profil** — `scripts/seed_moise_graph.py` après reset Neo4j / nouvelle machine.
+5. **Errance N2** — seulement si RAM dispo (`LEVEL2_ENABLED=1`) ; sinon laisser off.
+6. **MCP** — GitHub / Texer via `.env` + `mcp_servers.json` local (non versionné).
 
 Checklist tools : [`backend/tools/README.md`](backend/tools/README.md).  
 Modèles : `input/models.py` + `LLM_MODEL_*` / `CODER_MODEL` dans `.env`.  
-Détail errance : [`docs/handoff-exploration.md`](docs/handoff-exploration.md).
+Détail errance : [`docs/handoff-exploration.md`](docs/handoff-exploration.md).  
+Plan local : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.md).
 
 ## Outils & MCP
 
@@ -297,20 +349,24 @@ Transports : **stdio** (commande locale) et **HTTP streamable** (`url` + `header
 | Panneau **MCP** (sidebar) | Ajout / retrait / sonde |
 
 Exemples livrés : `fichiers` (stdio, borné au repo) ; `github`
-(`https://api.githubcopilot.com/mcp/` + `Bearer ${GITHUB_MCP_PAT}`).
+(`https://api.githubcopilot.com/mcp/` + `Bearer ${GITHUB_MCP_PAT}`) ;
+`texer` (`https://api.plateform.zot-si.fr/mcp` + `Bearer ${TEXER_MCP_TOKEN}`).
 
 Chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
 « via le serveur X, appelle l'outil Y… » → `MCP_CALL`.
 
 ## Statut
 
-🧭 MVP chat + mémoire + graphe HITL + perception/causalité + monde « et si… ».
-**Code** : N1/N2/N3 en place — banque de snippets prouvés (Python/TS),
-multi-projets, assemblage HITL, MCP HTTP (GitHub). Neo4j relations acté.
-Protocole [`protocol-tests-capacites.md`](protocol-tests-capacites.md) :
-5/5 pass (22/11/2026). Feuille de route monde :
-[`plan-world-model.md`](plan-world-model.md). Extensible via
-`tools/registry.py` + `input/models.py`.
+🧭 MVP chat + mémoire + graphe HITL + perception/causalité + monde « et si… ».  
+⚡ **Puissance déterministe 0–5** : fast-path FR, `plan_next` safe, triage mail →
+graphe, consolidation idle + purge, règles manuelles (toast / plan / agenda).  
+💻 **Code** : éditeur modal XOR chat/coder ; N1/N2/N3 dispo (N2 souvent off RAM).  
+Neo4j relations acté ; profil Moïse seedable.  
+
+Protocole [`protocol-tests-capacites.md`](protocol-tests-capacites.md).  
+Monde : [`plan-world-model.md`](plan-world-model.md).  
+Local : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.md).  
+Vision × graphe (MVP-2) : [`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).
 
 ## Infra (`docker-compose.yml` dédié)
 
@@ -337,6 +393,13 @@ Copier la config :
 
 ```bash
 cp backend/.env.example backend/.env
+# optionnel : cp backend/mcp_servers.json.example backend/mcp_servers.json
 ```
 
 Ollama reste **hors** Compose (installé sur la machine / Mac Mini).
+
+### Secrets & fichiers locaux (`.gitignore`)
+
+Ignorés : `.env`, `backend/data/`, tokens Google, `mcp_servers.json`,
+`tool_requests/{fulfilled,pending,rejected}/*` (sauf `.gitkeep`), venv,
+`node_modules`, états runtime. Toujours committer `backend/.env.example`.

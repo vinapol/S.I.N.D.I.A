@@ -1,5 +1,5 @@
 import type { InstanceRel, SubsetRel } from "./memory";
-import type { DeclRel, PairRel, SetOpRel } from "./memory";
+import type { ComposeRel, DeclRel, PairRel, SetOpRel } from "./memory";
 
 export type RelData = {
   subsets: SubsetRel[];
@@ -7,6 +7,7 @@ export type RelData = {
   set_ops?: SetOpRel[];
   decls?: DeclRel[];
   pairs?: PairRel[];
+  composes?: ComposeRel[];
 };
 
 export async function listRelations(userId = "moise") {

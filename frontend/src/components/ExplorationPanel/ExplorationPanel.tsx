@@ -607,9 +607,13 @@ export function ExplorationPanel() {
         <ul className="expl-history-list">
           {projects.map((p) => (
             <li key={p.id} className="expl-history-item">
-              <span className="expl-history-file" title={p.root_path}>
+              <span
+                className="expl-history-file"
+                title={p.root_path || p.description || undefined}
+              >
                 {p.active ? "● " : "○ "}
-                {p.name} ({p.stack})
+                {p.name}
+                {p.kind ? ` · ${p.kind}` : ""} ({p.stack})
               </span>
               <span className="expl-history-meta">
                 {!p.active ? (

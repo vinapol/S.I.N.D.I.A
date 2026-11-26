@@ -1,3 +1,5 @@
+import { fetchJsonRetry, httpErrorMessage } from "./fetchRetry";
+
 export type ChatResponse = {
   ok: boolean;
   intent?: string;
@@ -12,19 +14,29 @@ export type ChatResponse = {
 
 export async function sendChat(
   message: string,
-  opts: { userId?: string; sessionId: string; voice?: boolean },
+  opts: {
+    userId?: string;
+    sessionId: string;
+    voice?: boolean;
+    projectId?: string | null;
+  },
 ): Promise<ChatResponse> {
-  const res = await fetch("/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message,
-      user_id: opts.userId ?? "moise",
-      session_id: opts.sessionId,
-      voice: opts.voice ?? false,
-    }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await fetchJsonRetry(
+    "/chat",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message,
+        user_id: opts.userId ?? "moise",
+        session_id: opts.sessionId,
+        voice: opts.voice ?? false,
+        project_id: opts.projectId || null,
+      }),
+    },
+    5,
+  );
+  if (!res.ok) throw new Error(httpErrorMessage(res));
   return res.json();
 }
 

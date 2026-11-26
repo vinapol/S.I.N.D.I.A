@@ -11,6 +11,7 @@ type Props = {
 };
 
 const PROV_SHORT: Record<string, string> = {
+  "moise.pro": "moise.pro",
   user: "Moi",
   doc: "Doc",
   web: "Web",

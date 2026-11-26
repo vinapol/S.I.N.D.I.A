@@ -149,6 +149,18 @@ def collect_sindia(
             """,
             (owner,),
         )
+        # Phase 5 — mails utiles en attente de triage HITL
+        try:
+            mail_utile = _scalar(
+                conn,
+                """
+                SELECT COUNT(*) FROM mail_triage
+                WHERE user_id=%s AND statut='pending' AND guess='utile'
+                """,
+                (owner,),
+            )
+        except Exception:
+            mail_utile = 0.0
     finally:
         conn.close()
 
@@ -182,6 +194,14 @@ def collect_sindia(
             "valeur": round(float(conf_moy), 3),
             "unite": "",
             "anomalie": _flag(conf_moy, "confiance_regles_moy", seuils, sens="<"),
+        },
+        {
+            "metrique": "mail_utile_pending",
+            "valeur": float(mail_utile),
+            "unite": "",
+            # seuil job défaut 0 → toute file utile déclenche
+            "anomalie": _flag(mail_utile, "mail_utile_pending", seuils)
+            or (mail_utile > 0 and "mail_utile_pending" not in seuils),
         },
     ]
     return _persist(user_id, capteur, lignes)
@@ -334,6 +354,75 @@ def collect_meteo(
             "valeur": precip,
             "unite": "mm",
             "anomalie": _flag(precip, "precipitation_mm", seuils),
+        },
+    ]
+    return _persist(user_id, capteur, lignes)
+
+
+def collect_agenda(
+    user_id: str,
+    capteur: str = "agenda",
+    seuils: dict | None = None,
+    snapshot_fn=None,
+) -> dict:
+    """Agenda du jour + événements dans les 2 prochaines heures."""
+    del snapshot_fn
+    seuils = _seuils_map(seuils)
+    owner = user_id if user_id != SYSTEM_USER_ID else os.getenv(
+        "CONSOLIDATION_USER_ID", "moise"
+    )
+    today = 0.0
+    soon = 0.0
+    try:
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
+
+        from tools.google_api import agenda_list
+
+        listed = agenda_list(owner, days=1)
+        if listed.get("ok"):
+            rows = listed.get("data") or []
+            today = float(len(rows))
+            tz = ZoneInfo(os.getenv("GOOGLE_TZ", "Europe/Paris"))
+            now = datetime.now(timezone.utc).astimezone(tz)
+            horizon = now + timedelta(hours=2)
+            for it in rows:
+                raw = it.get("start") or ""
+                try:
+                    if len(str(raw)) <= 10:
+                        # journée entière → compte comme « bientôt » le matin
+                        start = datetime.fromisoformat(str(raw)).replace(
+                            hour=9, minute=0, tzinfo=tz
+                        )
+                    else:
+                        start = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                        if start.tzinfo is None:
+                            start = start.replace(tzinfo=tz)
+                        start = start.astimezone(tz)
+                    if now <= start <= horizon:
+                        soon += 1.0
+                except Exception:
+                    continue
+        elif listed.get("error"):
+            # Pas d'OAuth / Google off → métriques à 0, pas d'échec dur
+            pass
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    lignes = [
+        {
+            "metrique": "agenda_events_today",
+            "valeur": today,
+            "unite": "",
+            "anomalie": _flag(today, "agenda_events_today", seuils)
+            or (today > 0 and "agenda_events_today" not in seuils),
+        },
+        {
+            "metrique": "agenda_soon_h",
+            "valeur": soon,
+            "unite": "",
+            "anomalie": _flag(soon, "agenda_soon_h", seuils)
+            or (soon > 0 and "agenda_soon_h" not in seuils),
         },
     ]
     return _persist(user_id, capteur, lignes)

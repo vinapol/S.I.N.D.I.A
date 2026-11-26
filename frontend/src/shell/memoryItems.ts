@@ -1,6 +1,7 @@
 import type { DocumentSummary } from "../api/documents";
 import type { Fact } from "../api/memoryTypes";
 import {
+  type ComposeRel,
   type DeclRel,
   type InstanceRel,
   type PairRel,
@@ -36,6 +37,8 @@ export type RelationListItem = {
   sub: string;
   tags: string[];
   desc: string;
+  /** Poids d'appartenance (instances ∈) */
+  poids?: number;
 };
 
 export const TYPE_LABELS: Record<MemType, string> = {
@@ -139,6 +142,7 @@ export function buildRelationItems(opts: {
   subsets: SubsetRel[];
   instances: InstanceRel[];
   setOps: SetOpRel[];
+  composes?: ComposeRel[];
 }): RelationListItem[] {
   const items: RelationListItem[] = [];
 
@@ -175,15 +179,27 @@ export function buildRelationItems(opts: {
     });
   });
 
-  opts.instances.forEach((inst, i) => {
-    items.push({
+  const instancesSorted = [...opts.instances].sort(
+    (a, b) =>
+      (b.poids ?? 1) - (a.poids ?? 1) ||
+      a.element.localeCompare(b.element) ||
+      a.set_name.localeCompare(b.set_name),
+  );
+  // Instances d'abord (poids visibles) — c'est ce qu'on apprend (mail, etc.)
+  const instItems: RelationListItem[] = instancesSorted.map((inst, i) => {
+    const p =
+      typeof inst.poids === "number" && Number.isFinite(inst.poids)
+        ? Math.round(inst.poids * 100) / 100
+        : 1;
+    return {
       id: `inst:${inst.element}:${inst.set_name}:${i}`,
       title: `${inst.element} ∈ ${inst.set_name}`,
       path: `relations/instances/${inst.element}`,
-      sub: "Instance",
-      tags: ["instance", inst.set_name],
-      desc: `${inst.element} appartient à ${inst.set_name}`,
-    });
+      sub: `Poids ×${p.toFixed(2)} · ${inst.set_name}`,
+      tags: ["instance", inst.set_name, `×${p.toFixed(2)}`],
+      desc: `${inst.element} appartient à ${inst.set_name} avec un poids ${p.toFixed(2)} (renforcé par l’apprentissage).`,
+      poids: p,
+    };
   });
 
   opts.setOps.forEach((op, i) => {
@@ -197,5 +213,27 @@ export function buildRelationItems(opts: {
     });
   });
 
-  return items;
+  const composeSorted = [...(opts.composes ?? [])].sort(
+    (a, b) =>
+      (b.poids ?? 1) - (a.poids ?? 1) ||
+      a.left_el.localeCompare(b.left_el) ||
+      a.right_el.localeCompare(b.right_el),
+  );
+  const composeItems: RelationListItem[] = composeSorted.map((c, i) => {
+    const p =
+      typeof c.poids === "number" && Number.isFinite(c.poids)
+        ? Math.round(c.poids * 100) / 100
+        : 1;
+    return {
+      id: `compose:${c.left_el}:${c.right_el}:${c.result}:${i}`,
+      title: `${c.left_el} ∪ ${c.right_el} ⇒ ${c.result}`,
+      path: `relations/composes/${c.result}`,
+      sub: `Poids ×${p.toFixed(2)} · compose`,
+      tags: ["compose", `×${p.toFixed(2)}`],
+      desc: `Composition ${c.left_el} ∪ ${c.right_el} implique ${c.result} (poids ${p.toFixed(2)}).`,
+      poids: p,
+    };
+  });
+
+  return [...instItems, ...composeItems, ...items];
 }

@@ -64,25 +64,40 @@ def add_subset(user_id: str, child: str, parent: str) -> dict:
         conn.close()
 
 
-def add_instance(user_id: str, element: str, set_name: str) -> dict:
+_POIDS_MIN = 0.0
+_POIDS_MAX = 10.0
+_POIDS_DEFAULT = 1.0
+
+
+def _clamp_poids(p: float) -> float:
+    return max(_POIDS_MIN, min(_POIDS_MAX, float(p)))
+
+
+def add_instance(
+    user_id: str,
+    element: str,
+    set_name: str,
+    poids: float | None = None,
+) -> dict:
     if vers_neo4j():
         from graph.neo4j_store import add_instance as _neo
-        return _neo(user_id, element, set_name)
+        return _neo(user_id, element, set_name, poids=poids)
 
     """element ∈ set_name"""
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
         return {"ok": False, "error": "element et set_name requis"}
+    p = _clamp_poids(poids if poids is not None else _POIDS_DEFAULT)
 
     conn = get_connection()
     try:
         conn.execute(
             """
-            INSERT INTO relation_instances (user_id, element, set_name)
-            VALUES (%s, %s, %s)
+            INSERT INTO relation_instances (user_id, element, set_name, poids)
+            VALUES (%s, %s, %s, %s)
             ON CONFLICT (user_id, element, set_name) DO NOTHING
             """,
-            (user_id, element, set_name),
+            (user_id, element, set_name, p),
         )
         conn.commit()
         return {
@@ -90,10 +105,94 @@ def add_instance(user_id: str, element: str, set_name: str) -> dict:
             "relation": "instance",
             "element": element,
             "set_name": set_name,
+            "poids": p,
         }
     except Exception as e:
         conn.rollback()
         return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def bump_instance(
+    user_id: str,
+    element: str,
+    set_name: str,
+    delta: float,
+) -> dict:
+    """Ajuste le poids de element ∈ set_name ; crée l'arête si absente."""
+    if vers_neo4j():
+        from graph.neo4j_store import bump_instance as _neo
+        return _neo(user_id, element, set_name, delta)
+
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    if not element or not set_name:
+        return {"ok": False, "error": "element et set_name requis"}
+    d = float(delta)
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT poids FROM relation_instances
+            WHERE user_id = %s AND element = %s AND set_name = %s
+            """,
+            (user_id, element, set_name),
+        ).fetchone()
+        if row:
+            new_p = _clamp_poids(float(row["poids"]) + d)
+            conn.execute(
+                """
+                UPDATE relation_instances SET poids = %s
+                WHERE user_id = %s AND element = %s AND set_name = %s
+                """,
+                (new_p, user_id, element, set_name),
+            )
+        else:
+            new_p = _clamp_poids(_POIDS_DEFAULT + d)
+            conn.execute(
+                """
+                INSERT INTO relation_instances (user_id, element, set_name, poids)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (user_id, element, set_name, new_p),
+            )
+        conn.commit()
+        return {
+            "ok": True,
+            "relation": "instance",
+            "element": element,
+            "set_name": set_name,
+            "poids": new_p,
+            "delta": d,
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def get_instance_poids(
+    user_id: str, element: str, set_name: str
+) -> float | None:
+    """Poids de element ∈ set_name, ou None si l'arête n'existe pas."""
+    if vers_neo4j():
+        from graph.neo4j_store import get_instance_poids as _neo
+        return _neo(user_id, element, set_name)
+
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT poids FROM relation_instances
+            WHERE user_id = %s AND element = %s AND set_name = %s
+            """,
+            (user_id, element, set_name),
+        ).fetchone()
+        return float(row["poids"]) if row else None
+    except Exception:
+        return None
     finally:
         conn.close()
 
@@ -173,6 +272,207 @@ def add_negative(user_id: str, kind: str, left_el: str, right_el: str) -> dict:
         conn.close()
 
 
+def _canon_compose_pair(a: str, b: str) -> tuple[str, str]:
+    a, b = norm_symbol(a), norm_symbol(b)
+    if a > b:
+        a, b = b, a
+    return a, b
+
+
+def add_compose(
+    user_id: str,
+    a: str,
+    b: str,
+    c: str,
+    *,
+    poids: float | None = None,
+    recipe_id: str | None = None,
+    source: str = "compose",
+) -> dict:
+    """A ∪ B ⇒ C."""
+    if vers_neo4j():
+        from graph.neo4j_store import add_compose as _neo
+        return _neo(
+            user_id, a, b, c, poids=poids, recipe_id=recipe_id, source=source
+        )
+
+    left, right = _canon_compose_pair(a, b)
+    result = norm_symbol(c)
+    if not left or not right or not result:
+        return {"ok": False, "error": "a, b, c requis"}
+    if left == right:
+        return {"ok": False, "error": "paire triviale (a = b)"}
+    p = _clamp_poids(poids if poids is not None else _POIDS_DEFAULT)
+    src = (source or "compose").strip() or "compose"
+    rid = (recipe_id or "").strip() or None
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO relation_composes
+                (user_id, left_el, right_el, result, poids, recipe_id, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id, left_el, right_el, result) DO NOTHING
+            """,
+            (user_id, left, right, result, p, rid, src),
+        )
+        conn.commit()
+        return {
+            "ok": True,
+            "relation": "compose",
+            "left_el": left,
+            "right_el": right,
+            "result": result,
+            "poids": p,
+            "recipe_id": rid,
+            "source": src,
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def bump_compose(
+    user_id: str,
+    a: str,
+    b: str,
+    c: str,
+    delta: float,
+    *,
+    recipe_id: str | None = None,
+    source: str = "compose",
+) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import bump_compose as _neo
+        return _neo(
+            user_id, a, b, c, delta, recipe_id=recipe_id, source=source
+        )
+
+    left, right = _canon_compose_pair(a, b)
+    result = norm_symbol(c)
+    if not left or not right or not result:
+        return {"ok": False, "error": "a, b, c requis"}
+    if left == right:
+        return {"ok": False, "error": "paire triviale (a = b)"}
+    d = float(delta)
+    src = (source or "compose").strip() or "compose"
+    rid = (recipe_id or "").strip() or None
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT poids FROM relation_composes
+            WHERE user_id = %s AND left_el = %s AND right_el = %s AND result = %s
+            """,
+            (user_id, left, right, result),
+        ).fetchone()
+        if row:
+            new_p = _clamp_poids(float(row["poids"]) + d)
+            conn.execute(
+                """
+                UPDATE relation_composes
+                SET poids = %s,
+                    updated_at = CURRENT_TIMESTAMP,
+                    recipe_id = COALESCE(%s, recipe_id),
+                    source = COALESCE(source, %s)
+                WHERE user_id = %s AND left_el = %s AND right_el = %s AND result = %s
+                """,
+                (new_p, rid, src, user_id, left, right, result),
+            )
+        else:
+            new_p = _clamp_poids(_POIDS_DEFAULT + d)
+            conn.execute(
+                """
+                INSERT INTO relation_composes
+                    (user_id, left_el, right_el, result, poids, recipe_id, source)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (user_id, left, right, result, new_p, rid, src),
+            )
+        conn.commit()
+        return {
+            "ok": True,
+            "relation": "compose",
+            "left_el": left,
+            "right_el": right,
+            "result": result,
+            "poids": new_p,
+            "delta": d,
+            "recipe_id": rid,
+            "source": src,
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def list_compose(user_id: str, *, limit: int = 100) -> list[dict]:
+    if vers_neo4j():
+        from graph.neo4j_store import list_compose as _neo
+        return _neo(user_id, limit=limit)
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT left_el, right_el, result, poids, recipe_id, source
+            FROM relation_composes
+            WHERE user_id = %s
+            ORDER BY poids DESC, left_el, right_el, result
+            LIMIT %s
+            """,
+            (user_id, max(1, min(int(limit), 500))),
+        ).fetchall()
+        out = []
+        for r in rows or []:
+            out.append(
+                {
+                    "left_el": r["left_el"],
+                    "right_el": r["right_el"],
+                    "result": r["result"],
+                    "poids": float(r["poids"] or 1.0),
+                    "recipe_id": r.get("recipe_id"),
+                    "source": r.get("source") or "compose",
+                }
+            )
+        return out
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+
+def top_compose_for(
+    user_id: str, symbols: list[str], *, limit: int = 6
+) -> list[dict]:
+    if vers_neo4j():
+        from graph.neo4j_store import top_compose_for as _neo
+        return _neo(user_id, symbols, limit=limit)
+
+    wanted = {norm_symbol(s) for s in symbols if s}
+    rows = list_compose(user_id, limit=200)
+    if not wanted:
+        return rows[:limit]
+    scored: list[tuple[float, dict]] = []
+    for r in rows:
+        hit = 0.0
+        if r["left_el"] in wanted:
+            hit += 1
+        if r["right_el"] in wanted:
+            hit += 1
+        if r["result"] in wanted:
+            hit += 0.5
+        if hit <= 0:
+            continue
+        scored.append((hit * 10 + float(r.get("poids") or 0), r))
+    scored.sort(key=lambda x: -x[0])
+    return [r for _, r in scored[:limit]]
+
+
 def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
     if vers_neo4j():
         from graph.neo4j_store import add_tool_trigger as _neo
@@ -188,17 +488,103 @@ def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
     try:
         conn.execute(
             """
-            INSERT INTO relation_tool_triggers (user_id, condition, tool_name)
-            VALUES (%s, %s, %s)
+            INSERT INTO relation_tool_triggers (user_id, condition, tool_name, poids)
+            VALUES (%s, %s, %s, 1.0)
             ON CONFLICT (user_id, condition, tool_name) DO NOTHING
             """,
             (user_id, condition, tool_name),
         )
         conn.commit()
-        return {"ok": True, "condition": condition, "tool_name": tool_name}
+        return {"ok": True, "condition": condition, "tool_name": tool_name, "poids": 1.0}
     except Exception as e:
         conn.rollback()
         return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def bump_tool_trigger(
+    user_id: str, condition: str, tool_name: str, delta: float
+) -> dict:
+    if vers_neo4j():
+        from graph.neo4j_store import bump_tool_trigger as _neo
+        return _neo(user_id, condition, tool_name, delta)
+
+    condition = norm_symbol(condition)
+    tool_name = (tool_name or "").strip()
+    if not condition or not tool_name:
+        return {"ok": False, "error": "condition et tool_name requis"}
+    d = float(delta)
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT coalesce(poids, 1.0) AS poids FROM relation_tool_triggers
+            WHERE user_id = %s AND condition = %s AND tool_name = %s
+            """,
+            (user_id, condition, tool_name),
+        ).fetchone()
+        if row:
+            new_p = _clamp_poids(float(row["poids"]) + d)
+            conn.execute(
+                """
+                UPDATE relation_tool_triggers SET poids = %s
+                WHERE user_id = %s AND condition = %s AND tool_name = %s
+                """,
+                (new_p, user_id, condition, tool_name),
+            )
+        else:
+            new_p = _clamp_poids(_POIDS_DEFAULT + d)
+            conn.execute(
+                """
+                INSERT INTO relation_tool_triggers
+                    (user_id, condition, tool_name, poids)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (user_id, condition, tool_name, new_p),
+            )
+        conn.commit()
+        return {
+            "ok": True,
+            "condition": condition,
+            "tool_name": tool_name,
+            "poids": new_p,
+            "delta": d,
+        }
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
+def list_tool_triggers(user_id: str, *, limit: int = 100) -> list[dict]:
+    if vers_neo4j():
+        from graph.neo4j_store import list_tool_triggers as _neo
+        return _neo(user_id, limit=limit)
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT condition, tool_name, coalesce(poids, 1.0) AS poids
+            FROM relation_tool_triggers
+            WHERE user_id = %s
+            ORDER BY poids DESC, condition, tool_name
+            LIMIT %s
+            """,
+            (user_id, max(1, min(int(limit), 500))),
+        ).fetchall()
+        return [
+            {
+                "condition": r["condition"],
+                "tool_name": r["tool_name"],
+                "poids": float(r["poids"] or 1.0),
+            }
+            for r in rows or []
+        ]
+    except Exception:
+        return []
     finally:
         conn.close()
 
@@ -208,21 +594,13 @@ def get_tool_triggers(user_id: str) -> set[tuple[str, str]]:
         from graph.neo4j_store import get_tool_triggers as _neo
         return _neo(user_id)
 
-    """Déclencheurs utilisateur : {(condition, tool_name)}."""
-    conn = get_connection()
-    try:
-        rows = conn.execute(
-            """
-            SELECT condition, tool_name
-            FROM relation_tool_triggers WHERE user_id=%s
-            """,
-            (user_id,),
-        ).fetchall()
-        return {(r["condition"], r["tool_name"]) for r in rows}
-    except Exception:
-        return set()
-    finally:
-        conn.close()
+    """Déclencheurs utilisateur : {(condition, tool_name)} — filtre poids faible."""
+    out: set[tuple[str, str]] = set()
+    for t in list_tool_triggers(user_id, limit=300):
+        if float(t.get("poids") or 0) < 0.4:
+            continue
+        out.add((t["condition"], t["tool_name"]))
+    return out
 
 
 def get_graph(user_id: str) -> dict:

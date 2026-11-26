@@ -146,3 +146,77 @@ def test_start_stop_status(tmp_path, monkeypatch):
     assert st2["active"] is False
     data = json.loads(state_file.read_text(encoding="utf-8"))
     assert data["active"] is False
+
+
+def test_step_runs_noise_purge(tmp_path, monkeypatch):
+    state_file = tmp_path / "consolidation_state.json"
+    monkeypatch.setattr(consol, "_STATE_FILE", state_file)
+    monkeypatch.setattr(consol, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(consol, "PURGE_ON_STEP", True)
+    monkeypatch.setattr(consol, "PURGE_GRAPH", False)
+
+    c = FakeConn(fetchone_queue=[[], []])  # facts empty + merges symbols empty-ish
+    # step: facts SELECT → fetchall ; merges may SELECT symbols
+    # FakeConn returns pop for SELECT; empty list for fetchall ok
+    monkeypatch.setattr(consol, "get_connection", lambda: c)
+    monkeypatch.setattr(consol, "_propose_dedups", lambda *a, **k: 0)
+    monkeypatch.setattr(consol, "_propose_merges", lambda *a, **k: 0)
+    monkeypatch.setattr(consol, "_propose_generalizations", lambda *a, **k: 0)
+    monkeypatch.setattr(consol, "_erode_unverified_rules", lambda *a, **k: (0, 0))
+    monkeypatch.setattr(
+        "memory.auto_accept.sweep",
+        lambda _uid: {"relations_count": 0, "causals_count": 0},
+    )
+
+    called = {}
+
+    def fake_purge(uid, *, dry_run=True, kinds=None, graph=True):
+        called["uid"] = uid
+        called["dry_run"] = dry_run
+        called["kinds"] = kinds
+        called["graph"] = graph
+        return {"ok": True, "facts": {"deleted": 3}}
+
+    monkeypatch.setattr("memory.purge.run", fake_purge)
+
+    report = consol.step(user_id="moise")
+    assert report["ok"] is True
+    assert report["purge_deleted"] == 3
+    assert called["dry_run"] is False
+    assert called["graph"] is False
+    assert "exploration_level2" in called["kinds"]
+
+
+def test_scheduler_auto_start(tmp_path, monkeypatch):
+    import memory.consolidation_scheduler as sched
+
+    state_file = tmp_path / "consolidation_state.json"
+    monkeypatch.setattr(consol, "_STATE_FILE", state_file)
+    monkeypatch.setattr(consol, "_DATA_DIR", tmp_path)
+    monkeypatch.setattr(consol, "AUTO_START", True)
+    monkeypatch.setattr(consol, "INTERVAL_S", 900)
+    monkeypatch.setattr(consol, "get_connection", lambda: FakeConn(fetchone_queue=[{"n": 0}]))
+    monkeypatch.setattr(sched, "_bootstrapped", False)
+    monkeypatch.setattr(sched, "_tache", None)
+
+    # Ne lance pas la boucle asyncio réelle
+    created = {}
+
+    def fake_create_task(coro):
+        created["coro"] = coro
+        coro.close()
+
+        class T:
+            def done(self):
+                return False
+
+            def cancel(self):
+                pass
+
+        return T()
+
+    monkeypatch.setattr(sched.asyncio, "create_task", fake_create_task)
+    sched.start()
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+    assert data["active"] is True
+    assert data["interval_s"] == 900

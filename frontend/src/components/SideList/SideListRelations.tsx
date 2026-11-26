@@ -21,7 +21,13 @@ const GLYPH: Record<string, string> = {
 export function SideListRelations(p: Props) {
   const rows = [
     ...p.subsets.map((r) => `${r.child} ⊆ ${r.parent}`),
-    ...p.instances.map((r) => `${r.element} ∈ ${r.set_name}`),
+    ...p.instances.map((r) => {
+      const w =
+        typeof r.poids === "number" && Number.isFinite(r.poids)
+          ? ` ×${(Math.round(r.poids * 100) / 100).toFixed(2)}`
+          : "";
+      return `${r.element} ∈ ${r.set_name}${w}`;
+    }),
     ...(p.setOps ?? []).map(
       (r) => `${r.result} = ${r.left} ${GLYPH[r.op] ?? r.op} ${r.right}`,
     ),

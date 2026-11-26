@@ -38,6 +38,68 @@ def test_classify_utile_invoice():
     assert out["score"] > 0
 
 
+def test_classify_not_utile_confirm_email():
+    out = classify_row(
+        {
+            "from": "ComeUp <support@comeup.com>",
+            "title": "Confirmez votre adresse e-mail sur ComeUp",
+            "snippet": "Merci de vérifier votre email pour activer le compte",
+            "label_ids": ["INBOX"],
+        }
+    )
+    assert out["guess"] != "utile"
+    assert any("confirm" in r.casefold() or "bruit" in r.casefold() for r in out["reasons"])
+
+
+def test_classify_not_utile_subscription_renewal():
+    out = classify_row(
+        {
+            "from": "Crunchyroll <hello@mail.crunchyroll.com>",
+            "title": "Nous n'avons pas pu traiter le renouvellement de votre abonnement",
+            "snippet": "Mettez à jour votre moyen de paiement d'abonnement",
+            "label_ids": ["INBOX"],
+        }
+    )
+    # « moyen de paiement d'abonnement » = bruit abo, pas facture/banque nette
+    assert out["guess"] != "utile"
+
+
+def test_classify_utile_bank_still_passes():
+    out = classify_row(
+        {
+            "from": '"Crédit Agricole" <contact@ca-cotesdarmor.fr>',
+            "title": "Vous avez reçu un message personnel du Crédit Agricole",
+            "snippet": "Consultez votre espace banque",
+            "label_ids": ["INBOX", "IMPORTANT"],
+        }
+    )
+    assert out["guess"] == "utile"
+
+
+def test_classify_utile_bank_noreply_still_passes():
+    out = classify_row(
+        {
+            "from": "BNP Paribas <noreply@bnpparibas.net>",
+            "title": "Virement reçu",
+            "snippet": "Un virement de 1200 EUR a été crédité sur votre compte bancaire",
+            "label_ids": ["INBOX"],
+        }
+    )
+    assert out["guess"] == "utile"
+
+
+def test_classify_utile_payment_beats_account_noise():
+    out = classify_row(
+        {
+            "from": "billing@acme.io",
+            "title": "Facture et confirmation de paiement",
+            "snippet": "Votre paiement de 120€ a été reçu — facture en pièce jointe",
+            "label_ids": ["INBOX"],
+        }
+    )
+    assert out["guess"] == "utile"
+
+
 def test_classify_incertain():
     out = classify_row(
         {

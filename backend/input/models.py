@@ -24,7 +24,7 @@ MODEL_ENV: dict[str, str] = {
 
 def get_model_name(role: str) -> str:
     env_key = MODEL_ENV.get(role, "LLM_MODEL")
-    return os.getenv(env_key) or os.getenv("LLM_MODEL", "qwen2.5:7b-instruct")
+    return os.getenv(env_key) or os.getenv("LLM_MODEL", "qwen2.5:3b")
 
 
 @lru_cache(maxsize=4)
@@ -36,5 +36,14 @@ def get_llm_client(base_url: str | None = None, api_key: str | None = None) -> O
 
 
 def client_for(role: str) -> tuple[OpenAI, str]:
-    """Retourne (client, model_name) pour un rôle."""
+    """Retourne (client, model_name) pour un rôle.
+
+    Bascule Ollama (instruct XOR coder) avant l'appel si possible.
+    """
+    try:
+        from input.ollama_runtime import ensure_mode, mode_for_role
+
+        ensure_mode(mode_for_role(role))
+    except Exception:
+        pass
     return get_llm_client(), get_model_name(role)

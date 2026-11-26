@@ -263,61 +263,80 @@ def agenda_create(
 
 
 def mail_list(user_id: str, query: str | None = None, max_results: int = 5) -> dict:
-    """Derniers mails (Gmail). query : recherche Gmail (« from:x has:attachment »)."""
+    """Derniers mails (Gmail). query : recherche Gmail (« from:x has:attachment »).
+
+    Paginé jusqu'à ``max_results`` (plafond 500) — pour l'entraînement triage.
+    """
     if not GOOGLE_INTEGRATIONS:
         return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
     service, err = _get_service("gmail", "v1")
     if service is None:
         return {"ok": False, "error": err}
-    n = max(1, min(int(max_results or 5), 15))
+    n = max(1, min(int(max_results or 5), 500))
 
     try:
-        listed = (
-            service.users()
-            .messages()
-            .list(userId="me", q=(query or "").strip() or None, maxResults=n)
-            .execute()
-        ) or {}
         rows = []
-        # Gmail omet ou met `messages: null` quand le résultat est vide
-        for msg in listed.get("messages") or []:
-            mid = (msg or {}).get("id")
-            if not mid:
-                continue
-            meta = (
-                service.users()
-                .messages()
-                .get(
-                    userId="me",
-                    id=mid,
-                    format="metadata",
-                    metadataHeaders=[
-                        "Subject",
-                        "From",
-                        "Date",
-                        "List-Unsubscribe",
-                        "Precedence",
-                        "X-Mailer",
-                    ],
-                )
-                .execute()
-            )
-            headers = {
-                h["name"]: h["value"] for h in meta.get("payload", {}).get("headers", [])
+        page_token = None
+        q = (query or "").strip() or None
+        while len(rows) < n:
+            batch = min(100, n - len(rows))  # Gmail list page size ≤ 100
+            req = {
+                "userId": "me",
+                "q": q,
+                "maxResults": batch,
             }
-            rows.append(
-                {
-                    "id": mid,
-                    "thread_id": meta.get("threadId") or (msg or {}).get("threadId") or "",
-                    "from": headers.get("From", ""),
-                    "date": headers.get("Date", ""),
-                    "title": headers.get("Subject", "(sans objet)"),
-                    "snippet": (meta.get("snippet") or "")[:200],
-                    "label_ids": list(meta.get("labelIds") or []),
-                    "list_unsubscribe": headers.get("List-Unsubscribe", ""),
-                    "precedence": headers.get("Precedence", ""),
+            if page_token:
+                req["pageToken"] = page_token
+            listed = service.users().messages().list(**req).execute() or {}
+            msgs = listed.get("messages") or []
+            if not msgs:
+                break
+            for msg in msgs:
+                if len(rows) >= n:
+                    break
+                mid = (msg or {}).get("id")
+                if not mid:
+                    continue
+                meta = (
+                    service.users()
+                    .messages()
+                    .get(
+                        userId="me",
+                        id=mid,
+                        format="metadata",
+                        metadataHeaders=[
+                            "Subject",
+                            "From",
+                            "Date",
+                            "List-Unsubscribe",
+                            "Precedence",
+                            "X-Mailer",
+                        ],
+                    )
+                    .execute()
+                )
+                headers = {
+                    h["name"]: h["value"]
+                    for h in meta.get("payload", {}).get("headers", [])
                 }
-            )
+                rows.append(
+                    {
+                        "id": mid,
+                        "thread_id": meta.get("threadId")
+                        or (msg or {}).get("threadId")
+                        or "",
+                        "from": headers.get("From", ""),
+                        "date": headers.get("Date", ""),
+                        "title": headers.get("Subject", "(sans objet)"),
+                        "snippet": (meta.get("snippet") or "")[:200],
+                        "label_ids": list(meta.get("labelIds") or []),
+                        "list_unsubscribe": headers.get("List-Unsubscribe", ""),
+                        "precedence": headers.get("Precedence", ""),
+                    }
+                )
+            page_token = listed.get("nextPageToken")
+            if not page_token:
+                break
     except Exception as e:
         return {"ok": False, "error": f"mail inaccessible : {_friendly_google_error(e, what='mail')}"}
 

@@ -51,6 +51,12 @@ _INT_BOUNDS: dict[tuple[str, str], tuple[int | None, int | None]] = {
     ("agenda_list", "days"): (1, 30),
     ("agenda_create", "minutes"): (5, None),
     ("read_local_file", "max_chars"): (1, 50000),
+    ("read_page", "max_chars"): (500, 20000),
+    ("read_pdf_invoice", "max_chars"): (1, 50000),
+    ("ocr_pdf", "max_chars"): (1, 50000),
+    ("pdf_adobe", "max_chars"): (1, 50000),
+    ("github_rest", "max_results"): (1, 50),
+    ("github_rest", "issue_number"): (1, None),
     ("list_files", "limit"): (1, 200),
     ("drive_list", "max_results"): (None, None),
 }
@@ -72,6 +78,35 @@ def _post_fix(task: str, out: dict[str, Any], renamed: dict[str, Any]) -> dict[s
         out["content"] = out.get("content") or ""
     elif task == "read_local_file":
         out["max_chars"] = out.get("max_chars") or None
+    elif task == "read_pdf_invoice":
+        out["max_chars"] = out.get("max_chars") or None
+        if not out.get("path") and out.get("query"):
+            # query souvent = chemin .pdf (schéma tool_request)
+            q = str(out["query"]).strip()
+            if q.lower().endswith(".pdf") or "/" in q or q.startswith("~"):
+                out["path"] = q
+    elif task in {"ocr_pdf", "pdf_adobe"}:
+        out["max_chars"] = out.get("max_chars") or None
+        if not out.get("path") and out.get("query"):
+            q = str(out["query"]).strip()
+            if q.lower().endswith(".pdf") or "/" in q or q.startswith("~"):
+                out["path"] = q
+    elif task in {"whisper_speech", "speech_text"}:
+        if not out.get("path") and out.get("query"):
+            q = str(out["query"]).strip()
+            if "/" in q or q.startswith("~") or "." in q.split()[-1]:
+                out["path"] = q
+    elif task == "github_rest":
+        out["action"] = out.get("action") or "list_issues"
+        out["state"] = out.get("state") or "open"
+        out["max_results"] = out.get("max_results") or 10
+        if not out.get("repo") and out.get("query"):
+            q = str(out["query"]).strip().split()[0]
+            if "/" in q and not q.startswith("http"):
+                out["repo"] = q
+    elif task == "weather_free":
+        if not out.get("city") and out.get("query"):
+            out["city"] = out["query"]
     elif task == "mail_send":
         out["body"] = out.get("body") or ""
     elif task == "sheets_read":

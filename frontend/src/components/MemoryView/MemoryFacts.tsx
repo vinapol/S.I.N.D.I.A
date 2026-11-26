@@ -7,18 +7,39 @@ import "./MemoryFacts.filters.css";
 
 type Mem = ReturnType<typeof useMemory>;
 
-const PROVENANCE_CHIPS: { id: string; label: string }[] = [
+type ProvOpt =
+  | "all"
+  | "moise.pro"
+  | "user"
+  | "mail"
+  | "doc"
+  | "web"
+  | "code"
+  | "machine"
+  | "causal";
+type SortOpt = "recent" | "confidence";
+
+const PROVENANCE_OPTIONS: { id: ProvOpt; label: string }[] = [
+  { id: "all", label: "Toutes les sources" },
+  { id: "moise.pro", label: "moise.pro" },
   { id: "user", label: "Moi" },
-  { id: "doc", label: "Docs" },
+  { id: "mail", label: "Mail" },
   { id: "web", label: "Web" },
+  { id: "doc", label: "Docs" },
   { id: "code", label: "Code" },
   { id: "machine", label: "Machine" },
   { id: "causal", label: "Causal" },
-  { id: "all", label: "Tout" },
+];
+
+const SORT_OPTIONS: { id: SortOpt; label: string }[] = [
+  { id: "recent", label: "Plus récents" },
+  { id: "confidence", label: "Confiance" },
 ];
 
 const PROV_LABEL: Record<string, string> = {
+  "moise.pro": "moise.pro",
   user: "Moi",
+  mail: "Mail",
   doc: "Docs",
   web: "Web",
   code: "Code",
@@ -29,7 +50,9 @@ const PROV_LABEL: Record<string, string> = {
 };
 
 const PROV_ORDER = [
+  "moise.pro",
   "user",
+  "mail",
   "doc",
   "web",
   "code",
@@ -60,8 +83,8 @@ function groupFacts(facts: Fact[]): { key: string; label: string; items: Fact[] 
 
 export function MemoryFacts({ mem }: { mem: Mem }) {
   const [qDraft, setQDraft] = useState(mem.factsFilter.q || "");
-  const prov = mem.factsFilter.provenance || "user";
-  const sort = mem.factsFilter.sort || "recent";
+  const prov = (mem.factsFilter.provenance || "all") as ProvOpt;
+  const sort = (mem.factsFilter.sort || "recent") as SortOpt;
 
   const setFactsFilter = mem.setFactsFilter;
   useEffect(() => {
@@ -89,39 +112,49 @@ export function MemoryFacts({ mem }: { mem: Mem }) {
           onChange={(e) => setQDraft(e.target.value)}
           aria-label="Rechercher dans la mémoire"
         />
-        <div className="fact-sort" role="group" aria-label="Tri">
-          <button
-            type="button"
-            className={sort === "recent" ? "is-on" : ""}
-            onClick={() => mem.setFactsFilter((p) => ({ ...p, sort: "recent" }))}
-          >
-            Récent
-          </button>
-          <button
-            type="button"
-            className={sort === "confidence" ? "is-on" : ""}
-            onClick={() =>
-              mem.setFactsFilter((p) => ({ ...p, sort: "confidence" }))
+        <label className="fact-select-wrap">
+          <span>Filtrer</span>
+          <select
+            className="fact-select"
+            value={prov}
+            onChange={(e) =>
+              mem.setFactsFilter((p) => ({
+                ...p,
+                provenance: e.target.value,
+              }))
             }
+            aria-label="Filtrer par provenance"
           >
-            Confiance
-          </button>
-        </div>
+            {PROVENANCE_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="fact-select-wrap">
+          <span>Trier</span>
+          <select
+            className="fact-select"
+            value={sort}
+            onChange={(e) =>
+              mem.setFactsFilter((p) => ({
+                ...p,
+                sort: e.target.value as SortOpt,
+              }))
+            }
+            aria-label="Trier les faits"
+          >
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
-      <div className="fact-filters" role="group" aria-label="Provenance">
-        {PROVENANCE_CHIPS.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className={prov === c.id ? "is-on" : ""}
-            onClick={() =>
-              mem.setFactsFilter((p) => ({ ...p, provenance: c.id }))
-            }
-          >
-            {c.label}
-          </button>
-        ))}
+      <div className="fact-filters" role="group" aria-label="Options">
         <button
           type="button"
           className={mem.factsFilter.includeExpired ? "is-on" : ""}
@@ -150,7 +183,9 @@ export function MemoryFacts({ mem }: { mem: Mem }) {
 
       <p className="fact-count">
         {mem.facts.length} souvenir{mem.facts.length === 1 ? "" : "s"}
+        {prov === "moise.pro" ? " · moise.pro" : ""}
         {prov === "user" ? " · te concernant" : ""}
+        {prov === "web" ? " · web" : ""}
         {qDraft.trim() ? ` · « ${qDraft.trim()} »` : ""}
       </p>
 

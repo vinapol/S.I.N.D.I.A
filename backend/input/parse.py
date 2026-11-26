@@ -10,7 +10,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from core.sets import INTENTS
-from input.models import client_for, get_llm_client
+from input.models import get_llm_client
+from input.ollama_chat import ollama_chat
 from input.parse_guard import correct_intent, fast_path
 from input.parse_prompt import SYSTEM_PROMPT
 
@@ -22,11 +23,16 @@ DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "moise")
 __all__ = ["parse", "get_llm_client", "SYSTEM_PROMPT"]
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>", flags=re.S | re.I)
+
+
 def _extract_json(text: str) -> dict:
-    text = (text or "").strip()
+    text = _THINK_RE.sub("", text or "").strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
+    if not text:
+        raise json.JSONDecodeError("Expecting value", text, 0)
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -42,6 +48,37 @@ def _extract_json(text: str) -> dict:
             fixed = re.sub(r",\s*}", "}", blob)
             fixed = re.sub(r",\s*]", "]", fixed)
             return json.loads(fixed)
+
+
+def _message_text(message) -> str:
+    """Contenu utile : content, sinon reasoning/thinking (qwen3)."""
+    raw = (getattr(message, "content", None) or "").strip()
+    if raw:
+        return raw
+    for key in ("reasoning", "reasoning_content", "thinking"):
+        alt = getattr(message, key, None)
+        if isinstance(alt, str) and alt.strip():
+            return alt.strip()
+    extra = getattr(message, "model_extra", None) or {}
+    if isinstance(extra, dict):
+        for key in ("reasoning", "reasoning_content", "thinking"):
+            alt = extra.get(key)
+            if isinstance(alt, str) and alt.strip():
+                return alt.strip()
+    return ""
+
+
+def _normalize_parse_data(data: dict) -> dict:
+    """qwen3 dérive parfois du schéma (type/slots au lieu de intent/payload)."""
+    out = dict(data)
+    if not out.get("intent") and out.get("type"):
+        out["intent"] = out["type"]
+    if not out.get("payload"):
+        if isinstance(out.get("slots"), dict):
+            out["payload"] = out["slots"]
+        elif isinstance(out.get("args"), dict):
+            out["payload"] = out["args"]
+    return out
 
 
 def _normalize_payload(intent: str, payload: dict) -> dict:
@@ -60,13 +97,15 @@ def _normalize_payload(intent: str, payload: dict) -> dict:
         if not out.get("parent") and out.get("set_name"):
             out["parent"] = out["set_name"]
 
-    if intent in {"ASSERT_PAIR", "DEDUCE_PAIR"}:
-        if not out.get("rel_name") and out.get("name"):
+    if intent in {"ASSERT_PAIR", "DEDUCE_PAIR", "COMMON_SET"}:
+        if not out.get("rel_name") and out.get("name") and intent != "COMMON_SET":
             out["rel_name"] = out["name"]
         if not out.get("left_el") and out.get("element"):
             out["left_el"] = out["element"]
         if not out.get("right_el") and out.get("set_name"):
             out["right_el"] = out["set_name"]
+        if not out.get("right_el") and out.get("related_element"):
+            out["right_el"] = out["related_element"]
 
     if intent == "ASSERT_RELATION":
         if not out.get("name") and out.get("rel_name"):
@@ -103,23 +142,27 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         payload["user_id"] = user_id
         return {"ok": True, "intent": intent, "payload": payload, "fast_path": True}
 
-    client, model = client_for("parse")
-
     try:
-        response = client.chat.completions.create(
-            model=model,
-            temperature=0,
-            messages=[
+        # /api/chat + think:false (l'endpoint OpenAI /v1 ignore think → ~20s de raisonnement)
+        raw = ollama_chat(
+            [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {
                     "role": "system",
-                    "content": f'Contexte: user_id="{user_id}". Recopie cette valeur dans payload.user_id.',
+                    "content": (
+                        f'Contexte: user_id="{user_id}". Recopie cette valeur dans payload.user_id. '
+                        'Réponds UNIQUEMENT un objet JSON avec les clés "intent" et "payload" '
+                        '(pas "type" / "slots").'
+                    ),
                 },
                 {"role": "user", "content": message},
             ],
+            role="parse",
+            temperature=0.0,
+            think=False,
+            timeout=90.0,
         )
-        raw = response.choices[0].message.content or ""
-        data = _extract_json(raw)
+        data = _normalize_parse_data(_extract_json(raw))
     except Exception as e:
         # Filet : patterns déterministes même si le JSON LLM est cassé
         rescued, payload = correct_intent(message, "CHITCHAT", {})

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
-from input.models import client_for
+from input.ollama_chat import ollama_chat
 from input.persona import PERSONA_PROMPT
+
+# Fenêtre courte dans le prompt — l'historique UI/SQL n'est pas tronqué ici.
+_PROMPT_WINDOW = int(os.getenv("CHAT_PROMPT_WINDOW", "8"))
 
 
 def _build_messages(
@@ -39,7 +43,12 @@ def _build_messages(
                 }
             )
 
-    for turn in history or []:
+    recent = [
+        t
+        for t in (history or [])
+        if t.get("role") in {"user", "assistant"} and (t.get("content") or "").strip()
+    ][-max(2, _PROMPT_WINDOW) :]
+    for turn in recent:
         role = turn.get("role")
         content = (turn.get("content") or "").strip()
         if role in {"user", "assistant"} and content:
@@ -61,14 +70,14 @@ def chitchat(
     history: list[dict[str, Any]] | None = None,
     memory_facts: list[dict[str, Any]] | None = None,
 ) -> dict:
-    client, model = client_for("chitchat")
     try:
-        r = client.chat.completions.create(
-            model=model,
+        reply = ollama_chat(
+            _build_messages(message, user_id, history, memory_facts),
+            role="chitchat",
             temperature=0.6,
-            messages=_build_messages(message, user_id, history, memory_facts),
-        )
-        reply = (r.choices[0].message.content or "").strip()
+            think=False,
+            timeout=90.0,
+        ).strip()
         return {"ok": True, "reply": reply}
     except Exception as e:
         return {"ok": False, "reply": f"Chitchat échoué : {e}"}

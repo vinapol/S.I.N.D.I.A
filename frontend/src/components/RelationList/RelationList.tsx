@@ -31,6 +31,7 @@ export function RelationList(p: Props) {
     <div className="rel-list">
       <h3>⊆ · ∈</h3>
       <SubsetRows subsets={p.subsets} busy={p.busy} onDelete={p.onDeleteSubset} />
+      <h3>∈ avec poids</h3>
       <InstanceRows instances={p.instances} busy={p.busy} onDelete={p.onDeleteInstance} />
       <h3>∪ ∩ ∖ ×</h3>
       <OpRows ops={p.setOps} busy={p.busy} onDelete={p.onDeleteSetOp} />

@@ -9,23 +9,72 @@ import { WorkspacePanel } from "./WorkspacePanel";
 
 type Ctrl = ReturnType<typeof useAppController>;
 
-export function SindiaApp({ a }: { a: Ctrl }) {
-  const [inboxArts, setInboxArts] = useState<WorkspaceArtifact[]>([]);
+type ArtBucket = {
+  inbox: WorkspaceArtifact[];
+  hidden: Set<string>;
+};
+
+const BASE_KEY = "__base__";
+
+export function SindiaApp({
+  a,
+  onLogout,
+}: {
+  a: Ctrl;
+  onLogout?: () => void;
+}) {
+  const [artByScope, setArtByScope] = useState<Record<string, ArtBucket>>({});
   const [focusArtId, setFocusArtId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
+  const [focusSuiviTriNonce, setFocusSuiviTriNonce] = useState(0);
   const prevMsgLen = useRef(a.messages.length);
+
+  const scopeKey = a.projects.activeId || BASE_KEY;
+  const bucket = artByScope[scopeKey] || {
+    inbox: [],
+    hidden: new Set<string>(),
+  };
 
   const artifacts = useMemo(() => {
     const fromChat = extractArtifactsFromMessages(a.messages);
     const chatIds = new Set(fromChat.map((x) => x.id));
     return [
-      ...inboxArts.filter((x) => !chatIds.has(x.id)),
+      ...bucket.inbox.filter((x) => !chatIds.has(x.id)),
       ...fromChat,
-    ];
-  }, [a.messages, inboxArts]);
+    ].filter((x) => !bucket.hidden.has(x.id));
+  }, [a.messages, bucket]);
+
+  function patchScope(mut: (b: ArtBucket) => ArtBucket) {
+    setArtByScope((prev) => {
+      const cur = prev[scopeKey] || {
+        inbox: [] as WorkspaceArtifact[],
+        hidden: new Set<string>(),
+      };
+      return { ...prev, [scopeKey]: mut(cur) };
+    });
+  }
 
   function addArtifact(art: WorkspaceArtifact) {
-    setInboxArts((prev) => [art, ...prev.filter((x) => x.id !== art.id)]);
+    patchScope((b) => {
+      const hidden = new Set(b.hidden);
+      hidden.delete(art.id);
+      return {
+        hidden,
+        inbox: [art, ...b.inbox.filter((x) => x.id !== art.id)],
+      };
+    });
+  }
+
+  function removeArtifact(id: string) {
+    patchScope((b) => {
+      const hidden = new Set(b.hidden);
+      hidden.add(id);
+      return {
+        hidden,
+        inbox: b.inbox.filter((x) => x.id !== id),
+      };
+    });
+    if (focusArtId === id) setFocusArtId(null);
   }
 
   function askSindia(prompt: string) {
@@ -37,7 +86,13 @@ export function SindiaApp({ a }: { a: Ctrl }) {
     setFocusNonce((n) => n + 1);
   }
 
-  // Nouveau brouillon ```mail → ouvre automatiquement le Workspace
+  // Reset focus artefact quand on change de projet
+  useEffect(() => {
+    setFocusArtId(null);
+    prevMsgLen.current = a.messages.length;
+  }, [a.projects.activeId]);
+
+  // Nouveau brouillon ```mail → Workspace ; triage → Suivi / Tri mail
   useEffect(() => {
     if (a.chat.loading) return;
     const len = a.messages.length;
@@ -48,11 +103,23 @@ export function SindiaApp({ a }: { a: Ctrl }) {
     prevMsgLen.current = len;
     const last = [...a.messages].reverse().find((m) => m.role === "assistant");
     if (!last) return;
+    const text = (last.text || "").trim();
+    if (
+      /^Triage proposé\b/i.test(text) ||
+      /^Un triage est déjà en attente/i.test(text)
+    ) {
+      setFocusSuiviTriNonce((n) => n + 1);
+      return;
+    }
     const mail = extractArtifactsFromMessages([last]).find(
       (x) => x.kind === "mail",
     );
     if (mail) openMailWorkspace(mail.id);
   }, [a.messages, a.chat.loading]);
+
+  const scopeLabel = a.projects.active
+    ? `${a.projects.active.kind === "pro" ? "Pro" : "Code"} · ${a.projects.active.name}`
+    : "Hors projet";
 
   return (
     <div className="app" id="app">
@@ -66,10 +133,15 @@ export function SindiaApp({ a }: { a: Ctrl }) {
         onOpenDoc={(d) => void a.docs.openDoc(d)}
         onClosePreview={a.docs.closePreview}
         onAddArtifact={addArtifact}
+        onRemoveArtifact={removeArtifact}
+        onRemoveDoc={(id) => a.actions.removeDoc(id)}
         onAskSindia={askSindia}
         focusArtifactId={focusArtId}
         focusNonce={focusNonce}
+        focusSuiviTriNonce={focusSuiviTriNonce}
         onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
+        projects={a.projects}
+        scopeLabel={scopeLabel}
       />
       <ChatPanel
         sessionId={a.sessionId}
@@ -81,10 +153,19 @@ export function SindiaApp({ a }: { a: Ctrl }) {
         pendingFile={a.chat.pendingFile}
         setPendingFile={a.chat.setPendingFile}
         onSubmit={(e) => void a.chat.submit(e)}
+        onVoiceCommand={(text) => void a.chat.sendText(text)}
         onOpenMailWorkspace={openMailWorkspace}
         onSelectSession={a.selectSession}
         onNewChat={() => void a.onNewChat()}
         onDeleteSession={(id, e) => void a.actions.removeSession(id, e)}
+        onRenameSession={(id, title) => void a.actions.renameSession(id, title)}
+        onLogout={onLogout}
+        scopeLabel={scopeLabel}
+        projectRoot={
+          a.projects.active?.kind === "code"
+            ? a.projects.active.root_path || null
+            : null
+        }
       />
     </div>
   );

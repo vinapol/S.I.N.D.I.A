@@ -295,7 +295,7 @@ def build_mail_draft(
     *,
     project_id: str | None = None,
 ) -> dict[str, Any]:
-    # Si un brouillon existe et que le message ne fait que corriger l'adresse
+    # Si un brouillon existe : patch destinataire et/ou objet (sans régénérer)
     existing = get_draft(user_id)
     only_email = _EMAIL_RE.fullmatch((message or "").strip())
     patch_to = None
@@ -309,11 +309,28 @@ def build_mail_draft(
     elif only_email:
         patch_to = (message or "").strip()
 
+    patch_subject = None
+    m_subj = re.search(
+        r"(?i)(?:objet|sujet)(?:\s+du\s+mail)?\s*(?:est|:|en)\s*"
+        r"[«\"']?(.+?)[»\"']?\s*$",
+        (message or "").strip(),
+    )
+    if m_subj:
+        cand = m_subj.group(1).strip().rstrip(".")
+        if cand and "@" not in cand and len(cand) <= 120:
+            patch_subject = cand
+
     pid = project_id or (existing or {}).get("project_id")
 
-    if existing and patch_to and _is_real_email(patch_to):
-        to = patch_to
-        subject = existing.get("subject") or "Suite à notre échange"
+    if existing and (
+        (patch_to and _is_real_email(patch_to)) or patch_subject
+    ):
+        to = (
+            patch_to
+            if patch_to and _is_real_email(patch_to)
+            else (existing.get("to") or "")
+        )
+        subject = patch_subject or existing.get("subject") or "Suite à notre échange"
         body = existing.get("body") or ""
         save_draft(
             user_id,
@@ -323,10 +340,20 @@ def build_mail_draft(
             goal=existing.get("goal") or message,
             project_id=pid,
         )
+        bits = []
+        if patch_to and _is_real_email(patch_to):
+            bits.append(f"destinataire → {to}")
+        if patch_subject:
+            bits.append(f"objet → « {subject} »")
         return {
             "ok": True,
             "draft": {"to": to, "subject": subject, "body": body},
-            "reply": _format_draft_reply(to, subject, body, need_to=False),
+            "reply": (
+                "Brouillon mis à jour ("
+                + ", ".join(bits)
+                + ").\n\n"
+                + _format_draft_reply(to, subject, body, need_to=not _is_real_email(to))
+            ),
             "deterministic": True,
         }
 

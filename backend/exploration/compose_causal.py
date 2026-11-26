@@ -174,7 +174,10 @@ def _pick_pair(user_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         known_pairs.add(tuple(sorted((a, b))))
 
     langs = [k for k, v in by_lang.items() if len(v) >= 2]
-    random.shuffle(langs)
+    # Python d'abord : le glue LLM mélange souvent Py/TS sinon
+    langs.sort(key=lambda k: 0 if k == "python" else 1)
+    if len(langs) > 1 and random.random() < 0.15:
+        random.shuffle(langs)
     for lang in langs:
         pool = list(by_lang[lang])
         random.shuffle(pool)
@@ -215,9 +218,13 @@ def _propose_composition(a: dict[str, Any], b: dict[str, Any]) -> dict[str, str]
     prompt = (
         f"Tu es un assembleur {lang_label}. On te donne DEUX briques déjà prouvées (A et B).\n"
         "Propose une composition A⊕B qui utilise les DEUX, avec un résultat testable C.\n"
+        "Contraintes glue :\n"
+        f"- Écris UNIQUEMENT du {lang_label} valide (pas d'autre langage).\n"
+        "- INLINE le code de A et B dans le glue (pas d'import depuis utils / modules externes).\n"
+        "- Une fonction claire + assertions simples sur des littéraux.\n"
         "Réponds STRICTEMENT dans cet ordre :\n"
         "1) Une ligne : hypothèse C (ce que la composition fait).\n"
-        f"2) Un bloc ```{fence} avec le code glue (inclure/adapter A et B, exports ok).\n"
+        f"2) Un bloc ```{fence} avec le code glue (A et B inclus).\n"
         f"3) Un bloc ```{fence} UNIQUEMENT d'assertions / tests qui prouvent C "
         "(assert / console.assert).\n"
         "Pas d'autre texte.\n\n"
@@ -228,7 +235,9 @@ def _propose_composition(a: dict[str, Any], b: dict[str, Any]) -> dict[str, str]
     )
     try:
         from openai import OpenAI
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         model = (
             os.getenv("CODER_MODEL")
             or os.getenv("LLM_MODEL_CODE")
@@ -522,6 +531,24 @@ def step(user_id: str = "moise") -> dict[str, Any]:
         )
         snippet_id = saved.get("id")
 
+    graph_learn: dict[str, Any] | None = None
+    try:
+        from world.compose_graph import learn_recipe
+
+        graph_learn = learn_recipe(
+            user_id,
+            ok=(statut == "accepted"),
+            code_a=str(a.get("code") or ""),
+            code_b=str(b.get("code") or ""),
+            glue=glue or "",
+            hypothesis=hyp or "",
+            langage=lang,
+            recipe_id=recipe_id,
+            occurrences=1,
+        )
+    except Exception as exc:
+        graph_learn = {"ok": False, "error": str(exc)}
+
     return {
         "ok": True,
         "recipe_id": recipe_id,
@@ -537,6 +564,7 @@ def step(user_id: str = "moise") -> dict[str, Any]:
         "last_error": last_err if statut != "accepted" else None,
         "composed_snippet_id": snippet_id,
         "causal": statut == "accepted",
+        "graph": graph_learn,
     }
 
 

@@ -87,7 +87,9 @@ def propose_edit(
 
     draft = content
     if draft is None:
-        draft = _llm_draft(message, cand_path, existing, snippets)
+        draft = _llm_draft(
+            message, cand_path, existing, snippets, user_id=user_id
+        )
 
     if not cand_path:
         cand_path = "PATCH.md"
@@ -150,10 +152,14 @@ def _llm_draft(
     path: str | None,
     existing: str,
     snippets: list[dict],
+    *,
+    user_id: str = "moise",
 ) -> str:
     try:
         from openai import OpenAI
+        from input.ollama_runtime import ensure_mode
 
+        ensure_mode("code")
         model = (
             os.getenv("CODER_MODEL")
             or os.getenv("LLM_MODEL_CODE")
@@ -166,6 +172,15 @@ def _llm_draft(
         snip_txt = ""
         if snippets:
             snip_txt = snippets[0].get("code") or ""
+        prior_block = ""
+        try:
+            from world.code_prior import build_code_prior, prior_prompt_block
+
+            prior_block = prior_prompt_block(
+                build_code_prior(user_id, message), max_chars=2000
+            )
+        except Exception:
+            prior_block = ""
         prompt = (
             "Tu es un assistant code. Produis UNIQUEMENT le contenu complet du fichier demandé.\n"
             f"Demande : {message}\n"
@@ -173,12 +188,14 @@ def _llm_draft(
             f"Contenu actuel (extrait) :\n```\n{existing[:3000]}\n```\n"
             f"Snippet prouvé utile :\n```\n{snip_txt[:1500]}\n```\n"
         )
+        if prior_block:
+            prompt += f"\nContexte / leçons / briques :\n{prior_block}\n"
         resp = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=2000,
-            timeout=60,
+            timeout=25,
         )
         raw = resp.choices[0].message.content or ""
         m = re.search(r"```(?:\w+)?\s*\n(.*?)```", raw, re.S)
@@ -211,6 +228,45 @@ def apply_pending(
     }
     if not skip_learn:
         try:
+            from world.graph_feed import feed_from_code_apply
+            from session.projects import get_active_project
+
+            proj = get_active_project(user_id) or {}
+            feed_from_code_apply(
+                user_id,
+                path=prop.get("path"),
+                project_name=proj.get("name") or prop.get("project_id"),
+                project_id=prop.get("project_id"),
+            )
+        except Exception:
+            pass
+        try:
+            from world.code_learn import learn_from_context
+            from session.projects import get_active_project
+
+            proj = get_active_project(user_id) or {}
+            learn_from_context(
+                user_id,
+                ok=True,
+                message=str(prop.get("message") or ""),
+                path=prop.get("path"),
+                project_name=proj.get("name") or prop.get("project_id"),
+            )
+        except Exception:
+            pass
+        try:
+            from world.compose_graph import learn_recipe
+
+            learn_recipe(
+                user_id,
+                ok=True,
+                glue=str(prop.get("new_content") or ""),
+                hypothesis=str(prop.get("message") or ""),
+                langage="python",
+            )
+        except Exception:
+            pass
+        try:
             from world.loop_learn import record_outcome
 
             record_outcome(
@@ -230,7 +286,46 @@ def apply_pending(
 
 
 def discard_pending(user_id: str) -> dict[str, Any]:
-    _PENDING.pop(user_id, None)
+    prop = _PENDING.pop(user_id, None)
+    if prop:
+        try:
+            from world.code_learn import learn_from_context
+            from session.projects import get_active_project
+
+            proj = get_active_project(user_id) or {}
+            learn_from_context(
+                user_id,
+                ok=False,
+                message=str(prop.get("message") or ""),
+                path=prop.get("path"),
+                project_name=proj.get("name") or prop.get("project_id"),
+            )
+        except Exception:
+            pass
+        try:
+            from world.compose_graph import learn_recipe
+
+            learn_recipe(
+                user_id,
+                ok=False,
+                glue=str(prop.get("new_content") or ""),
+                hypothesis=str(prop.get("message") or ""),
+                langage="python",
+            )
+        except Exception:
+            pass
+        try:
+            from world.tool_request import note_code_failure
+
+            note_code_failure(
+                user_id,
+                message=str(prop.get("message") or ""),
+                path=prop.get("path"),
+                error="discard",
+                kind="discard",
+            )
+        except Exception:
+            pass
     return {"ok": True}
 
 

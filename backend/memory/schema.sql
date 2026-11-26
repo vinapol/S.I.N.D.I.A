@@ -35,11 +35,12 @@ CREATE TABLE IF NOT EXISTS relation_subsets (
     parent TEXT NOT NULL,
     PRIMARY KEY (user_id, child, parent)
 );
--- x ∈ A
+-- x ∈ A (poids = force d'appartenance, apprentissage mail / feedback)
 CREATE TABLE IF NOT EXISTS relation_instances (
     user_id TEXT NOT NULL,
     element TEXT NOT NULL,
     set_name TEXT NOT NULL,
+    poids REAL NOT NULL DEFAULT 1.0 CHECK (poids >= 0.0 AND poids <= 10.0),
     PRIMARY KEY (user_id, element, set_name)
 );
 

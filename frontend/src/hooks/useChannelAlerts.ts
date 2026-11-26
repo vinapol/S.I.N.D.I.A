@@ -6,6 +6,12 @@ import {
   type ChannelAlert,
 } from "../api/perception";
 import { isVoiceOn, playAttentionChime, speakAlert } from "../api/voice";
+import { syncAppUnreadBadge } from "../utils/appBadge";
+import {
+  ensureDesktopNotifyPermission,
+  getDesktopNotifyPermission,
+  showDesktopAlertsBatch,
+} from "../utils/desktopNotify";
 
 const POLL_MS = 8000;
 const SEEN_KEY = "sindia_channel_alert_seen";
@@ -42,6 +48,9 @@ export function useChannelAlerts() {
   const [alerts, setAlerts] = useState<ChannelAlert[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [notifyPermission, setNotifyPermission] = useState(
+    getDesktopNotifyPermission,
+  );
   const seen = useRef<Set<string>>(loadSeen());
   const speaking = useRef(false);
 
@@ -56,6 +65,16 @@ export function useChannelAlerts() {
 
       for (const a of fresh) seen.current.add(a.id);
       saveSeen(seen.current);
+
+      // Notif OS si onglet en arrière-plan (permission déjà accordée)
+      showDesktopAlertsBatch(
+        fresh.map((a) => ({
+          id: a.id,
+          title: a.title || "S.I.N.D.I.A.",
+          body: a.body,
+          channel: a.channel,
+        })),
+      );
 
       speaking.current = true;
       try {
@@ -92,6 +111,15 @@ export function useChannelAlerts() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  // Clic sur notif OS → focus + ouvrir le panneau
+  useEffect(() => {
+    function onOpen() {
+      setOpen(true);
+    }
+    window.addEventListener("sindia-open-alerts", onOpen);
+    return () => window.removeEventListener("sindia-open-alerts", onOpen);
+  }, []);
+
   useEffect(() => {
     const tone = alerts.length ? channelTone(alerts[0]?.channel) : null;
     window.dispatchEvent(
@@ -99,7 +127,15 @@ export function useChannelAlerts() {
         detail: { tone, count: alerts.length },
       }),
     );
+    // Pastille rouge sur l’icône onglet / dock (style Slack)
+    void syncAppUnreadBadge(alerts.length);
   }, [alerts]);
+
+  useEffect(() => {
+    return () => {
+      void syncAppUnreadBadge(0);
+    };
+  }, []);
 
   const tone: AlertTone | null = alerts.length
     ? channelTone(alerts[0]?.channel)
@@ -126,6 +162,22 @@ export function useChannelAlerts() {
     }
   }
 
+  async function enableDesktopNotify() {
+    const p = await ensureDesktopNotifyPermission();
+    setNotifyPermission(p);
+    return p;
+  }
+
+  // Demande permission au 1er ouverture du panneau (geste utilisateur)
+  useEffect(() => {
+    if (!open) return;
+    if (getDesktopNotifyPermission() !== "default") return;
+    void (async () => {
+      const p = await ensureDesktopNotifyPermission();
+      setNotifyPermission(p);
+    })();
+  }, [open]);
+
   return {
     alerts,
     open,
@@ -133,7 +185,9 @@ export function useChannelAlerts() {
     busy,
     tone,
     unacked: alerts.length,
+    notifyPermission,
     handleAckAll,
     handleAckOne,
+    enableDesktopNotify,
   };
 }

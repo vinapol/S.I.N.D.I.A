@@ -33,6 +33,11 @@ def provenance_of(source: str | None, tags: list | None = None) -> str:
         return "web"
     if s.startswith("doc:"):
         return "doc"
+    # Triage / envois / boucle mail → pas des souvenirs perso (« Moi »)
+    if s.startswith("mail:") or s.startswith("loop:mail"):
+        return "mail"
+    if s.startswith("loop:"):
+        return "machine"
     if s.startswith("learn:") or s.startswith("inference:"):
         return "causal"
     if s in {"graphe", "graph", "sql"}:

@@ -439,6 +439,18 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
         prior_hint_txt = prior_hint(load_prior(user_id, domain, limit=8), max_items=3)
     except Exception:
         prior_hint_txt = ""
+    try:
+        from world.plan_learn import score_goal
+
+        sw = score_goal(user_id, goal, scenario)
+        if sw.get("reasons"):
+            bits = "; ".join(sw["reasons"][:3])
+            prior_hint_txt = (
+                (prior_hint_txt + "\n" if prior_hint_txt else "")
+                + f"Poids plan : {bits}"
+            )
+    except Exception:
+        pass
 
     steps, sim = build_steps(user_id, goal, scenario)
     if prior_hint_txt and steps:
@@ -635,8 +647,29 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
             },
             extra_tags=["plan", "hitl"],
         )
+        from world.plan_learn import learn_from_decide
+
+        learn_from_decide(
+            user_id,
+            ok=bool(ok_exec and accept),
+            goal=str(row.get("goal") or ""),
+            scenario=str(scenario or ""),
+        )
     except Exception:
         pass
+    # Graphe métier : candidates decide / organisation
+    if accept:
+        try:
+            from world.graph_feed import feed_from_plan
+
+            feed_from_plan(
+                user_id,
+                goal=row.get("goal"),
+                scenario=row.get("scenario") or "plan",
+                accept=True,
+            )
+        except Exception:
+            pass
 
     return {
         "ok": True if not executed or executed.get("ok") else False,

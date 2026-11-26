@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type {
+  ComposeRel,
   DeclRel,
   Fact,
   InstanceRel,
@@ -17,6 +18,7 @@ export function useMemoryState() {
   const [setOps, setSetOps] = useState<SetOpRel[]>([]);
   const [decls, setDecls] = useState<DeclRel[]>([]);
   const [pairs, setPairs] = useState<PairRel[]>([]);
+  const [composes, setComposes] = useState<ComposeRel[]>([]);
   const [candidates, setCandidates] = useState<RelationCandidate[]>([]);
   const [candidatesTotal, setCandidatesTotal] = useState(0);
   const [candidatesPage, setCandidatesPage] = useState(0); // 0-indexed
@@ -30,7 +32,7 @@ export function useMemoryState() {
   }>({
     includeExpired: false,
     onlyConflicts: false,
-    provenance: "user", // « Moi » par défaut — souvenirs personnels
+    provenance: "all", // tout (web/code/moi) — sinon les faits web restent invisibles
     q: "",
     sort: "recent",
   });
@@ -49,6 +51,8 @@ export function useMemoryState() {
     setDecls,
     pairs,
     setPairs,
+    composes,
+    setComposes,
     candidates,
     setCandidates,
     candidatesTotal,

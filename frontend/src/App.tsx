@@ -1,12 +1,14 @@
 import { ConfirmDialog } from "./components/ConfirmDialog/ConfirmDialog";
+import { LoginScreen } from "./components/LoginScreen/LoginScreen";
 import { useAppController } from "./hooks/useAppController";
+import { useAuth } from "./hooks/useAuth";
 import { SindiaApp } from "./shell/SindiaApp";
 
-export default function App() {
+function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
   const a = useAppController();
   return (
     <>
-      <SindiaApp a={a} />
+      <SindiaApp a={a} onLogout={onLogout} />
       {a.actions.pending ? (
         <ConfirmDialog
           title={
@@ -22,4 +24,27 @@ export default function App() {
       ) : null}
     </>
   );
+}
+
+export default function App() {
+  const auth = useAuth();
+
+  if (auth.state.status === "loading") {
+    return (
+      <div className="login-screen">
+        <p className="login-hint">Chargement…</p>
+      </div>
+    );
+  }
+
+  if (auth.state.status === "login") {
+    return (
+      <LoginScreen
+        defaultUser={auth.state.defaultUser}
+        onSuccess={auth.onLoginSuccess}
+      />
+    );
+  }
+
+  return <AuthenticatedApp onLogout={() => void auth.logout()} />;
 }

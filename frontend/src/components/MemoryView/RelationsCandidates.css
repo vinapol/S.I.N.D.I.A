@@ -33,6 +33,44 @@
   color: var(--muted, var(--muted, #a0a6b0));
 }
 
+.rel-cands-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.55rem 0.75rem;
+  margin: 0.15rem 0 0.2rem;
+}
+
+.rel-cands-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted, #a0a6b0);
+}
+
+.rel-cands-select {
+  font: inherit;
+  font-size: 0.78rem;
+  text-transform: none;
+  letter-spacing: normal;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  background: var(--bg, #0c0a10);
+  color: var(--ink, #f2f3f5);
+  min-width: 9.5rem;
+}
+
+.rel-cands-toolbar-meta {
+  font-size: 0.72rem;
+  color: var(--muted, #a0a6b0);
+  align-self: center;
+  margin-left: auto;
+}
+
 .rel-cands-empty {
   margin: 0.25rem 0 0;
   font-size: 0.85rem;

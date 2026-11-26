@@ -13,6 +13,8 @@ PY       := $(VENV)/bin/python
 BACKEND_HOST  ?= 0.0.0.0
 BACKEND_PORT  ?= 8000
 BACKEND_URL   ?= http://$(BACKEND_HOST):$(BACKEND_PORT)
+# Proxy Vite → toujours 127.0.0.1 (0.0.0.0 côté client provoque des 502 intermittents)
+PROXY_BACKEND_URL ?= http://127.0.0.1:$(BACKEND_PORT)
 FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 reste l'adresse officielle
 FRONTEND_PORT ?= 5175
 TEXT          ?= Bonjour, je suis SINDIA.
@@ -24,14 +26,14 @@ help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-# Exclure data/ (WAV TTS, médias) du watch — sinon le worker meurt / zombie sous --reload
-UVICORN_RELOAD_EXCLUDES := --reload-exclude 'data/*' --reload-exclude 'data/**' --reload-exclude '*.wav' --reload-exclude '*.mp3' --reload-exclude '__pycache__/*' --reload-exclude '**/__pycache__/*'
+# Exclure data/ + artefacts — sinon le worker meurt / zombie sous --reload (Failed to fetch)
+UVICORN_RELOAD_EXCLUDES := --reload-exclude 'data/*' --reload-exclude 'data/**' --reload-exclude '*.wav' --reload-exclude '*.mp3' --reload-exclude '__pycache__/*' --reload-exclude '**/__pycache__/*' --reload-exclude '*.json' --reload-exclude 'tests/*' --reload-exclude 'tests/**' --reload-delay 0.75
 
 dev: env up ## Lance TOUT : stack docker + API + frontend + mobile (Ctrl-C stoppe)
 	@trap 'kill 0' EXIT INT TERM; \
 	( cd $(BACKEND) && set -a && . ./.env && set +a && \
 		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES) ) & \
-	( cd $(FRONTEND) && exec env BACKEND_URL=$(BACKEND_URL) \
+	( cd $(FRONTEND) && exec env BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort ) & \
 	$(MAKE) --no-print-directory -s mobile & \
 	wait
@@ -53,7 +55,7 @@ backend-watch: ## API stable + auto-relance (nuit / L2) — sans --reload
 	./scripts/backend-watch.sh
 
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
-	cd $(FRONTEND) && BACKEND_URL=$(BACKEND_URL) \
+	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
 
 mobile: ## Lance l'app mobile (Expo, QR du LAN ; a = émulateur, i = iOS)

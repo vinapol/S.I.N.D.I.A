@@ -33,6 +33,23 @@ def test_fast_path_creer_moi_fichier_python():
     fp = fast_path(msg)
     assert fp is not None
     assert fp[0] == "CREATE_FILE"
+    # le message user ne doit PAS devenir le corps du fichier
+    assert fp[1].get("content") in (None, "")
+
+
+def test_template_count_occurrences(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "session.file_create._active_root", lambda _uid: tmp_path
+    )
+    out = handle_create_file(
+        "u",
+        "créer moi un fichier python avec un code pour compter "
+        "le nombre d'occurence d'un mot dans une liste de mot.",
+    )
+    assert out.get("ok")
+    text = Path(out["path"]).read_text(encoding="utf-8")
+    assert "def compter_occurrences" in text
+    assert "créer moi" not in text
 
 
 def test_guard_create_fichier_texte():
@@ -87,6 +104,25 @@ def test_handle_create_file_python_fallback(tmp_path: Path, monkeypatch):
     )
     assert out["ok"], out
     assert (tmp_path / "calc.py").read_text().startswith("print")
+
+
+def test_direct_snippet_print_no_llm(tmp_path: Path, monkeypatch):
+    """print(1) doit s'écrire sans appeler le LLM (évite hang Ollama)."""
+    monkeypatch.setattr(
+        "session.file_create._active_root",
+        lambda _uid: tmp_path,
+    )
+
+    def boom(*_a, **_k):
+        raise AssertionError("LLM ne doit pas être appelé")
+
+    monkeypatch.setattr("session.file_create._llm_content", boom)
+    out = handle_create_file(
+        "u",
+        "créer moi un fichier python test_robust.py avec print(1)",
+    )
+    assert out["ok"], out
+    assert (tmp_path / "test_robust.py").read_text().strip() == "print(1)"
 
 
 def test_resolve_under_project(tmp_path: Path, monkeypatch):

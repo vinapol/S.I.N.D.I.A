@@ -10,6 +10,9 @@ def test_provenance_of():
     assert ws.provenance_of("capteur:machine") == "machine"
     assert ws.provenance_of("web:https://x") == "web"
     assert ws.provenance_of("user") == "user"
+    assert ws.provenance_of("mail:triage") == "mail"
+    assert ws.provenance_of("mail:sent") == "mail"
+    assert ws.provenance_of("loop:mail") == "mail"
     assert ws.provenance_of("exploration:level2") == "code"
     assert (
         ws.provenance_of("web:https://vinapol.github.io/site-offre/")

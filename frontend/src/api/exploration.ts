@@ -202,10 +202,14 @@ export async function listSnippets(opts?: {
   return res.json();
 }
 
+export type ProjectKind = "pro" | "code";
+
 export type CodeProject = {
   id: string;
   name: string;
-  root_path: string;
+  kind?: ProjectKind;
+  description?: string | null;
+  root_path?: string | null;
   stack: string;
   active: boolean;
   remote_provider?: string | null;
@@ -220,8 +224,42 @@ export async function listProjects(): Promise<{
   return res.json();
 }
 
+export async function createProject(body: {
+  name: string;
+  kind: ProjectKind;
+  description?: string;
+  root_path?: string;
+  stack?: string;
+  activate?: boolean;
+}): Promise<{ ok: boolean; project?: CodeProject; error?: string }> {
+  const res = await fetch("/assist/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: "moise", ...body }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 export async function activateProject(id: string): Promise<unknown> {
   const res = await fetch(`/assist/projects/${id}/activate`, { method: "POST" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function clearActiveProject(): Promise<unknown> {
+  // /deactivate : ne peut pas être capturé par /{project_id} (405 Method Not Allowed)
+  const res = await fetch("/assist/projects/deactivate?user_id=moise", {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function deleteProject(id: string): Promise<unknown> {
+  const res = await fetch(`/assist/projects/${id}?user_id=moise`, {
+    method: "DELETE",
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }

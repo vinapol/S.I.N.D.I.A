@@ -17,6 +17,7 @@ export async function uploadThenChat(
   sessionId: string,
   setMessages: React.Dispatch<React.SetStateAction<Msg[]>>,
   onDone?: () => Promise<void>,
+  projectId?: string | null,
 ) {
   let title: string | undefined;
   if (file) {
@@ -39,7 +40,7 @@ export async function uploadThenChat(
   const voice = isVoiceOn();
   const data = await sendChat(
     title ? `à propos du document « ${title} » : ${text}` : text,
-    { sessionId, voice },
+    { sessionId, voice, projectId },
   );
   push(setMessages, "assistant", formatAssistant(data), data.intent);
   if (voice && data.audio_url) playUrl(data.audio_url);

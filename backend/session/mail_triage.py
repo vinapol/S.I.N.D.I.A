@@ -25,7 +25,17 @@ ACTIVE = os.getenv("MAIL_TRIAGE_ACTIVE", "1").strip().lower() not in (
     "False",
 )
 QUERY = os.getenv("MAIL_TRIAGE_QUERY", "in:inbox newer_than:7d")
+# Scan quotidien léger (≤12) ; entraînement force jusqu'à TRAIN_MAX
 MAX_PER_RUN = max(1, min(int(os.getenv("MAIL_TRIAGE_MAX", "5")), 12))
+TRAIN_MAX = max(MAX_PER_RUN, min(int(os.getenv("MAIL_TRIAGE_TRAIN_MAX", "500")), 1000))
+TRAIN_QUERY = os.getenv("MAIL_TRIAGE_TRAIN_QUERY", "in:inbox")
+# Auto-apprend les guesses nettes en mode train (sans toucher Gmail)
+TRAIN_AUTO_LEARN = os.getenv("MAIL_TRIAGE_TRAIN_AUTO_LEARN", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 DAILY_MAX = max(1, int(os.getenv("MAIL_TRIAGE_DAILY_MAX", "20")))
 INTERVAL_S = max(60, int(os.getenv("MAIL_TRIAGE_INTERVAL_S", "21600")))  # 6 h
 USE_LLM = os.getenv("MAIL_TRIAGE_USE_LLM", "0").strip().lower() in (
@@ -62,13 +72,48 @@ _TEXT_PROMO = re.compile(
     r"code\s+promo|parrainage|cashback"
     r")\b"
 )
-_TEXT_UTILE = re.compile(
+# Utile « dur » : argent / admin — on laisse passer même si bruit compte autour
+_TEXT_UTILE_HARD = re.compile(
     r"(?i)\b("
-    r"facture|invoice|re[cç]u|paiement|payment|rdv|rendez[- ]vous|"
-    r"contrat|signature|urgent|otp|code\s+de\s+v[eé]rification|"
-    r"mot\s+de\s+passe|password|reset|livraison|suivi\s+colis|"
-    r"banque|imp[oô]t|urssaf|assurance"
+    r"facture|invoice|re[cç]u(?:\s+de\s+paiement)?|paiement|payment|"
+    r"pr[eé]l[eè]vement|virement|iban|rib|"
+    r"banque|bancaire|cr[eé]dit\s+agricole|soci[eé]t[eé]\s+g[eé]n[eé]rale|"
+    r"bnp|boursorama|fortuneo|nickel|imp[oô]t|urssaf|assurance|mutuelle|"
+    r"contrat|signature|notaire|"
+    r"livraison|suivi\s+colis|"
+    r"rdv|rendez[- ]vous|passeport|carte\s+d['’]identit[eé]"
     r")\b"
+)
+# Ancien filet utile (hors hard) — score plus faible
+_TEXT_UTILE_SOFT = re.compile(
+    r"(?i)\b("
+    r"urgent|otp|code\s+de\s+v[eé]rification|"
+    r"mot\s+de\s+passe|password|reset"
+    r")\b"
+)
+# Bruit « compte / abo / confirm email » → pas utile sauf hard (paiement/banque…)
+_TEXT_ACCOUNT_NOISE = re.compile(
+    r"(?i)\b("
+    r"confirm(?:e[rz]?|ation)?\s+(?:votre\s+)?(?:adresse\s+)?e-?mails?|"
+    r"v[eé]rifiez\s+(?:votre\s+)?(?:adresse\s+)?e-?mails?|"
+    r"validate\s+your\s+e-?mail|verify\s+your\s+e-?mail|"
+    r"bienvenue\s+sur|welcome\s+to|"
+    r"cr[eé]e[zr]?\s+votre\s+compte|account\s+created|votre\s+compte\s+a\s+bien\s+[eé]t[eé]\s+cr[eé][eé]|"
+    r"renouvellement\s+de\s+(?:votre\s+)?abonnement|renew(?:al)?\s+of\s+your\s+subscription|"
+    r"n['’]avons\s+pas\s+pu\s+traiter|we\s+couldn['’]?t\s+process|"
+    r"abonnement|subscription|essai\s+gratuit|free\s+trial|"
+    r"mettre\s+[àa]\s+jour\s+(?:vos\s+)?(?:informations|moyen\s+de\s+paiement)"
+    r")\b"
+)
+# « paiement » lié à un abo streaming ≠ facture/banque
+_TEXT_PAYMENT_SUB_NOISE = re.compile(
+    r"(?i)("
+    r"moyen\s+de\s+paiement|"
+    r"paiement\s+d['’]abonnement|"
+    r"payment\s+method|"
+    r"update\s+your\s+(?:billing|payment)|"
+    r"renouvellement.{0,40}paiement|paiement.{0,40}abonnement"
+    r")"
 )
 
 
@@ -152,6 +197,7 @@ def _today() -> str:
 def load_triage_prior(user_id: str) -> dict[str, Any]:
     """Mémoire de jugement : décisions appliquées + faits descriptifs."""
     prior: dict[str, Any] = {
+        "user_id": user_id,
         "promo_domains": set(),
         "utile_domains": set(),
         "promo_themes": set(),
@@ -219,6 +265,8 @@ def load_triage_prior(user_id: str) -> dict[str, Any]:
                 prior["fact_blobs"].append(blob)
     except Exception:
         pass
+    # Graphe (chargé à part ; scoré par mail dans classify_row)
+    prior.setdefault("graph_ready", True)
     return prior
 
 
@@ -252,15 +300,40 @@ def classify_row(
         score -= 0.3
         reasons.append(f"Precedence:{prec}")
 
+    soft_utile = bool(_TEXT_UTILE_SOFT.search(blob))
+    account_noise = bool(_TEXT_ACCOUNT_NOISE.search(blob))
+    payment_sub_noise = bool(_TEXT_PAYMENT_SUB_NOISE.search(blob))
+    hard_utile = bool(_TEXT_UTILE_HARD.search(blob))
+    # Facture/banque réelles seulement — pas « moyen de paiement » d'un abo
+    if hard_utile and payment_sub_noise and not re.search(
+        r"(?i)\b(facture|invoice|banque|bancaire|virement|pr[eé]l[eè]vement|"
+        r"imp[oô]t|urssaf|assurance|contrat)\b",
+        blob,
+    ):
+        hard_utile = False
+        reasons.append("paiement d'abonnement ignoré (pas facture/banque)")
+
+    # noreply/hello@ OK pour banques/factures — sinon ça écrase le signal argent
     if _FROM_PROMO.search(frm):
-        score -= 0.4
-        reasons.append("expéditeur automatisé")
-    if _TEXT_PROMO.search(blob):
+        if hard_utile:
+            reasons.append("expéditeur auto toléré (paiement/banque)")
+        else:
+            score -= 0.4
+            reasons.append("expéditeur automatisé")
+    if _TEXT_PROMO.search(blob) and not hard_utile:
         score -= 0.35
         reasons.append("vocabulaire promo")
-    if _TEXT_UTILE.search(blob):
-        score += 0.5
-        reasons.append("vocabulaire utile")
+
+    if hard_utile:
+        score += 0.55
+        reasons.append("vocabulaire utile fort (paiement/banque/admin)")
+    elif soft_utile and not account_noise:
+        score += 0.35
+        reasons.append("vocabulaire utile soft")
+    if (account_noise or payment_sub_noise) and not hard_utile:
+        # confirm email / abo / welcome → pas « utile » sauf argent/admin
+        score -= 0.55
+        reasons.append("bruit compte/abonnement/confirm email")
 
     # --- Apprentissage depuis souvenirs / décisions passées ---
     if prior:
@@ -288,17 +361,65 @@ def classify_row(
                 score += 0.1
                 reasons.append("souvenir triage: domaine cité comme utile")
 
+    # Mots importants (toujours calculés — stockés en meta au scan)
+    keywords: list[str] = []
+    try:
+        from world.mail_learn import extract_important, score_from_weights
+
+        keywords = extract_important(
+            from_addr=frm, subject=subject, snippet=snippet
+        )
+        uid = (prior or {}).get("user_id") or row.get("user_id") or "moise"
+        sw = score_from_weights(str(uid), keywords)
+        if sw.get("delta"):
+            score += float(sw["delta"])
+        for rsn in sw.get("reasons") or []:
+            if rsn not in reasons:
+                reasons.append(rsn)
+        force_inc = bool(sw.get("force_incertain"))
+    except Exception:
+        force_inc = False
+
+    # Prior graphe : entités connues (client/humain vs promo)
+    try:
+        from world.graph_prior import mail_entity_hints
+
+        uid = (prior or {}).get("user_id") or row.get("user_id") or "moise"
+        gh = mail_entity_hints(
+            str(uid),
+            from_addr=frm,
+            subject=subject,
+            snippet=snippet,
+        )
+        if gh.get("utile_boost"):
+            score += float(gh["utile_boost"])
+        if gh.get("promo_boost"):
+            score -= float(gh["promo_boost"])
+        for rsn in gh.get("reasons") or []:
+            if rsn not in reasons:
+                reasons.append(rsn)
+    except Exception:
+        pass
+
     score = max(-1.0, min(1.0, score))
-    if score <= -0.25:
+    if force_inc and abs(score) < 0.35:
+        guess = "incertain"
+    elif score <= -0.25:
         guess = "promo"
     elif score >= 0.25:
-        guess = "utile"
+        # Garde-fou : bruit compte/abo sans signal argent/admin → incertain (pas utile)
+        if (account_noise or payment_sub_noise) and not hard_utile:
+            guess = "incertain"
+            reasons.append("garde-fou: utile bloqué sans paiement/banque/admin")
+        else:
+            guess = "utile"
     else:
         guess = "incertain"
     return {
         "guess": guess,
         "score": round(score, 3),
         "reasons": reasons,
+        "keywords": keywords,
     }
 
 
@@ -324,6 +445,7 @@ def _pending_plan_for_user(user_id: str) -> dict | None:
 
 
 def list_pending(user_id: str, limit: int = 30) -> dict:
+    lim = max(1, min(int(limit or 30), TRAIN_MAX))
     conn = get_connection()
     try:
         ensure_schema(conn)
@@ -331,12 +453,12 @@ def list_pending(user_id: str, limit: int = 30) -> dict:
             """
             SELECT id::text AS id, gmail_id, thread_id, from_addr, subject,
                    snippet, guess, score, reasons, label_ids, statut,
-                   plan_id::text AS plan_id, batch_id, created_at
+                   plan_id::text AS plan_id, batch_id, created_at, meta
             FROM mail_triage
             WHERE user_id = %s AND statut = 'pending'
             ORDER BY created_at DESC LIMIT %s
             """,
-            (user_id, limit),
+            (user_id, lim),
         ).fetchall()
         data = []
         for r in rows or []:
@@ -364,26 +486,65 @@ def set_guess(user_id: str, item_id: str, guess: str) -> dict:
     conn = get_connection()
     try:
         ensure_schema(conn)
+        prev = conn.execute(
+            """
+            SELECT id::text AS id, guess, meta, from_addr, subject, snippet
+            FROM mail_triage
+            WHERE user_id = %s AND id = %s AND statut = 'pending'
+            """,
+            (user_id, item_id),
+        ).fetchone()
+        if not prev:
+            return {"ok": False, "error": "item introuvable ou déjà tranché"}
+        old_guess = prev["guess"]
+        meta = prev.get("meta") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        keywords = list(meta.get("keywords") or [])
+        if not keywords:
+            from world.mail_learn import extract_important
+
+            keywords = extract_important(
+                from_addr=prev.get("from_addr") or "",
+                subject=prev.get("subject") or "",
+                snippet=prev.get("snippet") or "",
+            )
+        patch = {
+            "manual_override": True,
+            "guess_before": old_guess,
+            "keywords": keywords,
+        }
         row = conn.execute(
             """
             UPDATE mail_triage
-            SET guess = %s, meta = meta || %s::jsonb
+            SET guess = %s, meta = coalesce(meta, '{}'::jsonb) || %s::jsonb
             WHERE user_id = %s AND id = %s AND statut = 'pending'
-            RETURNING id::text AS id, guess, gmail_id, subject
+            RETURNING id::text AS id, guess, gmail_id, subject, meta
             """,
-            (
-                guess,
-                json.dumps({"manual_override": True}),
-                user_id,
-                item_id,
-            ),
+            (guess, json.dumps(patch, ensure_ascii=False), user_id, item_id),
         ).fetchone()
         if not row:
             return {"ok": False, "error": "item introuvable ou déjà tranché"}
+        # Apprentissage immédiat si correction
+        learned = False
+        if old_guess != guess and not meta.get("learned"):
+            try:
+                from world.mail_learn import learn_from_correction, mark_item_learned
+
+                learn_from_correction(user_id, keywords, old_guess, guess)
+                mark_item_learned(conn, user_id, item_id)
+                learned = True
+            except Exception:
+                pass
         conn.commit()
         # Resync plan steps with current pending guesses of same batch
         _refresh_pending_plan_steps(user_id)
-        return {"ok": True, "data": dict(row)}
+        out = dict(row)
+        out["learned"] = learned
+        return {"ok": True, "data": out}
     except Exception as e:
         conn.rollback()
         return {"ok": False, "error": str(e)}
@@ -459,8 +620,14 @@ def run_triage(
     *,
     force: bool = False,
     limit: int | None = None,
+    query: str | None = None,
+    train: bool = False,
 ) -> dict:
-    """Scan inbox → classifie → crée items + 1 plan HITL (si pubs/utiles)."""
+    """Scan inbox → classifie → crée items + 1 plan HITL (si pubs/utiles).
+
+    ``train=True`` : jusqu'à TRAIN_MAX mails (défaut 200), query TRAIN_QUERY
+    (inbox sans fenêtre 7j) — pour apprendre sur l'historique déjà reçu.
+    """
     if not ACTIVE and not force:
         return {"ok": False, "error": "MAIL_TRIAGE_ACTIVE=0", "skipped": True}
 
@@ -470,7 +637,7 @@ def run_triage(
     if state.get("day") != today:
         state["day"] = today
         state["day_count"] = 0
-    if not force:
+    if not force and not train:
         if state.get("day_count", 0) >= DAILY_MAX:
             return {
                 "ok": True,
@@ -490,7 +657,7 @@ def run_triage(
             }
 
     existing = _pending_plan_for_user(user_id)
-    if existing and not force:
+    if existing and not force and not train:
         pending = list_pending(user_id)
         return {
             "ok": True,
@@ -513,11 +680,23 @@ def run_triage(
                 }
             # Slot tenu seulement pour signaler ; classif reste heuristique ici.
             return _run_triage_body(
-                user_id, limit=limit, state=state, now=now, force=force
+                user_id,
+                limit=limit,
+                state=state,
+                now=now,
+                force=force or train,
+                query=query,
+                train=train,
             )
 
     return _run_triage_body(
-        user_id, limit=limit, state=state, now=now, force=force
+        user_id,
+        limit=limit,
+        state=state,
+        now=now,
+        force=force or train,
+        query=query,
+        train=train,
     )
 
 
@@ -528,11 +707,15 @@ def _run_triage_body(
     state: dict,
     now: float,
     force: bool = False,
+    query: str | None = None,
+    train: bool = False,
 ) -> dict:
     from tools.google_api import mail_list
 
-    n = max(1, min(limit or MAX_PER_RUN, MAX_PER_RUN))
-    listed = mail_list(user_id, query=QUERY, max_results=n)
+    cap = TRAIN_MAX if (train or (limit and limit > MAX_PER_RUN)) else MAX_PER_RUN
+    n = max(1, min(int(limit or (TRAIN_MAX if train else MAX_PER_RUN)), cap))
+    q = (query or "").strip() or (TRAIN_QUERY if train else QUERY)
+    listed = mail_list(user_id, query=q, max_results=n)
     if not listed.get("ok"):
         return {"ok": False, "error": listed.get("error") or "mail_list échoué"}
 
@@ -572,15 +755,17 @@ def _run_triage_body(
                 (user_id, mid),
             ).fetchone()
             prev_statut = (prev or {}).get("statut") if prev else None
-            # Déjà appliqué (archivé / label) → ne pas re-proposer
-            if prev_statut in {"applied", "executed"}:
-                continue
-            # Déjà en attente → garde (sauf force : reclasse dans ce batch)
-            if prev_statut == "pending" and not force:
-                continue
-            # Sans force : ignore rejetés / skipped (déjà vus)
-            if prev_statut in {"rejected", "skipped"} and not force:
-                continue
+            # Entraînement : on reclasse aussi l'historique déjà applied/skipped
+            if not train:
+                # Déjà appliqué (archivé / label) → ne pas re-proposer
+                if prev_statut in {"applied", "executed"}:
+                    continue
+                # Déjà en attente → garde (sauf force : reclasse dans ce batch)
+                if prev_statut == "pending" and not force:
+                    continue
+                # Sans force : ignore rejetés / skipped (déjà vus)
+                if prev_statut in {"rejected", "skipped"} and not force:
+                    continue
 
             clf = classify_row(row, prior=prior)
             classified.append({**row, **clf})
@@ -588,6 +773,13 @@ def _run_triage_body(
             snippet = (row.get("snippet") or "")[:240]
             reasons_js = json.dumps(clf["reasons"], ensure_ascii=False)
             labels_js = json.dumps(row.get("label_ids") or [])
+            meta_js = json.dumps(
+                {
+                    "keywords": clf.get("keywords") or [],
+                    "guess_initial": clf["guess"],
+                },
+                ensure_ascii=False,
+            )
             if prev:
                 conn.execute(
                     """
@@ -603,7 +795,8 @@ def _run_triage_body(
                         batch_id = %s,
                         statut = 'pending',
                         decided_at = NULL,
-                        plan_id = NULL
+                        plan_id = NULL,
+                        meta = coalesce(meta, '{}'::jsonb) || %s::jsonb
                     WHERE user_id = %s AND gmail_id = %s
                     """,
                     (
@@ -616,6 +809,7 @@ def _run_triage_body(
                         reasons_js,
                         labels_js,
                         batch_id,
+                        meta_js,
                         user_id,
                         mid,
                     ),
@@ -625,9 +819,10 @@ def _run_triage_body(
                     """
                     INSERT INTO mail_triage (
                         user_id, gmail_id, thread_id, from_addr, subject, snippet,
-                        guess, score, reasons, label_ids, batch_id, statut
+                        guess, score, reasons, label_ids, batch_id, statut, meta
                     ) VALUES (
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, 'pending'
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, 'pending',
+                        %s::jsonb
                     )
                     ON CONFLICT (user_id, gmail_id) DO NOTHING
                     """,
@@ -643,6 +838,7 @@ def _run_triage_body(
                         reasons_js,
                         labels_js,
                         batch_id,
+                        meta_js,
                     ),
                 )
         conn.commit()
@@ -681,7 +877,95 @@ def _run_triage_body(
             ),
         }
 
+    # --- 2C : auto-apply si score assez net (jamais en mode train) ---
+    auto_promo: list[str] = []
+    auto_utile: list[str] = []
+    train_learned = 0
+    from world.mail_learn import auto_apply_enabled, is_confident_guess
+
+    if train and TRAIN_AUTO_LEARN and items:
+        # Full-inbox : apprend les guesses nettes (poids) sans toucher Gmail
+        conf_ids = [
+            i["gmail_id"]
+            for i in items
+            if i.get("gmail_id")
+            and is_confident_guess(i.get("guess") or "", i.get("score"))
+            and (i.get("guess") or "") in ("promo", "utile", "incertain")
+        ]
+        if conf_ids:
+            try:
+                _learn_weights_for_gmail_ids(user_id, conf_ids)
+                train_learned = len(conf_ids)
+                conn = get_connection()
+                try:
+                    ensure_schema(conn)
+                    conn.execute(
+                        """
+                        UPDATE mail_triage
+                        SET statut = 'skipped',
+                            decided_at = CURRENT_TIMESTAMP,
+                            meta = coalesce(meta, '{}'::jsonb)
+                                || '{"learned": true, "train_only": true,
+                                    "train_auto": true}'::jsonb
+                        WHERE user_id = %s AND statut = 'pending'
+                          AND gmail_id = ANY(%s)
+                        """,
+                        (user_id, conf_ids),
+                    )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                finally:
+                    conn.close()
+                conf_set = set(conf_ids)
+                promo_ids = [g for g in promo_ids if g not in conf_set]
+                utile_ids = [g for g in utile_ids if g not in conf_set]
+                items = [i for i in items if i.get("gmail_id") not in conf_set]
+                incertains = [i for i in items if i.get("guess") == "incertain"]
+            except Exception:
+                train_learned = 0
+
+    if (not train) and auto_apply_enabled():
+        for i in items:
+            gid = i.get("gmail_id")
+            if not gid:
+                continue
+            if is_confident_guess(i.get("guess") or "", i.get("score")):
+                if i.get("guess") == "promo":
+                    auto_promo.append(gid)
+                elif i.get("guess") == "utile":
+                    auto_utile.append(gid)
+        if auto_promo or auto_utile:
+            try:
+                apply_triage_action(
+                    user_id,
+                    promo_ids=auto_promo,
+                    utile_ids=auto_utile,
+                    plan_id=None,
+                )
+            except Exception:
+                auto_promo, auto_utile = [], []
+            # Retirer du pending HITL ce qui a déjà été appliqué
+            auto_set = set(auto_promo) | set(auto_utile)
+            promo_ids = [g for g in promo_ids if g not in auto_set]
+            utile_ids = [g for g in utile_ids if g not in auto_set]
+            items = [i for i in items if i.get("gmail_id") not in auto_set]
+            incertains = [i for i in items if i.get("guess") == "incertain"]
+
     if not promo_ids and not utile_ids:
+        bits = [
+            f"Triage : {len(classified)} mail(s) scannés",
+        ]
+        if train_learned:
+            bits.append(f"appris {train_learned} guess(es) nette(s)")
+        if auto_promo or auto_utile:
+            bits.append(
+                f"auto-appliqué {len(auto_promo)} pub / {len(auto_utile)} utile"
+            )
+        if incertains:
+            bits.append(f"{len(incertains)} incertain(s) en attente")
+        elif not (auto_promo or auto_utile) and not train_learned:
+            bits.append("rien d'assez net pour archiver")
         return {
             "ok": True,
             "batch_id": batch_id,
@@ -689,13 +973,12 @@ def _run_triage_body(
             "promo": 0,
             "utile": 0,
             "incertain": len(incertains),
+            "auto_promo": len(auto_promo),
+            "auto_utile": len(auto_utile),
+            "train_learned": train_learned,
             "items": items,
             "plan": None,
-            "reply": (
-                f"Triage : {len(classified)} mail(s) scannés — "
-                f"rien d'assez net pour archiver "
-                f"({len(incertains)} incertain(s))."
-            ),
+            "reply": " — ".join(bits) + ".",
         }
 
     steps = [
@@ -707,6 +990,11 @@ def _run_triage_body(
                 + (
                     f" — {len(incertains)} laissé(s) de côté"
                     if incertains
+                    else ""
+                )
+                + (
+                    f" (déjà auto: {len(auto_promo)}p/{len(auto_utile)}u)"
+                    if (auto_promo or auto_utile)
                     else ""
                 )
             ),
@@ -761,8 +1049,15 @@ def _run_triage_body(
 
     reply = (
         f"Triage proposé ({len(promo_ids)} pub / {len(utile_ids)} utile"
-        f"{f' / {len(incertains)} incertain' if incertains else ''})."
+        f"{f' / {len(incertains)} incertain' if incertains else ''})"
     )
+    if train_learned:
+        reply += f" — appris {train_learned} guess(es) nette(s)"
+    if auto_promo or auto_utile:
+        reply += (
+            f" — auto-appliqué {len(auto_promo)} pub / {len(auto_utile)} utile"
+        )
+    reply += "."
     return {
         "ok": True,
         "batch_id": batch_id,
@@ -770,6 +1065,9 @@ def _run_triage_body(
         "promo": len(promo_ids),
         "utile": len(utile_ids),
         "incertain": len(incertains),
+        "auto_promo": len(auto_promo),
+        "auto_utile": len(auto_utile),
+        "train_learned": train_learned,
         "items": items,
         "plan": {
             "id": plan_id,
@@ -780,6 +1078,23 @@ def _run_triage_body(
         },
         "reply": reply,
     }
+
+
+def train_full_inbox(
+    user_id: str = "moise",
+    *,
+    limit: int | None = None,
+    query: str | None = None,
+) -> dict:
+    """Scan large de l'inbox + auto-learn des guesses nettes (sans Gmail)."""
+    n = max(1, min(int(limit or TRAIN_MAX), TRAIN_MAX))
+    return run_triage(
+        user_id,
+        force=True,
+        train=True,
+        limit=n,
+        query=query or TRAIN_QUERY,
+    )
 
 
 def apply_triage_action(
@@ -961,6 +1276,55 @@ def describe_triage_memory(
     return " ".join(bits)
 
 
+def _learn_weights_for_gmail_ids(user_id: str, gmail_ids: list[str]) -> None:
+    """Au apply : bump poids keywords ∈ guess si pas déjà learned (override)."""
+    if not gmail_ids:
+        return
+    from world.mail_learn import (
+        extract_important,
+        learn_from_success,
+        mark_item_learned,
+    )
+
+    conn = get_connection()
+    try:
+        ensure_schema(conn)
+        rows = conn.execute(
+            """
+            SELECT id::text AS id, guess, meta, from_addr, subject, snippet
+            FROM mail_triage
+            WHERE user_id = %s AND gmail_id = ANY(%s)
+            """,
+            (user_id, list(gmail_ids)),
+        ).fetchall()
+        for row in rows:
+            meta = row.get("meta") or {}
+            if isinstance(meta, str):
+                try:
+                    meta = json.loads(meta)
+                except Exception:
+                    meta = {}
+            if meta.get("learned"):
+                continue
+            keywords = list(meta.get("keywords") or [])
+            if not keywords:
+                keywords = extract_important(
+                    from_addr=row.get("from_addr") or "",
+                    subject=row.get("subject") or "",
+                    snippet=row.get("snippet") or "",
+                )
+            guess = (row.get("guess") or "").strip()
+            if guess not in ("promo", "utile", "incertain"):
+                continue
+            learn_from_success(user_id, keywords, guess)
+            mark_item_learned(conn, user_id, row["id"])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+    finally:
+        conn.close()
+
+
 def _close_loop_result(
     user_id: str,
     *,
@@ -971,6 +1335,12 @@ def _close_loop_result(
     utile_ids: list[str] | None = None,
 ) -> None:
     """Ferme la boucle : synthèse descriptive → mémoire → prior prochaine tâche."""
+    try:
+        _learn_weights_for_gmail_ids(
+            user_id, list(promo_ids or []) + list(utile_ids or [])
+        )
+    except Exception:
+        pass
     at = time.strftime("%Y-%m-%d %H:%M:%S")
     summary = describe_triage_memory(
         user_id,
@@ -1012,6 +1382,26 @@ def _close_loop_result(
         )
     except Exception:
         pass
+    # Graphe métier : candidates HITL (client / newsletter / travaille_pour)
+    try:
+        from world.graph_feed import feed_from_mail_ids
+
+        feed = feed_from_mail_ids(
+            user_id, promo_ids=promo_ids, utile_ids=utile_ids
+        )
+        try:
+            state = _load_state()
+            lr = dict(state.get("last_result") or {})
+            lr["graph_feed"] = {
+                "created": int((feed or {}).get("created") or 0),
+                "auto_accepted": int((feed or {}).get("auto_accepted") or 0),
+            }
+            state["last_result"] = lr
+            _save_state(state)
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 
 def _mark_item(user_id: str, gmail_id: str, statut: str, guess: str | None = None) -> None:
@@ -1043,9 +1433,88 @@ def _mark_item(user_id: str, gmail_id: str, statut: str, guess: str | None = Non
         conn.close()
 
 
+def learn_pending(user_id: str = "moise") -> dict:
+    """Enregistre les poids graphe depuis les guesses pending — SANS toucher Gmail.
+
+    Pour l'entraînement sur l'historique : corriger les guesses puis apprendre,
+    sans archiver / labelliser.
+    """
+    pending = list_pending(user_id, limit=TRAIN_MAX)
+    items = pending.get("data") or []
+    if not items:
+        return {"ok": True, "learned": 0, "reply": "Rien à apprendre."}
+    gmail_ids = [i["gmail_id"] for i in items if i.get("gmail_id")]
+    try:
+        _learn_weights_for_gmail_ids(user_id, gmail_ids)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "learned": 0}
+
+    # Phase 3 — densifier candidates même sans toucher Gmail
+    feed: dict = {}
+    try:
+        from world.graph_feed import feed_from_mail_items
+
+        feed = feed_from_mail_items(user_id, items) or {}
+    except Exception as e:
+        feed = {"ok": False, "error": str(e), "created": 0}
+
+    conn = get_connection()
+    try:
+        ensure_schema(conn)
+        conn.execute(
+            """
+            UPDATE mail_triage
+            SET statut = 'skipped',
+                decided_at = CURRENT_TIMESTAMP,
+                meta = coalesce(meta, '{}'::jsonb)
+                    || '{"learned": true, "train_only": true}'::jsonb
+            WHERE user_id = %s AND statut = 'pending'
+              AND gmail_id = ANY(%s)
+            """,
+            (user_id, gmail_ids),
+        )
+        # Clôturer le plan HITL sans exécution Gmail
+        plan_id = next((i.get("plan_id") for i in items if i.get("plan_id")), None)
+        if plan_id:
+            conn.execute(
+                """
+                UPDATE world_plans
+                SET statut = 'executed',
+                    decided_at = COALESCE(decided_at, CURRENT_TIMESTAMP)
+                WHERE id = %s AND user_id = %s AND statut IN ('pending', 'accepted')
+                """,
+                (plan_id, user_id),
+            )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "error": str(e), "learned": 0}
+    finally:
+        conn.close()
+    created = int(feed.get("created") or 0)
+    auto_n = int(feed.get("auto_accepted") or 0)
+    bits = [
+        f"Apprentissage enregistré sur {len(gmail_ids)} mail(s) "
+        "(poids graphe) — Gmail non modifié."
+    ]
+    if created:
+        bits.append(f"Graphe : {created} candidate(s)")
+        if auto_n:
+            bits.append(f"dont {auto_n} auto-acceptée(s)")
+    return {
+        "ok": True,
+        "learned": len(gmail_ids),
+        "graph_feed": {
+            "created": created,
+            "auto_accepted": auto_n,
+        },
+        "reply": " ".join(bits),
+    }
+
+
 def apply_pending(user_id: str = "moise") -> dict:
     """Valide le triage courant (guesses pending) — indépendant du statut du plan."""
-    pending = list_pending(user_id, limit=50)
+    pending = list_pending(user_id, limit=TRAIN_MAX)
     items = pending.get("data") or []
     if not items:
         return {"ok": True, "archived": 0, "labeled_utile": 0, "reply": "Rien à appliquer."}
@@ -1056,6 +1525,11 @@ def apply_pending(user_id: str = "moise") -> dict:
         conn = get_connection()
         try:
             ensure_schema(conn)
+            inc_ids = [
+                i["gmail_id"]
+                for i in items
+                if i.get("guess") == "incertain" and i.get("gmail_id")
+            ]
             conn.execute(
                 """
                 UPDATE mail_triage
@@ -1080,6 +1554,10 @@ def apply_pending(user_id: str = "moise") -> dict:
             return {"ok": False, "error": str(e)}
         finally:
             conn.close()
+        try:
+            _learn_weights_for_gmail_ids(user_id, inc_ids)
+        except Exception:
+            pass
         return {
             "ok": True,
             "archived": 0,
@@ -1116,6 +1594,17 @@ def apply_pending(user_id: str = "moise") -> dict:
             bits.append(f"{out['archived']} pub(s) archivée(s)")
         if out.get("labeled_utile"):
             bits.append(f"{out['labeled_utile']} utile(s) labellisé(s)")
+        gf = {}
+        try:
+            gf = ((_load_state().get("last_result") or {}).get("graph_feed")) or {}
+        except Exception:
+            gf = {}
+        if gf:
+            out["graph_feed"] = gf
+            if gf.get("created"):
+                bits.append(f"{gf['created']} candidate(s) graphe")
+            if gf.get("auto_accepted"):
+                bits.append(f"{gf['auto_accepted']} auto-HITL")
         out["reply"] = "Tri appliqué : " + (", ".join(bits) if bits else "ok") + "."
         if out.get("errors"):
             out["reply"] += f" ({len(out['errors'])} erreur(s) restantes)"
@@ -1123,7 +1612,7 @@ def apply_pending(user_id: str = "moise") -> dict:
 
 
 def reject_pending(user_id: str = "moise") -> dict:
-    pending = list_pending(user_id, limit=50)
+    pending = list_pending(user_id, limit=TRAIN_MAX)
     items = pending.get("data") or []
     plan_id = next((i.get("plan_id") for i in items if i.get("plan_id")), None)
     out = reject_batch(user_id, plan_id=plan_id)

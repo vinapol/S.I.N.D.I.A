@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qm
 
-from memory.embeddings import embed_text, embedding_dim
+from memory.embeddings import embed_document, embed_query, embedding_dim
 
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
@@ -28,11 +28,17 @@ def get_qdrant() -> QdrantClient:
 
 
 def ensure_collection() -> None:
+    """Crée la collection ; la recrée si la dim du modèle a changé."""
     client = get_qdrant()
+    dim = embedding_dim()
     names = {c.name for c in client.get_collections().collections}
     if COLLECTION in names:
-        return
-    dim = embedding_dim()
+        info = client.get_collection(COLLECTION)
+        vectors = info.config.params.vectors
+        current = getattr(vectors, "size", None) if vectors is not None else None
+        if current == dim:
+            return
+        client.delete_collection(COLLECTION)
     client.create_collection(
         collection_name=COLLECTION,
         vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE),
@@ -46,7 +52,7 @@ def upsert_fact(
     tags: list[str] | None = None,
 ) -> None:
     ensure_collection()
-    vector = embed_text(content)
+    vector = embed_document(content)
     point_id = str(fact_id)
     get_qdrant().upsert(
         collection_name=COLLECTION,
@@ -84,7 +90,7 @@ def search_facts(
 ) -> list[dict[str, Any]]:
     """Recherche sémantique filtrée par user_id."""
     ensure_collection()
-    vector = embed_text(query)
+    vector = embed_query(query)
     response = get_qdrant().query_points(
         collection_name=COLLECTION,
         query=vector,

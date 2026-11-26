@@ -35,6 +35,21 @@ def ensure(
             (session_id,),
         ).fetchone()
         if row:
+            # Rattache au projet actif si la session n'en a pas encore
+            if project_id and not row.get("project_id"):
+                conn.execute(
+                    """
+                    UPDATE conversations
+                    SET project_id = %s, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s AND project_id IS NULL
+                    """,
+                    (project_id, session_id),
+                )
+                conn.commit()
+                row = conn.execute(
+                    f"SELECT {_select_cols()} FROM conversations WHERE id = %s",
+                    (session_id,),
+                ).fetchone()
             return _row(row)
         conn.execute(
             """
@@ -100,32 +115,62 @@ def save(
     existing = get(session_id)
     if existing is None:
         ensure(session_id, user_id=user_id, project_id=project_id)
+        existing = get(session_id)
     conn = get_connection()
     try:
+        sets = ["turns = %s::jsonb", "updated_at = CURRENT_TIMESTAMP"]
+        params: list[Any] = [json.dumps(turns, ensure_ascii=False)]
         if title:
-            conn.execute(
-                """
-                UPDATE conversations
-                SET turns = %s::jsonb,
-                    title = %s,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (json.dumps(turns, ensure_ascii=False), title.strip(), session_id),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE conversations
-                SET turns = %s::jsonb,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (json.dumps(turns, ensure_ascii=False), session_id),
-            )
+            sets.append("title = %s")
+            params.append(title.strip())
+        # Attache seulement si encore hors projet
+        if project_id and not (existing or {}).get("project_id"):
+            sets.append("project_id = %s")
+            params.append(project_id)
+        params.append(session_id)
+        conn.execute(
+            f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s",
+            tuple(params),
+        )
         conn.commit()
     finally:
         conn.close()
+
+
+def update_meta(
+    session_id: str,
+    *,
+    title: str | None = None,
+    project_id: str | None = None,
+    clear_project: bool = False,
+) -> dict[str, Any] | None:
+    """Met à jour titre et/ou rattachement projet (renommage / attach)."""
+    existing = get(session_id)
+    if not existing:
+        return None
+    conn = get_connection()
+    try:
+        sets: list[str] = ["updated_at = CURRENT_TIMESTAMP"]
+        params: list[Any] = []
+        if title is not None:
+            sets.append("title = %s")
+            params.append((title or "").strip() or "Nouvelle conversation")
+        if clear_project:
+            sets.append("project_id = NULL")
+        elif project_id is not None:
+            sets.append("project_id = %s")
+            params.append(project_id)
+        if len(sets) == 1:
+            return existing
+        params.append(session_id)
+        conn.execute(
+            f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s",
+            tuple(params),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get(session_id)
 
 
 def delete(session_id: str) -> None:

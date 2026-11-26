@@ -4,6 +4,12 @@ Cible : noyau vérifiable — état symbolique + perception + langage + mains.
 Ordre retenu : temps → sources/conflits → perception → causalité → stockage graphe.
 Discuté et validé par Moïse le 21/11/2026. Exécution en cours.
 
+## Vision caméra × graphe (notes 27/11/2026)
+Pour MVP-2 / temps réel : 3 cadences (edge track → scène → backend)
++ phases 2.0→2.4 (obs → symboles → track → priors → boucle fermée).
+Vision légère → faits + `media_uri` (pas d'images dans le graphe) → `infer_all`.
+Détail figé : [`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).
+
 ## Vision — où on en est réellement (22/11/2026)
 Pour l'instant on ne construit que les FONDEMENTS, pas encore un world model :
 faits datés et audités, révision de croyances, déduction symbolique prouvée,

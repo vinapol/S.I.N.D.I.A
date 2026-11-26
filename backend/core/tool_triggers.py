@@ -28,6 +28,12 @@ AUTO_SAFE_TOOLS = frozenset(
         "mail_list",
         "list_documents",
         "list_files",
+        "read_pdf_invoice",
+        "ocr_pdf",
+        "read_page",
+        "weather_free",
+        "github_rest",
+        "system_stats",
     }
 )
 
@@ -42,6 +48,12 @@ _AUTO_ARGS: dict[str, dict[str, object]] = {
     "mail_list": {},
     "list_documents": {},
     "list_files": {},
+    "read_pdf_invoice": {"query": None},  # chemin .pdf si présent dans le message
+    "ocr_pdf": {"query": None, "max_chars": 6000},
+    "read_page": {"max_chars": 4000},  # url remplie si présente dans le message
+    "weather_free": {"query": None},
+    "github_rest": {"query": None},
+    "system_stats": {},
 }
 
 _WORD_SPLIT = re.compile(r"\W+")
@@ -99,9 +111,35 @@ def auto_args_for(tool_name: str, message: str) -> dict | None:
     if tool_name not in AUTO_SAFE_TOOLS:
         return None
     base = dict(_AUTO_ARGS.get(tool_name, {}))
-    if tool_name in {"web_search", "recall_memory"}:
+    if tool_name in {"web_search", "recall_memory", "weather_free"}:
         query = " ".join((message or "").split())[:300]
         if not query:
             return None
         base["query"] = query
+    elif tool_name == "github_rest":
+        query = " ".join((message or "").split())[:300]
+        if not query:
+            return None
+        base["query"] = query
+        m = re.search(r"(?i)\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b", message or "")
+        if m:
+            base["repo"] = m.group(1)
+    elif tool_name in {"read_pdf_invoice", "ocr_pdf"}:
+        m = re.search(
+            r"(?i)(~/[\w./\-]+\.pdf|/[\w./\-]+\.pdf|[\w./\-]+\.pdf)",
+            message or "",
+        )
+        if not m:
+            return None  # pas de chemin → suggéré seulement
+        base["path"] = m.group(1)
+        base["query"] = m.group(1)
+        if tool_name == "ocr_pdf":
+            base["max_chars"] = int(base.get("max_chars") or 6000)
+    elif tool_name == "read_page":
+        m = re.search(r"(?i)(https?://\S+)", message or "")
+        if not m:
+            return None
+        url = m.group(1).rstrip(").,;]")
+        base["url"] = url
+        base["max_chars"] = int(base.get("max_chars") or 4000)
     return base

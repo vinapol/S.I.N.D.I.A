@@ -48,8 +48,35 @@ def append_turn(
 
                 save_title = generate_conversation_title(content)
 
-    store.save(session_id, turns, user_id=user_id, title=save_title)
+    store.save(
+        session_id,
+        turns,
+        user_id=user_id,
+        title=save_title,
+        project_id=project_id,
+    )
     return turns
+
+
+def update_conversation(
+    session_id: str,
+    *,
+    title: str | None = None,
+    project_id: str | None = None,
+    clear_project: bool = False,
+) -> dict[str, Any]:
+    try:
+        row = store.update_meta(
+            session_id,
+            title=title,
+            project_id=project_id,
+            clear_project=clear_project,
+        )
+        if not row:
+            return {"ok": False, "error": "conversation introuvable"}
+        return {"ok": True, "data": row}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def clear_history(session_id: str) -> None:

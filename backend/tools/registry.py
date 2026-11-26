@@ -81,13 +81,20 @@ from tools.inference_tools import (
     assert_subset,
     assert_tool_trigger,
     compute_arith,
+    common_sets,
     deduce_membership,
     deduce_pair,
     quant_query,
     suggest_tools,
 )
+from tools.github_rest import github_rest
+from tools.ocr_pdf import ocr_pdf, pdf_adobe
+from tools.pdf_invoice import read_pdf_invoice
+from tools.speech_stt import speech_text, whisper_speech
+from tools.weather import weather_free
 from tools.web_read import read_page
 from tools.web_search import web_search
+from tools.notify import desktop_notify, ensure_world_plan
 
 ToolFn = Callable[..., dict[str, Any]]
 
@@ -108,6 +115,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "suggest_tools": suggest_tools,
     "deduce_membership": deduce_membership,
     "deduce_pair": deduce_pair,
+    "common_sets": common_sets,
     "read_document": read_document_tool,
     "list_documents": list_documents_tool,
     "save_document_text": save_document_text,
@@ -123,12 +131,21 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "fill_relations": fill_relations,
     "create_file": create_file,
     "read_local_file": read_local_file,
+    "read_pdf_invoice": read_pdf_invoice,
+    "ocr_pdf": ocr_pdf,
+    "pdf_adobe": pdf_adobe,
+    "github_rest": github_rest,
+    "weather_free": weather_free,
+    "whisper_speech": whisper_speech,
+    "speech_text": speech_text,
     "list_files": list_files,
     "mcp_list": mcp_list,
     "mcp_call": mcp_call,
     "system_stats": system_stats,
     "journal_causal": journal_causal,
     "world_simulate": world_simulate,
+    "desktop_notify": desktop_notify,
+    "ensure_world_plan": ensure_world_plan,
 }
 
 
@@ -159,6 +176,7 @@ TOOL_META: dict[str, str] = {
     "suggest_tools": "Déduire les outils utilisables selon le message",
     "deduce_membership": "Déduire un ∈ via la clôture du graphe",
     "deduce_pair": "Déduire une paire via la clôture du graphe",
+    "common_sets": "Ensembles communs / plus petit ancêtre commun de deux éléments",
     "read_document": "Lire un document indexé",
     "list_documents": "Lister les documents indexés",
     "save_document_text": "Sauvegarder un texte comme document",
@@ -174,12 +192,21 @@ TOOL_META: dict[str, str] = {
     "fill_relations": "Remplir les relations depuis un texte",
     "create_file": "Créer/écrire un fichier sur le disque",
     "read_local_file": "Lire un fichier du disque",
+    "read_pdf_invoice": "Lire une facture PDF (texte + montant/date/n°)",
+    "ocr_pdf": "OCR / extraction texte d'un PDF (pypdf + tesseract si dispo)",
+    "pdf_adobe": "PDF local type Adobe OCR (sans cloud Adobe)",
+    "github_rest": "GitHub REST — lister / lire / chercher des issues",
+    "weather_free": "Météo gratuite (Open-Meteo) pour une ville",
+    "whisper_speech": "Speech-to-text Whisper (API ou CLI)",
+    "speech_text": "Speech-to-text générique (même moteur que Whisper)",
     "list_files": "Lister un dossier du disque",
     "mcp_list": "Lister les serveurs MCP configurés et leurs outils",
     "mcp_call": "Exécuter un outil d'un serveur MCP",
     "system_stats": "État de la machine (CPU, RAM, disque, charge)",
     "journal_causal": "Journal causal — règles, prédictions (verdict), actions en attente",
     "world_simulate": "Simuler une hypothèse (et si…) sans écrire en mémoire",
+    "desktop_notify": "Notification bureau (toast / notify-send)",
+    "ensure_world_plan": "Plan HITL (déduplique si déjà pending)",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")
