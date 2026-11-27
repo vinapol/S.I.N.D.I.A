@@ -109,7 +109,7 @@ def seed_pairs() -> None:
         ("marque_de", "zot_web", "techer_digital"),
         ("marque_de", "mi_koz", "techer_digital"),
         ("marque_de", "jst6", "techer_digital"),
-        ("tjm_eur", ME, "400"),
+        ("tjm_eur", ME, "200"),
         ("utilise", "sindia", "python"),
         ("utilise", "sindia", "neo4j"),
         ("utilise", "sindia", "ollama"),
@@ -166,7 +166,7 @@ def seed_facts() -> None:
     print("— faits mémoire")
     facts = [
         "Identité : Techer Moïse (2e prénom Arhel). On l'appelle Moïse. Compte utilisateur Sindia : moise.",
-        "Moïse est Fullstack Freelance / développeur frontend à Paris, TJM 400 €.",
+        "Moïse est Fullstack Freelance / développeur frontend à Paris, TJM 200 €.",
         "Moïse intervient exclusivement pour Techer Digital (pas de mission externe hors Techer).",
         "Chez Techer Digital, Moïse est Project Manager (cadrage, backlog, planning, reporting, coordination stakeholders).",
         "Chez Techer Digital, Moïse est aussi Founder Assistant : commercial, marketing et social media (LinkedIn, contenus).",

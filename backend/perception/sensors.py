@@ -90,7 +90,9 @@ def collect_horloge(
             "metrique": "heure_bureau",
             "valeur": bureau,
             "unite": "bool",
-            "anomalie": False,
+            # seuil job 0 → bureau=1 déclenche le pack quotidien
+            "anomalie": _flag(bureau, "heure_bureau", seuils)
+            or (bureau > 0 and "heure_bureau" not in seuils),
         },
         {
             "metrique": "heure",
@@ -161,6 +163,12 @@ def collect_sindia(
             )
         except Exception:
             mail_utile = 0.0
+        try:
+            from world.daily_objectives import count_open_plans
+
+            daily_open = float(count_open_plans(owner))
+        except Exception:
+            daily_open = 0.0
     finally:
         conn.close()
 
@@ -202,6 +210,13 @@ def collect_sindia(
             # seuil job défaut 0 → toute file utile déclenche
             "anomalie": _flag(mail_utile, "mail_utile_pending", seuils)
             or (mail_utile > 0 and "mail_utile_pending" not in seuils),
+        },
+        {
+            "metrique": "daily_objectives_open",
+            "valeur": float(daily_open),
+            "unite": "",
+            "anomalie": _flag(daily_open, "daily_objectives_open", seuils)
+            or (daily_open > 0 and "daily_objectives_open" not in seuils),
         },
     ]
     return _persist(user_id, capteur, lignes)

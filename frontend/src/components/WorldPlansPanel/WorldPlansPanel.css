@@ -6,7 +6,8 @@
 
 .wp-hint,
 .wp-empty,
-.wp-error {
+.wp-error,
+.wp-result {
   margin: 0;
   font-size: 0.75rem;
   color: var(--muted, var(--muted, #a0a6b0));
@@ -14,6 +15,10 @@
 
 .wp-error {
   color: #f0a0a0;
+}
+
+.wp-result {
+  color: var(--accent, var(--neon, #ff01e2));
 }
 
 .wp-list {

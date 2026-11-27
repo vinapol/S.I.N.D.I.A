@@ -1,6 +1,5 @@
 import { SideListChats } from "./SideListChats";
 import { SideListDocs } from "./SideListDocs";
-import { SideListMemory } from "./SideListMemory";
 import { SideListRelations } from "./SideListRelations";
 import type { SideListProps } from "./sideListProps";
 import "./SideList.css";
@@ -19,5 +18,5 @@ export function SideList(p: SideListProps) {
       />
     );
   }
-  return <SideListMemory facts={p.facts || []} />;
+  return <SideListChats {...p} />;
 }

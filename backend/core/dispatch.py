@@ -378,6 +378,13 @@ def _summarize_triggered(tool: str, res: dict) -> list[dict]:
         "recall_memory": ("content",),
         "list_files": ("name",),
         "read_pdf_invoice": ("title", "amount", "date", "invoice_number", "vendor"),
+        "generate_invoice_pdf": (
+            "invoice_number",
+            "client",
+            "total_ttc",
+            "media_uri",
+            "path",
+        ),
         "ocr_pdf": ("title", "text", "path"),
         "system_stats": ("cpu", "ram", "disk"),
     }.get(tool, ())
@@ -825,6 +832,16 @@ def dispatch(
             "plan": res.get("data") or res,
             "deterministic": True,
             **({} if res.get("ok") else {"error": res.get("error")}),
+        }
+
+    # Objectifs du jour + plans HITL pending (lecture seule)
+    if intent == "DAY_STATUS":
+        from world.day_status import format_day_status
+
+        return {
+            "ok": True,
+            "reply": format_day_status(user_id),
+            "deterministic": True,
         }
 
     # Errance web : « explore https://… » / collage d'URL

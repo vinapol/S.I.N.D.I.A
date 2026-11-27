@@ -10,8 +10,8 @@ import {
   type CausalAction,
   type CausalJournal,
 } from '../../lib/client';
-import { colors } from '../theme';
-import MenuButton from '../components/MenuButton/MenuButton';
+import { colors, space, type } from '../theme';
+import NavHeader from '../components/ui/NavHeader';
 import SectionHeader from '../components/SectionHeader/SectionHeader';
 import ActionRow from '../components/ActionRow/ActionRow';
 import RuleRow from '../components/RuleRow/RuleRow';
@@ -74,10 +74,7 @@ export default function CausaliteScreen() {
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={busy} onRefresh={onRefresh} tintColor={colors.accent} />}
       >
-        <View style={styles.titleRow}>
-          <MenuButton />
-          <SectionHeader variant="page">Causalité</SectionHeader>
-        </View>
+        <NavHeader title="Causalité" subtitle="Règles et actions HITL" />
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
         <SectionHeader>
@@ -119,8 +116,7 @@ export default function CausaliteScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
-  scroll: { padding: 16, gap: 10 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  error: { color: colors.danger, fontSize: 12 },
-  meta: { color: colors.textDim, fontSize: 12 },
+  scroll: { paddingHorizontal: space.lg, paddingBottom: space.xxl, gap: space.sm },
+  error: { color: colors.danger, fontSize: 13 },
+  meta: { ...type.footnote, color: colors.textDim, paddingHorizontal: space.md },
 });

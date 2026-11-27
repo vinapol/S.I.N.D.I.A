@@ -315,6 +315,52 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             (r.get("title") or r.get("filename") or "sans titre")[:60] for r in data[:n]
         )
         return f"{count} document{'s' if count > 1 else ''} : {names}{more}."
+    if task == "generate_invoice_pdf":
+        if result.get("blocked"):
+            gaps = result.get("blocking") or result.get("warnings") or []
+            return (
+                "Facture bloquée — checklist incomplète : "
+                + " ; ".join(str(g) for g in gaps[:3])
+                + ". Renseigne SIREN ou force=true."
+            )
+        num = result.get("invoice_number") or "?"
+        client = result.get("client") or "client"
+        ttc = result.get("total_ttc")
+        uri = result.get("media_uri") or result.get("path") or ""
+        warn = result.get("warnings") or []
+        line = (
+            f"Facture {num} pour {client} — "
+            f"{ttc:.2f} € TTC".replace(".", ",")
+            if isinstance(ttc, (int, float))
+            else f"Facture {num} pour {client}"
+        )
+        if uri:
+            line += f". Fichier : {uri}"
+        if warn:
+            line += " (compléter : " + " ; ".join(str(w) for w in warn[:3]) + ")"
+        return line + "."
+    if task == "analyze_image":
+        if result.get("action") == "scene_inventory" or result.get("reply"):
+            return str(result.get("reply") or "Scène vide.")
+        labels = result.get("labels") or []
+        if labels:
+            labs = ", ".join(
+                str(l.get("label") if isinstance(l, dict) else l) for l in labels[:8]
+            )
+            return f"Vision : {labs}."
+        return "Vision : aucun label."
+    if task == "run_python":
+        if result.get("verdict") == "blocked" or (
+            not result.get("ok") and result.get("error")
+        ):
+            return f"Python bloqué / échec : {result.get('error') or result.get('stderr') or '?'}"
+        out = (result.get("stdout") or "").strip()
+        err = (result.get("stderr") or "").strip()
+        ms = result.get("duration_ms")
+        tail = f" ({ms} ms)" if ms is not None else ""
+        if result.get("ok"):
+            return (f"Python OK{tail} :\n{out}" if out else f"Python OK{tail} (pas de stdout).")
+        return f"Python échec{tail} :\n{(err or out or result.get('error') or '?')[:800]}"
     if task == "mcp_list":
         if not data:
             return "Aucun serveur MCP opérationnel."
@@ -673,6 +719,9 @@ TEMPLATE_TOOLS = {
     "sheets_append",
     "list_files",
     "list_documents",
+    "generate_invoice_pdf",
+    "analyze_image",
+    "run_python",
     "mcp_list",
     "system_stats",
     "resolve_conflict",

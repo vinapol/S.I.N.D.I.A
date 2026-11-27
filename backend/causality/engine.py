@@ -38,6 +38,7 @@ AUTO_SAFE_TOOLS = frozenset(
         "github_rest",
         "desktop_notify",
         "ensure_world_plan",
+        "ensure_daily_objectives",
         "system_stats",
     }
 )

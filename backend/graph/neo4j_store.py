@@ -107,11 +107,16 @@ def add_instance(
     element: str,
     set_name: str,
     poids: float | None = None,
+    *,
+    media_uri: str | None = None,
+    obs_id: str | None = None,
 ) -> dict:
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
         return {"ok": False, "error": "element et set_name requis"}
     p = max(0.0, min(10.0, float(poids if poids is not None else 1.0)))
+    media = (media_uri or "").strip() or None
+    obs = (obs_id or "").strip() or None
     try:
         _assurer_contraintes()
         run(
@@ -120,8 +125,13 @@ def add_instance(
             MERGE (b:Symbole {user_id: $u, nom: $s})
             MERGE (a)-[r:INSTANCE]->(b)
             ON CREATE SET r.poids = $p
+            WITH a, r
+            SET r.media_uri = coalesce($media, r.media_uri),
+                r.obs_id = coalesce($obs, r.obs_id),
+                a.media_uri = coalesce($media, a.media_uri),
+                a.obs_id = coalesce($obs, a.obs_id)
             """,
-            u=user_id, e=element, s=set_name, p=p,
+            u=user_id, e=element, s=set_name, p=p, media=media, obs=obs,
         )
         return {
             "ok": True,
@@ -129,6 +139,8 @@ def add_instance(
             "element": element,
             "set_name": set_name,
             "poids": p,
+            "media_uri": media,
+            "obs_id": obs,
         }
     except Exception as e:
         return _fail(e)

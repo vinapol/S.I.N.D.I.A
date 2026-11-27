@@ -1,8 +1,20 @@
 import { StyleSheet } from 'react-native';
-import { colors } from '../../theme';
+import { colors, space, type } from '../../theme';
 
 export default StyleSheet.create({
-  text: { fontWeight: '700' },
-  page: { color: colors.text, fontSize: 20, letterSpacing: 1 },
-  section: { color: colors.accent, fontSize: 15, marginTop: 12 },
+  text: {},
+  page: {
+    ...type.largeTitle,
+    color: colors.text,
+    flex: 1,
+  },
+  section: {
+    ...type.caption,
+    color: colors.textDim,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: space.lg,
+    marginBottom: space.sm,
+    paddingHorizontal: space.md,
+  },
 });

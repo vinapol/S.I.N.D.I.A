@@ -21,7 +21,7 @@ export type AlertTone = "mail" | "slack" | "other";
 export function channelTone(channel: string | undefined): AlertTone {
   const c = (channel || "").toLowerCase();
   if (c === "mail" || c === "gmail") return "mail";
-  if (c === "slack") return "slack";
+  if (c === "slack" || c === "codeur") return "slack";
   return "other";
 }
 

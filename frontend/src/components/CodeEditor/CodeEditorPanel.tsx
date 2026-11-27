@@ -20,6 +20,7 @@ import {
 } from "../../api/codeChat";
 import { setLlmMode } from "../../api/llmRuntime";
 import type { useProjects } from "../../hooks/useProjects";
+import { PythonConsolePanel } from "../PythonConsole/PythonConsolePanel";
 import "./CodeEditorPanel.css";
 
 type ProjectsHook = ReturnType<typeof useProjects>;
@@ -28,6 +29,8 @@ type Props = {
   projects?: ProjectsHook;
   userId?: string;
   autoFocusChat?: boolean;
+  /** Affiche la console Python sous l’éditeur (page Code). */
+  showConsole?: boolean;
 };
 
 function langFromPath(path: string): string {
@@ -57,6 +60,7 @@ export function CodeEditorPanel({
   projects,
   userId = "moise",
   autoFocusChat = false,
+  showConsole = false,
 }: Props) {
   const active = projects?.active || null;
   const sessionId = useMemo(
@@ -290,7 +294,10 @@ export function CodeEditorPanel({
   const filesOnly = tree.filter((e) => e.kind === "file");
 
   return (
-    <div className="code-ed" aria-label="Éditeur Code">
+    <div
+      className={`code-ed${showConsole ? " has-console" : ""}`}
+      aria-label="Éditeur Code"
+    >
       <aside className="code-ed-tree">
         <div className="code-ed-tree-head">
           <span>{active?.name || "Projet"}</span>
@@ -373,6 +380,15 @@ export function CodeEditorPanel({
             }}
           />
         </div>
+        {showConsole ? (
+          <div className="code-ed-console">
+            <PythonConsolePanel
+              compact
+              filePath={path?.endsWith(".py") ? path : null}
+              fileContent={path?.endsWith(".py") ? content : null}
+            />
+          </div>
+        ) : null}
       </section>
 
       <aside className="code-ed-chat">

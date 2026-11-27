@@ -65,6 +65,7 @@ _INT_DEFAULTS: dict[tuple[str, str], int] = {
     ("agenda_list", "days"): 1,
     ("agenda_create", "minutes"): 60,
     ("list_files", "limit"): 50,
+    ("generate_invoice_pdf", "due_days"): 30,
 }
 
 

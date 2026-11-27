@@ -78,26 +78,41 @@ def add_instance(
     element: str,
     set_name: str,
     poids: float | None = None,
+    *,
+    media_uri: str | None = None,
+    obs_id: str | None = None,
 ) -> dict:
     if vers_neo4j():
         from graph.neo4j_store import add_instance as _neo
-        return _neo(user_id, element, set_name, poids=poids)
+        return _neo(
+            user_id,
+            element,
+            set_name,
+            poids=poids,
+            media_uri=media_uri,
+            obs_id=obs_id,
+        )
 
     """element ∈ set_name"""
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
         return {"ok": False, "error": "element et set_name requis"}
     p = _clamp_poids(poids if poids is not None else _POIDS_DEFAULT)
+    media = (media_uri or "").strip() or None
+    obs = (obs_id or "").strip() or None
 
     conn = get_connection()
     try:
         conn.execute(
             """
-            INSERT INTO relation_instances (user_id, element, set_name, poids)
-            VALUES (%s, %s, %s, %s)
-            ON CONFLICT (user_id, element, set_name) DO NOTHING
+            INSERT INTO relation_instances
+                (user_id, element, set_name, poids, media_uri, obs_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id, element, set_name) DO UPDATE SET
+                media_uri = COALESCE(EXCLUDED.media_uri, relation_instances.media_uri),
+                obs_id = COALESCE(EXCLUDED.obs_id, relation_instances.obs_id)
             """,
-            (user_id, element, set_name, p),
+            (user_id, element, set_name, p, media, obs),
         )
         conn.commit()
         return {
@@ -106,6 +121,8 @@ def add_instance(
             "element": element,
             "set_name": set_name,
             "poids": p,
+            "media_uri": media,
+            "obs_id": obs,
         }
     except Exception as e:
         conn.rollback()

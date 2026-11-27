@@ -129,10 +129,13 @@ C’est le meilleur fit produit pour la couche **Input vision**.
 | **MVP-1** | Messagerie **texte** simple (web ou mobile chat) | Pipeline complet : Input LLM → Déterminisme → 1 tool → Mémoire |
 | **MVP-2** | **App mobile** + caméra | Vision temps réel branchée sur le même déterminisme |
 
-**On commence par MVP-1** pour valider le cœur (surtout le **déterminisme**), sans bloquer sur caméra / permissions / latence vidéo.  
-L’API reste la même : MVP-2 = nouveau client (caméra), pas une autre archi.
+**MVP-1** (chat / mémoire / causalité) est en place. **MVP-2** démarre :
 
-Notes design vision × graphe (modèle léger, liens média, faits symboliques, cache temps réel) :
+- Identité avatar unifiée — [`docs/design-tokens.md`](docs/design-tokens.md)
+- Mobile drawer **Vision** : capture → `POST /perception/vision/observe`
+- Analyse vision légère (`moondream` via Ollama) → labels → asserts / candidates HITL ; tracks + priors scène
+
+Notes design vision × graphe :
 [`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).
 
 ### Rôle MVP-1 : **Mémoire perso**
@@ -297,6 +300,28 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   `ensure_world_plan`.
 - API : `GET /causality/manual`, `POST /causality/manual/seed`.
 
+### Slack → Codeur / Texer (opt-in)
+
+Si `SLACK_CODEUR_PIPELINE=1` : chaque nouveau message Slack IT/dev (heuristique)
+avec lien Codeur/Texer → **entrée Suivi SINDIA** (toast + alerte + liens).
+**Ne crée pas** d’opportunité côté Texer. Pitch MCP optionnel seulement si
+`SLACK_CODEUR_GENERATE_PITCH=1` et un id Texer est déjà dans le message.
+API : `GET /assist/codeur/suivi`. **Pas d’envoi auto** sur Codeur.
+
+### Objectifs quotidiens + veille marché
+
+- Pack HITL une fois/jour (`DAILY_OBJECTIVES_ACTIVE=1`) au tick `heure_bureau` :
+  mails utiles, agenda, pipeline Codeur, **+ 1** objectif self-improve
+  (candidates / consolidation / graphe, rotation J+0..2).
+- Veille marché Techer (`VEILLE_MARCHE_ACTIVE=1`) : seeds
+  `data/veille_marche.json` (Codeur, zot-si, Wast’O, concurrence vDSI) →
+  errance web bornée (`WEB_WANDER_DAILY_MAX=5`). Faits + `relation_candidates`
+  avec source `web:veille:…` — **jamais d’auto-HITL** ; revue manuelle.
+- API : `GET/POST /assist/daily/*`, `POST /assist/veille/apply`.
+- **Briefing proactif** (`BRIEFING_ACTIVE=1`) : au seed du pack (et à la fin
+  du plafond veille) → toast bureau + TTS local (`BRIEFING_TTS=1`) + alerte UI
+  + injection une fois dans le prochain CHITCHAT. `POST /assist/briefing/announce`.
+
 ### Voix JARVIS / FRIDAY (Priorité 0)
 
 - Voix : `TTS_ENGINE=piper` (`fr_FR-siwis-medium` / `tom`) ; alt. `edge` | `kokoro`.
@@ -366,7 +391,8 @@ Neo4j relations acté ; profil Moïse seedable.
 Protocole [`protocol-tests-capacites.md`](protocol-tests-capacites.md).  
 Monde : [`plan-world-model.md`](plan-world-model.md).  
 Local : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.md).  
-Vision × graphe (MVP-2) : [`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).
+Vision × graphe (MVP-2) : [`docs/plan-vision-graph.md`](docs/plan-vision-graph.md).  
+Facturation / e-invoicing FR : [`docs/plan-facturation.md`](docs/plan-facturation.md).
 
 ## Infra (`docker-compose.yml` dédié)
 

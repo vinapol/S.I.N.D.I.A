@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import styles from './MessageBubble.styles';
 
 type Props = {
@@ -6,9 +6,11 @@ type Props = {
   text: string;
 };
 
-// Bulle d'un message du fil de discussion (Chat).
 export default function MessageBubble({ role, text }: Props) {
+  const isUser = role === 'user';
   return (
-    <Text style={role === 'user' ? styles.user : styles.bot}>{text}</Text>
+    <View style={isUser ? styles.rowUser : styles.rowBot}>
+      <Text style={isUser ? styles.user : styles.bot}>{text}</Text>
+    </View>
   );
 }

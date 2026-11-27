@@ -95,12 +95,13 @@ def store_fake(monkeypatch):
     calls = {}
 
     def fake(kind):
-        def _add(user_id, a, b=None, rel=None):
+        def _add(user_id, a, b=None, rel=None, **kwargs):
             calls["kind"] = kind
             calls["user_id"] = user_id
             calls["a"] = a
             calls["b"] = b
             calls["rel"] = rel
+            calls["kwargs"] = kwargs
             return {"ok": True, "relation": kind}
         return _add
 
@@ -113,6 +114,38 @@ def store_fake(monkeypatch):
         ),
     )
     return calls
+
+
+def test_accept_instance_garde_media(monkeypatch, store_fake):
+    row = {
+        "id": "c-vis",
+        "user_id": "moise",
+        "kind": "instance",
+        "gauche": "objet_abc",
+        "rel": "",
+        "droite": "verre",
+        "statut": "pending",
+        "fact_id": None,
+        "source": "vision:verre",
+        "media_uri": "/media/vision/moise/x.jpg",
+        "obs_id": "obs-1",
+    }
+    conn = FakeConn(rows=[row])
+    monkeypatch.setattr(rc, "get_connection", lambda: conn)
+    rep = rc.decide_candidate("moise", "c-vis", accept=True)
+    assert rep["ok"] is True
+    assert store_fake["kind"] == "instance"
+    assert store_fake["a"] == "objet_abc"
+    assert store_fake["b"] == "verre"
+    assert store_fake["kwargs"].get("media_uri") == "/media/vision/moise/x.jpg"
+    assert store_fake["kwargs"].get("obs_id") == "obs-1"
+    assert rep["data"]["media_uri"] == "/media/vision/moise/x.jpg"
+
+
+def test_media_from_tags():
+    m, o = rc.media_from_tags(["vision", "media:/media/x.jpg", "obs:abc"])
+    assert m == "/media/x.jpg"
+    assert o == "abc"
 
 
 WELL = {

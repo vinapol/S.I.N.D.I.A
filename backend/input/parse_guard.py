@@ -7,6 +7,25 @@ import re
 from core.infer_symbols import sans_accents
 from input.dates_fr import extract_date, strip_date_expr
 
+_GREETING_RE = re.compile(
+    r"(?i)^\s*(?:bonjour|salut|hey|hello|coucou|bonsoir|hi)\b"
+)
+_DAY_PLAN_RE = re.compile(
+    r"(?i)\b(?:qu['’]as[- ]tu|qu['’]avez[- ]vous|as[- ]tu|avez[- ]vous)\s+"
+    r"pr[eé]vu\b"
+    r"|\bpr[eé]vu\s+(?:de\s+faire\s+)?aujourd['’]hui\b"
+    r"|\b(?:tes|vos|mes)\s+(?:plans?|objectifs?)\s+(?:du\s+jour|aujourd['’]hui)\b"
+    r"|\bquoi\s+(?:de\s+)?pr[eé]vu\s+aujourd['’]hui\b"
+    r"|\bprogramme\s+aujourd['’]hui\b"
+)
+_LIST_DAY_STATUS_RE = re.compile(
+    r"(?i)\b(?:liste|lister|montre|affiche|donne|quels?\s+sont)\b.{0,40}\b"
+    r"(?:objectifs?|plans?\s*hitl|plans?\s+hitl|checklist|pack\s+du\s+jour)\b"
+    r"|\bobjectifs?\b.{0,30}\bplans?\s*hitl\b"
+    r"|\bplans?\s*hitl\b.{0,30}\bobjectifs?\b"
+    r"|\bo[uù]\s+en\s+(?:sont|est)\b.{0,40}\b(?:plans?\s*hitl|objectifs?|checklist)\b"
+    r"|\b(?:mes\s+)?plans?\s*hitl\b"
+)
 _REMEMBER_RE = re.compile(
     r"(?i)^\s*(note\s+que|note\s*:|enregistre\s+que|retiens\s+que|"
     r"souviens[- ]toi\s+que|mémorise\s+que)\b"
@@ -90,6 +109,42 @@ _CREATE_FILE_PATH_RE = re.compile(
     r"[\w./\-]+\.(?:py|txt|md|json|ts|tsx|js|jsx|css|html|csv|sh|yml|yaml|toml))"
 )
 _READ_FILE_RE = re.compile(r"(?i)\b(lis|ouvre|affiche)\s+(?:le\s+|la\s+)?fichier\b")
+_GENERATE_INVOICE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"(?:g[eé]n[eè]re|g[eé]n[eé]rer|cr[eé]e|cr[eé]er|[eé]mets?|[eé]mettre|"
+    r"produis|produire|fais|faire)\s+(?:moi\s+)?(?:une?\s+|la\s+)?"
+    r"(?:facture|invoice)\b"
+    r"|"
+    r"(?:facture|invoice)\s+(?:pdf\s+)?(?:pour|client)\b"
+    r"|"
+    r"(?:nouvelle|nouvel)\s+facture\b"
+    r")"
+)
+_VISION_SCENE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"qu['’]est[- ]ce\s+qu['’]il\s+y\s+a\s+(?:sur|dans|devant)\b|"
+    r"que\s+vois[- ]tu\b|"
+    r"objets?\s+(?:sur|dans)\s+(?:la\s+|le\s+|l['’])?(?:table|bureau|sc[eè]ne)|"
+    r"inventaire\s+(?:de\s+)?(?:la\s+)?sc[eè]ne|"
+    r"analyse(?:r)?\s+(?:cette\s+|l['’]|la\s+)?(?:image|photo|capture)|"
+    r"observe(?:r)?\s+(?:cette\s+|l['’]|la\s+)?(?:image|photo|sc[eè]ne)"
+    r")"
+)
+_RUN_PYTHON_RE = re.compile(
+    r"(?i)\b(?:"
+    r"(?:ex[eé]cute|execute|lance|run|[eé]value)\s+"
+    r"(?:(?:moi\s+)?(?:ce|le|du|un)\s+)?(?:code\s+)?python\b|"
+    r"python\s*:\s*|"
+    r"```(?:python|py)\b"
+    r")"
+)
+_INVOICE_CLIENT_RE = re.compile(
+    r"(?i)\b(?:pour|client)\s+(?:le\s+|la\s+|l['’])?"
+    r"([A-Za-zÀ-ÿ0-9][\wÀ-ÿ .&\-]{1,60})"
+)
+_INVOICE_DAYS_RE = re.compile(
+    r"(?i)\b(\d+(?:[.,]\d+)?)\s*(?:j(?:ours?)?(?:-homme)?|jh)\b"
+)
 _READ_PDF_INVOICE_RE = re.compile(
     r"(?i)\b(?:"
     r"(?:lis|ouvre|affiche|extrais?|parse)\s+(?:moi\s+)?(?:la\s+|le\s+|une?\s+)?"
@@ -333,6 +388,15 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
                         out["content"] = None
 
     # Rename / attach / objet mail — avant REMEMBER qui volerait le message
+    # Salutation / « prévu aujourd'hui » mal classés (QUANT_QUERY etc.) → CHITCHAT
+    if (
+        intent not in {"CHITCHAT", "LIST_AGENDA"}
+        and (_GREETING_RE.match(msg) or _DAY_PLAN_RE.search(msg))
+        and not re.search(r"(?i)\bagenda\b|\brdv\b", msg)
+    ):
+        intent = "CHITCHAT"
+        out = _nulled(content=msg, text=msg, query=None)
+
     if intent in {"CHITCHAT", "REMEMBER", "RECALL", "TRANCHER"}:
         m_ren = re.search(
             r"(?i)^\s*(?:renomm(?:e|er|ez)|change(?:r)?\s+(?:le\s+)?titre)"
@@ -396,6 +460,41 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
             pm = _CREATE_FILE_PATH_RE.search(msg)
             if pm:
                 out["path"] = pm.group(1)
+    elif _GENERATE_INVOICE_RE.search(msg) and intent in {
+        "CHITCHAT",
+        "READ_PDF_INVOICE",
+        "CREATE_FILE",
+        "RECALL",
+        "COMPUTE_ARITH",
+    }:
+        intent = "GENERATE_INVOICE_PDF"
+        out = _invoice_generate_payload(msg, out)
+    elif _VISION_SCENE_RE.search(msg) and intent in {
+        "CHITCHAT",
+        "RECALL",
+        "DEDUCE",
+        "SEARCH_WEB",
+    }:
+        intent = "VISION"
+        out = {
+            **out,
+            "action": "scene_inventory",
+            "query": msg,
+            "propose": True,
+        }
+    elif _RUN_PYTHON_RE.search(msg) and intent in {
+        "CHITCHAT",
+        "COMPUTE_ARITH",
+        "CREATE_FILE",
+        "RECALL",
+    }:
+        intent = "RUN_PYTHON"
+        from tools.run_python import extract_python_code
+
+        code = extract_python_code(msg)
+        if code:
+            out["code"] = code
+        out["content"] = msg
     elif _READ_PDF_INVOICE_RE.search(msg) and intent in {
         "CHITCHAT", "READ_DOCUMENT", "READ_LOCAL_FILE", "RECALL",
     }:
@@ -753,6 +852,29 @@ _FAST_MAIL_LIST_RE = re.compile(
 )
 
 
+def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
+    """Extrait client / jours / description pour GENERATE_INVOICE_PDF."""
+    out = dict(base or {})
+    out.setdefault("content", msg)
+    out["query"] = None
+    cm = _INVOICE_CLIENT_RE.search(msg)
+    if cm and not out.get("client_name"):
+        name = cm.group(1).strip(" .,;:!?)")
+        # Couper avant « pour N j » / « de 3 jours »
+        name = re.split(
+            r"(?i)\s+(?:de\s+)?\d|\s+(?:jours?|jh)\b|\s+à\s+", name, maxsplit=1
+        )[0].strip()
+        if name:
+            out["client_name"] = name
+    dm = _INVOICE_DAYS_RE.search(msg)
+    if dm and out.get("days") is None:
+        try:
+            out["days"] = float(dm.group(1).replace(",", "."))
+        except Exception:
+            pass
+    return out
+
+
 def _nulled(**keep) -> dict:
     """Payload affranchi : champs de parsing LLM annulés, sauf ceux fournis."""
     out = {k: None for k in _FAST_NULL_FIELDS}
@@ -773,6 +895,22 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     msg = message or ""
     if not msg.strip():
         return None
+
+    # Liste objectifs + plans HITL (déterministe, pas d'intent inventé par le LLM)
+    if _LIST_DAY_STATUS_RE.search(msg):
+        return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
+
+    # Salutations / « qu'as-tu prévu aujourd'hui ? » → CHITCHAT (évite timeout CPU)
+    # « programme / objectifs aujourd'hui » sans « liste » → aussi DAY_STATUS
+    if _DAY_PLAN_RE.search(msg) and not re.search(
+        r"(?i)\bagenda\b|\brdv\b|\brendez[- ]vous\b", msg
+    ):
+        if re.search(r"(?i)\b(?:objectifs?|plans?|programme|checklist|hitl)\b", msg):
+            return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
+        return "CHITCHAT", _nulled(content=msg, text=msg, query=None)
+    if _GREETING_RE.match(msg):
+        if not re.search(r"(?i)\bagenda\b|\brdv\b|\brendez[- ]vous\b", msg):
+            return "CHITCHAT", _nulled(content=msg, text=msg, query=None)
 
     # « pourquoi tu me parles de X ? » → JOURNAL_CAUSAL
     if re.match(r"(?i)^\s*pourquoi\b", msg) and re.search(
@@ -859,6 +997,26 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         url = m_url.group(1).rstrip(").,;]")
         return "READ_PAGE", _nulled(url=url, content=msg, query=None)
 
+    # Générer une facture PDF (avant lecture — « génère une facture »)
+    if _GENERATE_INVOICE_RE.search(msg):
+        return "GENERATE_INVOICE_PDF", _invoice_generate_payload(msg, _nulled(content=msg))
+    # Vision / inventaire scène (graphe + tracks — pas de caption LLM)
+    if _VISION_SCENE_RE.search(msg):
+        return "VISION", _nulled(
+            content=msg,
+            query=msg,
+            action="scene_inventory",
+            propose=True,
+        )
+    # Exécuteur Python sandbox
+    if _RUN_PYTHON_RE.search(msg):
+        from tools.run_python import extract_python_code
+
+        code = extract_python_code(msg)
+        out = _nulled(content=msg, query=None)
+        if code:
+            out["code"] = code
+        return "RUN_PYTHON", out
     # Fichiers locaux / facture PDF
     if _READ_PDF_INVOICE_RE.search(msg):
         out = _nulled(content=msg, query=None)

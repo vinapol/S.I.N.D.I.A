@@ -677,6 +677,55 @@ def assist_themes_apply(user_id: str = "moise"):
     return apply_themes_to_exploration(user_id)
 
 
+@app.get("/assist/daily/status")
+def assist_daily_status(user_id: str = "moise"):
+    """État du pack d'objectifs quotidiens (business + self-improve + veille)."""
+    from world.daily_objectives import status as daily_status
+
+    return daily_status(user_id)
+
+
+@app.post("/assist/daily/ensure")
+def assist_daily_ensure(user_id: str = "moise", force: bool = False):
+    """Seed idempotent du pack du jour (+ veille marché si active)."""
+    from world.daily_objectives import ensure_daily_objectives
+
+    return ensure_daily_objectives(user_id, force=force)
+
+
+@app.post("/assist/veille/apply")
+def assist_veille_apply(user_id: str = "moise"):
+    """Sujets + seeds URL de veille marché Techer → exploration web."""
+    from session.themes import apply_veille_to_exploration
+
+    return apply_veille_to_exploration(user_id)
+
+
+@app.get("/assist/briefing/status")
+def assist_briefing_status(user_id: str = "moise"):
+    """Dernier briefing proactif (toast / TTS / pending chat)."""
+    from world.briefing import status as briefing_status
+
+    return briefing_status(user_id)
+
+
+@app.post("/assist/briefing/announce")
+def assist_briefing_announce(user_id: str = "moise", force: bool = False):
+    """Rejoue le briefing du pack quotidien (toast + TTS)."""
+    from world.briefing import announce_daily_pack
+    from world.daily_objectives import pack_goals_for, self_improve_goal_for, status as daily_status
+
+    st = daily_status(user_id)
+    return announce_daily_pack(
+        user_id,
+        goals=st.get("goals") or pack_goals_for(),
+        self_improve=st.get("self_improve") or self_improve_goal_for(),
+        veille_seeds=10 if st.get("veille_seeded") else 0,
+        open_plans=int(st.get("open") or 0),
+        force=force,
+    )
+
+
 class MailSendBody(BaseModel):
     user_id: str = "moise"
     to: str | None = None
@@ -744,6 +793,27 @@ def assist_mail_close(thread_id: str, user_id: str = "moise"):
     from memory.mail_threads import close_thread
 
     return close_thread(user_id, thread_id)
+
+
+# --- Suivi Codeur / Texer (liens génération) ---
+
+
+@app.get("/assist/codeur/suivi")
+def assist_codeur_suivi(
+    include_closed: bool = False,
+    limit: int = 40,
+):
+    """Pitches Codeur → Texer prêts à ouvrir / répondre (pas d'envoi auto)."""
+    from world.slack_codeur import list_codeur_suivi
+
+    return list_codeur_suivi(include_closed=include_closed, limit=limit)
+
+
+@app.post("/assist/codeur/suivi/{item_id}/close")
+def assist_codeur_suivi_close(item_id: str):
+    from world.slack_codeur import close_codeur_suivi
+
+    return close_codeur_suivi(item_id)
 
 
 # --- Triage inbox pub / utiles (boucle HITL) ---
@@ -1207,6 +1277,27 @@ def exploration_curriculum_seed(force: bool = False):
 @app.get("/tools")
 def tools_list():
     return {"ok": True, "tools": tool_catalog()}
+
+
+class RunPythonBody(BaseModel):
+    code: str = ""
+    path: str | None = None
+    user_id: str = "moise"
+    timeout_s: float | None = None
+
+
+# IMPORTANT : déclaré AVANT /tools/{name} sinon POST → 405 (route paramétrique).
+@app.post("/tools/run_python")
+def tools_run_python(body: RunPythonBody):
+    """Console / exécuteur Python sandboxé (whitelist stdlib)."""
+    from tools.run_python import run_python
+
+    return run_python(
+        body.user_id or "moise",
+        code=body.code or None,
+        path=body.path,
+        timeout_s=body.timeout_s,
+    )
 
 
 @app.patch("/tools/{name}")
@@ -1956,6 +2047,145 @@ def perception_alerts(include_acked: bool = False, limit: int = 30):
     from perception.channels import list_alerts
 
     return list_alerts(include_acked=include_acked, limit=limit)
+
+
+@app.post("/perception/vision/observe")
+async def perception_vision_observe(
+    file: UploadFile = File(...),
+    user_id: str = Form(default="moise"),
+    track_id: str | None = Form(default=None),
+    confiance: float | None = Form(default=None),
+    analyze: bool = Form(default=False),
+):
+    """MVP-2.0 : upload crop caméra → media_uri + observation (pas de graphe dur)."""
+    from perception import vision as vision_mod
+
+    raw = await file.read()
+    out = vision_mod.observe(
+        user_id,
+        raw,
+        filename=file.filename or "capture.jpg",
+        mime=file.content_type,
+        confiance=confiance,
+        track_id=track_id or None,
+    )
+    if out.get("ok") and analyze:
+        out["analysis"] = vision_mod.analyze_image(
+            user_id,
+            obs_id=out.get("obs_id"),
+            filename=file.filename or "capture.jpg",
+        )
+    return out
+
+
+@app.get("/perception/vision/observations")
+def perception_vision_list(user_id: str = "moise", limit: int = 30):
+    from perception import vision as vision_mod
+
+    return vision_mod.list_observations(user_id, limit=limit)
+
+
+@app.post("/perception/vision/analyze")
+def perception_vision_analyze(
+    user_id: str = "moise",
+    obs_id: str | None = None,
+    filename: str | None = None,
+):
+    """MVP-2.1 : labels → candidates / asserts."""
+    from perception import vision as vision_mod
+
+    return vision_mod.analyze_image(user_id, obs_id=obs_id, filename=filename)
+
+
+class VisionTrackBody(BaseModel):
+    user_id: str = "moise"
+    track_id: str
+    label: str | None = None
+    box: list[float] | None = None
+    score: float | None = None
+    objet_id: str | None = None
+    gone: bool = False
+
+
+@app.post("/perception/vision/track")
+def perception_vision_track(body: VisionTrackBody):
+    """MVP-2.2 : upsert track_id ↔ objet_N."""
+    from perception import vision as vision_mod
+
+    return vision_mod.upsert_track(
+        body.user_id,
+        body.track_id,
+        label=body.label,
+        box=body.box,
+        score=body.score,
+        objet_id=body.objet_id,
+        gone=body.gone,
+    )
+
+
+@app.get("/perception/vision/tracks")
+def perception_vision_tracks(user_id: str = "moise", active_only: bool = True):
+    from perception import vision as vision_mod
+
+    return vision_mod.list_tracks(user_id, active_only=active_only)
+
+
+@app.get("/perception/vision/priors")
+def perception_vision_priors(
+    user_id: str = "moise",
+    contexte: str = "bureau",
+    limit: int = 24,
+):
+    """MVP-2.3 : candidats de scène pour borner la vision device."""
+    from perception import vision as vision_mod
+
+    return vision_mod.scene_priors(user_id, contexte=contexte, limit=limit)
+
+
+@app.get("/perception/vision/scene")
+def perception_vision_scene(user_id: str = "moise", query: str = ""):
+    """MVP-2.4 : inventaire scène depuis graphe/tracks (pas de VLM)."""
+    from perception import vision as vision_mod
+
+    return vision_mod.scene_inventory(user_id, query=query or None)
+
+
+@app.get("/perception/vision/track/{track_id}/reanalyze")
+def perception_vision_track_reanalyze(
+    track_id: str,
+    user_id: str = "moise",
+):
+    """MVP-2.2/2.4 : le device doit-il reclasser ce track ?"""
+    from perception import vision as vision_mod
+
+    return vision_mod.track_needs_reanalyze(user_id, track_id)
+
+
+@app.get("/world/decision")
+def world_decision_rank(user_id: str = "moise", limit: int = 5):
+    """Couche E[U] : classement des coups légaux (HITL)."""
+    from world.decision import rank_moves
+
+    return rank_moves(user_id, limit=limit)
+
+
+@app.post("/world/decision/propose")
+def world_decision_propose(user_id: str = "moise", create_plan: bool = True):
+    from world.decision import propose_top_action
+
+    return propose_top_action(user_id, create_plan=create_plan)
+
+
+@app.get("/media/{path:path}")
+def media_file(path: str):
+    """Sert les fichiers sous MEDIA_PATH (vision/…, documents/…)."""
+    from perception.vision import MEDIA_ROOT
+
+    root = MEDIA_ROOT.resolve()
+    target = (root / path).resolve()
+    if not str(target).startswith(str(root)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="media introuvable")
+    return FileResponse(target)
 
 
 @app.post("/perception/alerts/{alert_id}/ack")

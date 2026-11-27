@@ -23,8 +23,8 @@ Couche **exécution**. Pas de parsing de texte libre ici.
 | `recall_memory` | RECALL | Postgres (+ RAG plus tard) |
 | `infer_membership` | INFER | `core/infer.py` → Neo4j plus tard |
 | `search_docs` | SEARCH | Qdrant |
-| `run_code` | CODE | modèle / sandbox |
-| `analyze_image` | VISION | modèle vision |
+| `run_python` | RUN_PYTHON | sandbox subprocess + whitelist stdlib |
+| `analyze_image` | VISION | `perception/vision.py` (Ollama `LLM_MODEL_VISION` / remote / stub) |
 
 ## Modèles spécialisés
 

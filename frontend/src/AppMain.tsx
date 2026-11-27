@@ -22,7 +22,6 @@ export function AppMain({ a }: { a: Ctrl }) {
       />
     );
   }
-  if (a.tab === "memory") return <MemoryView mem={a.mem} mode="facts" />;
   if (a.tab === "relations") return <MemoryView mem={a.mem} mode="relations" />;
   return (
     <ChatView

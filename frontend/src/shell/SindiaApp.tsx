@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { useAppController } from "../hooks/useAppController";
 import {
   extractArtifactsFromMessages,
@@ -6,6 +6,10 @@ import {
 } from "../utils/fences";
 import { ChatPanel } from "./ChatPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
+
+const CodeEditorPage = lazy(() =>
+  import("./CodeEditorPage").then((m) => ({ default: m.CodeEditorPage })),
+);
 
 type Ctrl = ReturnType<typeof useAppController>;
 
@@ -27,6 +31,7 @@ export function SindiaApp({
   const [focusArtId, setFocusArtId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const [focusSuiviTriNonce, setFocusSuiviTriNonce] = useState(0);
+  const [codePageOpen, setCodePageOpen] = useState(false);
   const prevMsgLen = useRef(a.messages.length);
 
   const scopeKey = a.projects.activeId || BASE_KEY;
@@ -121,6 +126,25 @@ export function SindiaApp({
     ? `${a.projects.active.kind === "pro" ? "Pro" : "Code"} · ${a.projects.active.name}`
     : "Hors projet";
 
+  if (codePageOpen) {
+    return (
+      <div className="app app-code-page" id="app">
+        <Suspense
+          fallback={
+            <div className="code-page" role="status">
+              Chargement de l’éditeur…
+            </div>
+          }
+        >
+          <CodeEditorPage
+            projects={a.projects}
+            onBack={() => setCodePageOpen(false)}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <div className="app" id="app">
       <WorkspacePanel
@@ -142,6 +166,7 @@ export function SindiaApp({
         onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
         projects={a.projects}
         scopeLabel={scopeLabel}
+        onOpenCodePage={() => setCodePageOpen(true)}
       />
       <ChatPanel
         sessionId={a.sessionId}

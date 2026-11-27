@@ -45,7 +45,12 @@ def create_memory(
         # Auto-alimentation : relations candidates en file de validation
         try:
             candidats = propose_candidates(
-                conn, user_id, str(result["id"]), content, source
+                conn,
+                user_id,
+                str(result["id"]),
+                content,
+                source,
+                tags=list(tags or []),
             )
         except Exception:
             candidats = []

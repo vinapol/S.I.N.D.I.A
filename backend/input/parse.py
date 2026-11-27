@@ -81,6 +81,30 @@ def _normalize_parse_data(data: dict) -> dict:
     return out
 
 
+def _canonicalize_intent(raw: object) -> str | None:
+    """Normalise intent LLM (casse / snake_case / nom d'outil)."""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    upper = s.upper().replace("-", "_")
+    if upper in INTENTS:
+        return upper
+    # "quant_query" → QUANT_QUERY
+    snake = s.strip().casefold().replace("-", "_")
+    from core.sets import ROUTE
+
+    for intent, tool in (ROUTE or {}).items():
+        if tool and str(tool).casefold() == snake:
+            return intent
+    # Dernier essai : snake → SCREAMING
+    guess = snake.upper()
+    if guess in INTENTS:
+        return guess
+    return s  # laisse tel quel → invalid intent plus bas
+
+
 def _normalize_payload(intent: str, payload: dict) -> dict:
     """Corrige les confusions LLM child/parent ↔ element/set_name."""
     out = dict(payload)
@@ -176,6 +200,21 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 "parse_rescue": True,
                 "parse_error": str(e),
             }
+        # Timeout / LLM KO sur un message conversationnel → CHITCHAT quand même
+        err = str(e).casefold()
+        soft = "timed out" in err or "timeout" in err or "connection" in err
+        if soft or len((message or "").strip()) <= 180:
+            from input.parse_guard import _nulled
+
+            payload = _nulled(content=message, text=message, query=None)
+            payload["user_id"] = user_id
+            return {
+                "ok": True,
+                "intent": "CHITCHAT",
+                "payload": payload,
+                "parse_rescue": True,
+                "parse_error": str(e),
+            }
         return {"ok": False, "error": f"parse failed: {e}"}
 
     intent = data.get("intent")
@@ -184,7 +223,22 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         return {"ok": False, "error": "payload must be an object"}
 
     payload["user_id"] = user_id
+    # LLM renvoie parfois "quant_query" / tool name au lieu de QUANT_QUERY
+    intent = _canonicalize_intent(intent)
     if intent not in INTENTS:
+        # 1) Rejouer le fast_path (intents inventés type list_objectives_and_hitl_plans)
+        fp2 = fast_path(message)
+        if fp2 is not None:
+            intent2, payload2 = fp2
+            payload2["user_id"] = user_id
+            return {
+                "ok": True,
+                "intent": intent2,
+                "payload": payload2,
+                "fast_path": True,
+                "parse_rescue": True,
+                "llm_intent": intent,
+            }
         rescued, payload2 = correct_intent(message, "CHITCHAT", {})
         if rescued != "CHITCHAT":
             payload2 = _normalize_payload(rescued, payload2)
@@ -194,8 +248,20 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 "intent": rescued,
                 "payload": payload2,
                 "parse_rescue": True,
+                "llm_intent": intent,
             }
-        return {"ok": False, "error": f"invalid intent: {intent!r}", "raw": data}
+        # 2) Filet : jamais d'erreur brute sur un intent inventé → CHITCHAT
+        from input.parse_guard import _nulled
+
+        payload2 = _nulled(content=message, text=message, query=None)
+        payload2["user_id"] = user_id
+        return {
+            "ok": True,
+            "intent": "CHITCHAT",
+            "payload": payload2,
+            "parse_rescue": True,
+            "llm_intent": intent,
+        }
 
     intent, payload = correct_intent(message, intent, payload)
     payload = _normalize_payload(intent, payload)

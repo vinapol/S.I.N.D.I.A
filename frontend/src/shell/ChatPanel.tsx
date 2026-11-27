@@ -213,12 +213,19 @@ export function ChatPanel(p: Props) {
         <div className="float-controls">
           <button
             type="button"
-            className="fab orb od-touch"
+            className={`fab orb od-touch${p.loading ? " busy" : ""}`}
+            data-busy={p.loading ? "true" : "false"}
             aria-label="Ouvrir le menu Systèmes"
             aria-expanded={sysOpen}
             aria-controls="sys-panel"
             onClick={toggleSys}
           >
+            <img
+              className="orb-face"
+              src={p.loading ? "/avatar/portrait-busy.png" : "/avatar/portrait-idle.png"}
+              alt=""
+              aria-hidden="true"
+            />
             <span className="orb-ring" aria-hidden="true" />
           </button>
           <button

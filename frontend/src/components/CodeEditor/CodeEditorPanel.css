@@ -183,6 +183,24 @@
   overflow: hidden;
 }
 
+.code-ed.has-console .code-ed-monaco {
+  flex: 1 1 55%;
+}
+
+.code-ed-console {
+  flex: 0 0 min(28vh, 260px);
+  min-height: 160px;
+  max-height: 40vh;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.code-ed-console .pycon-panel {
+  flex: 1;
+}
+
 /* Monaco : masquer barres de scroll visibles */
 .code-ed-monaco .monaco-editor .scrollbar,
 .code-ed-monaco .monaco-scrollable-element > .scrollbar {

@@ -156,4 +156,26 @@ def plan_next(task: str, result: dict) -> list[dict]:
                 }
             ]
 
+    if task == "generate_invoice_pdf" and result.get("ok") and _auto_remember_enabled():
+        num = result.get("invoice_number") or "?"
+        client = result.get("client") or "client"
+        ttc = result.get("total_ttc")
+        uri = result.get("media_uri") or ""
+        digest = f"Facture {num} pour {client}"
+        if ttc is not None:
+            digest += f" — {ttc} € TTC"
+        if uri:
+            digest += f" ({uri})"
+        return [
+            {
+                "task": "create_memory",
+                "args": {
+                    "content": digest,
+                    "tags": ["plan_next", "facture", "invoice"],
+                    "source": "plan_next:generate_invoice_pdf",
+                    "confiance": 0.85,
+                },
+            }
+        ]
+
     return []

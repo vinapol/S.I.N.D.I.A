@@ -11,8 +11,8 @@ import {
   upsertMachineJob,
   type PerceptionJournal,
 } from '../../lib/client';
-import { colors } from '../theme';
-import MenuButton from '../components/MenuButton/MenuButton';
+import { colors, space, type } from '../theme';
+import NavHeader from '../components/ui/NavHeader';
 import Gauge from '../components/Gauge/Gauge';
 import SectionHeader from '../components/SectionHeader/SectionHeader';
 import JobRow from '../components/JobRow/JobRow';
@@ -97,10 +97,7 @@ export default function SystemScreen() {
         contentContainerStyle={styles.scroll}
         refreshControl={<RefreshControl refreshing={busy} onRefresh={onRun} tintColor={colors.accent} />}
       >
-        <View style={styles.titleRow}>
-          <MenuButton />
-          <SectionHeader variant="page">Système</SectionHeader>
-        </View>
+        <NavHeader title="Système" subtitle="Machine et perception" />
         <SectionHeader>Machine</SectionHeader>
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {!snap ? (
@@ -158,8 +155,7 @@ export default function SystemScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
-  scroll: { padding: 16, gap: 10 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  error: { color: colors.danger, fontSize: 12 },
-  meta: { color: colors.textDim, fontSize: 12 },
+  scroll: { paddingHorizontal: space.lg, paddingBottom: space.xxl, gap: space.sm },
+  error: { color: colors.danger, fontSize: 13 },
+  meta: { ...type.footnote, color: colors.textDim, paddingHorizontal: space.md },
 });

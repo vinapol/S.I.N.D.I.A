@@ -30,6 +30,25 @@ def test_build_code_steps():
     assert steps[0]["kind"] == "explore_sujet"
 
 
+def test_build_daily_goal_steps_executable():
+    triage, _ = wp.build_steps(
+        "moise", "Traiter les mails utiles en attente (triage HITL)", "organisation"
+    )
+    assert triage[0]["action"]["type"] == "mail_triage_run"
+    codeur, _ = wp.build_steps(
+        "moise",
+        "Suivre le pipeline Slack→Codeur (pitches prêts / HITL)",
+        "prospection",
+    )
+    assert codeur[0]["action"]["type"] == "codeur_suivi_list"
+    rel, _ = wp.build_steps(
+        "moise",
+        "Valider les relation_candidates pending (dont veille)",
+        "organisation",
+    )
+    assert rel[0]["action"]["type"] == "relations_pending_count"
+
+
 def test_propose_and_decide_plan():
     uid = f"plan-test-{uuid4().hex[:8]}"
     res = wp.propose_plan(uid, "explorer le code texte")
@@ -43,7 +62,7 @@ def test_propose_and_decide_plan():
 
     dec = wp.decide_plan(uid, pid, accept=True)
     assert dec["ok"] is True
-    assert dec["data"]["statut"] == "accepted"
+    assert dec["data"]["statut"] in {"accepted", "executed"}
 
     # cleanup
     from db import get_connection

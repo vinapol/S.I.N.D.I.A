@@ -8,10 +8,10 @@ import {
 } from "react";
 import type { DocumentDetail, DocumentSummary } from "../api/documents";
 import { documentFileUrl } from "../api/documents";
-import type { Fact } from "../api/memoryTypes";
 import { sendMailDraft } from "../api/mail";
 import { DocModal } from "../components/DocPreview/DocModal";
 import { DocPreview } from "../components/DocPreview/DocPreview";
+import { CodeurSuiviPanel } from "../components/CodeurSuiviPanel/CodeurSuiviPanel";
 import { MailFollowPanel } from "../components/MailFollowPanel/MailFollowPanel";
 import { MailTriagePanel } from "../components/MailTriagePanel/MailTriagePanel";
 import { ToolRequestsPanel } from "../components/ToolRequestsPanel/ToolRequestsPanel";
@@ -34,22 +34,18 @@ import {
   replyPromptForArtifact,
 } from "../utils/fences";
 import {
-  buildMemoryItems,
   buildRelationItems,
-  TYPE_LABELS,
   type RelationListItem,
 } from "./memoryItems";
-import { CodeEditorModal } from "../components/CodeEditor/CodeEditorModal";
 import "../components/ChannelAlertDot/ChannelAlertDot.css";
 
 type WsView =
-  | "memoire"
   | "relation"
   | "document"
   | "workspace"
   | "suivi"
   | "projet";
-type SuiviPage = "relances" | "tri" | "plans" | "outils";
+type SuiviPage = "relances" | "tri" | "plans" | "outils" | "codeur";
 type RelPage = "list" | "validate" | "graph";
 
 type Mem = ReturnType<typeof useMemory>;
@@ -81,19 +77,9 @@ type Props = {
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
   projects?: ProjectsHook;
   scopeLabel?: string;
+  /** Ouvre la page Éditeur Code (plein écran). */
+  onOpenCodePage?: () => void;
 };
-
-const MEM_PROV_OPTIONS: { id: string; label: string }[] = [
-  { id: "all", label: "Toutes les sources" },
-  { id: "moise.pro", label: "moise.pro" },
-  { id: "user", label: "Moi" },
-  { id: "mail", label: "Mail" },
-  { id: "web", label: "Web" },
-  { id: "doc", label: "Docs" },
-  { id: "code", label: "Code" },
-  { id: "machine", label: "Machine" },
-  { id: "causal", label: "Causal" },
-];
 
 const ART_FILTERS: { type: string; label: string }[] = [
   { type: "all", label: "Tous" },
@@ -102,26 +88,6 @@ const ART_FILTERS: { type: string; label: string }[] = [
   { type: "document", label: "Docs" },
   { type: "mail", label: "Mails" },
 ];
-
-function FactViewer({ fact }: { fact: Fact }) {
-  const typeHint = (fact.tags || []).join(", ");
-  return (
-    <div className="doc-block">
-      <h2>Fait mémoire</h2>
-      <p style={{ whiteSpace: "pre-wrap" }}>{fact.content}</p>
-      {typeHint ? (
-        <p style={{ fontSize: 12, color: "var(--text-dim)" }}>
-          Tags : {typeHint}
-        </p>
-      ) : null}
-      {fact.source || fact.provenance ? (
-        <p style={{ fontSize: 12, color: "var(--text-dim)" }}>
-          Source : {fact.source || fact.provenance}
-        </p>
-      ) : null}
-    </div>
-  );
-}
 
 function RelationListPage({
   items,
@@ -356,9 +322,8 @@ function ArtifactViewer({
 const NAV: {
   id: WsView;
   label: string;
-  icon: "mem" | "rel" | "doc" | "ws" | "suivi" | "projet";
+  icon: "rel" | "doc" | "ws" | "suivi" | "projet";
 }[] = [
-  { id: "memoire", label: "Mémoire", icon: "mem" },
   { id: "relation", label: "Relation", icon: "rel" },
   { id: "document", label: "Document", icon: "doc" },
   { id: "workspace", label: "Workspace", icon: "ws" },
@@ -557,23 +522,8 @@ function ProjectsPage({ projects }: { projects: ProjectsHook }) {
 function NavIcon({
   kind,
 }: {
-  kind: "mem" | "rel" | "doc" | "ws" | "suivi" | "projet";
+  kind: "rel" | "doc" | "ws" | "suivi" | "projet";
 }) {
-  if (kind === "mem") {
-    return (
-      <svg
-        className="od-icon"
-        style={{ ["--od-icon-size" as string]: "15px" }}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        aria-hidden="true"
-      >
-        <path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v2H4V7Zm0 4h16v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-6Z" />
-      </svg>
-    );
-  }
   if (kind === "rel") {
     return (
       <svg
@@ -659,21 +609,15 @@ function NavIcon({
 }
 
 export function WorkspacePanel(p: Props) {
-  const [wsView, setWsView] = useState<WsView>("memoire");
+  const [wsView, setWsView] = useState<WsView>("workspace");
   const [artFilter, setArtFilter] = useState("all");
-  const [selectedFactId, setSelectedFactId] = useState<string | null>(null);
   const [selectedRelId, setSelectedRelId] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedArtId, setSelectedArtId] = useState<string | null>(null);
   const [relPage, setRelPage] = useState<RelPage>("list");
   const [suiviPage, setSuiviPage] = useState<SuiviPage>("relances");
   const [docModalOpen, setDocModalOpen] = useState(false);
-  const [codeModalOpen, setCodeModalOpen] = useState(false);
   const isCodeProject = (p.projects?.active?.kind || "") === "code";
-
-  useEffect(() => {
-    if (!isCodeProject) setCodeModalOpen(false);
-  }, [isCodeProject]);
   const [docListExpanded, setDocListExpanded] = useState(false);
   const [artListExpanded, setArtListExpanded] = useState(false);
   const [pinnedArt, setPinnedArt] = useState<WorkspaceArtifact | null>(null);
@@ -709,6 +653,22 @@ export function WorkspacePanel(p: Props) {
   }, [p.focusSuiviTriNonce]);
 
   function openChannelAlert(alert: ChannelAlert) {
+    const chan = (alert.channel || "").toLowerCase();
+    if (chan === "codeur") {
+      const url =
+        (alert.ref || "").trim() ||
+        (alert.body.match(/https?:\/\/\S+/) || [])[0] ||
+        "";
+      if (url.startsWith("http")) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      setSuiviPage("codeur");
+      setSuiviRefreshKey((k) => k + 1);
+      setWsView("suivi");
+      alerts.setOpen(false);
+      void alerts.handleAckOne(alert.id);
+      return;
+    }
     const art = artifactFromChannelAlert(alert);
     if (!art) return;
     setPinnedArt(art);
@@ -721,12 +681,6 @@ export function WorkspacePanel(p: Props) {
     void alerts.handleAckOne(alert.id);
     p.onAskSindia?.(replyPromptForArtifact(art));
   }
-
-  const factProv = p.mem.factsFilter.provenance || "all";
-  const factItems = useMemo(
-    () => buildMemoryItems([], p.mem.facts),
-    [p.mem.facts],
-  );
 
   const relationItems = useMemo(
     () =>
@@ -762,8 +716,6 @@ export function WorkspacePanel(p: Props) {
     return base;
   }, [p.artifacts, artFilter, pinnedArt]);
 
-  const selectedFact =
-    factItems.find((i) => i.id === selectedFactId) || null;
   const selectedRel =
     relationItems.find((r) => r.id === selectedRelId) ||
     relationItems[0] ||
@@ -775,68 +727,64 @@ export function WorkspacePanel(p: Props) {
     null;
 
   const listTitle =
-    wsView === "memoire"
-      ? "Faits"
-      : wsView === "relation"
-        ? "Relations"
-        : wsView === "document"
-          ? "Documents"
-          : wsView === "projet"
-            ? "Projets"
-            : wsView === "suivi"
-              ? "Suivi"
-              : "Artefacts";
+    wsView === "relation"
+      ? "Relations"
+      : wsView === "document"
+        ? "Documents"
+        : wsView === "projet"
+          ? "Projets"
+          : wsView === "suivi"
+            ? "Suivi"
+            : "Artefacts";
 
   const viewerPath =
-    wsView === "memoire"
-      ? selectedFact?.path || "Sélectionnez un fait"
-      : wsView === "relation"
-        ? selectedRel?.path || "Graphe de relations"
-        : wsView === "document"
-          ? p.previewDoc
-            ? `docs/${p.previewDoc.filename || p.previewDoc.id}`
-            : "Sélectionnez un document"
-          : wsView === "projet"
-            ? p.scopeLabel
-              ? `projet / ${p.scopeLabel}`
-              : "projet / hors projet"
-            : wsView === "suivi"
-              ? suiviPage === "relances"
-                ? "suivi / relances mail"
-                : suiviPage === "tri"
-                  ? "suivi / tri mail"
-                  : suiviPage === "outils"
-                    ? "suivi / demandes outils"
+    wsView === "relation"
+      ? selectedRel?.path || "Graphe de relations"
+      : wsView === "document"
+        ? p.previewDoc
+          ? `docs/${p.previewDoc.filename || p.previewDoc.id}`
+          : "Sélectionnez un document"
+        : wsView === "projet"
+          ? p.scopeLabel
+            ? `projet / ${p.scopeLabel}`
+            : "projet / hors projet"
+          : wsView === "suivi"
+            ? suiviPage === "relances"
+              ? "suivi / relances mail"
+              : suiviPage === "tri"
+                ? "suivi / tri mail"
+                : suiviPage === "outils"
+                  ? "suivi / demandes outils"
+                  : suiviPage === "codeur"
+                    ? "suivi / codeur texer"
                     : "suivi / planification"
-              : selectedArt
-                ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
-                : "Sélectionnez un artefact";
+            : selectedArt
+              ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
+              : "Sélectionnez un artefact";
 
   const viewerBadge =
-    wsView === "memoire"
-      ? selectedFact
-        ? TYPE_LABELS[selectedFact.type]
-        : null
-      : wsView === "relation"
-        ? "Relation"
-        : wsView === "document"
-          ? p.previewDoc
-            ? "Document"
-            : null
-          : wsView === "projet"
-            ? p.projects?.active
-              ? p.projects.active.kind === "pro"
-                ? "Pro"
-                : "Code"
-              : "Base"
-            : wsView === "suivi"
-              ? suiviPage === "relances"
-                ? "Relances"
+    wsView === "relation"
+      ? "Relation"
+      : wsView === "document"
+        ? p.previewDoc
+          ? "Document"
+          : null
+        : wsView === "projet"
+          ? p.projects?.active
+            ? p.projects.active.kind === "pro"
+              ? "Pro"
+              : "Code"
+            : "Base"
+          : wsView === "suivi"
+            ? suiviPage === "relances"
+              ? "Relances"
                 : suiviPage === "tri"
                   ? "Tri mail"
                   : suiviPage === "outils"
                     ? "Outils"
-                    : "Plans"
+                    : suiviPage === "codeur"
+                      ? "Codeur"
+                      : "Plans"
               : selectedArt
                 ? selectedArt.kind === "mail"
                   ? "Mail"
@@ -957,28 +905,30 @@ export function WorkspacePanel(p: Props) {
           <div className="brand-name">S.I.N.D.I.A.</div>
           <div className="brand-sub">Symbolique · déterministe</div>
         </div>
-        {isCodeProject ? (
-          <button
-            type="button"
-            className="ws-code-launch"
-            title="Ouvrir l'éditeur Code"
-            onClick={() => setCodeModalOpen(true)}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              aria-hidden="true"
+        {isCodeProject && p.onOpenCodePage ? (
+          <div className="ws-code-actions">
+            <button
+              type="button"
+              className="ws-code-launch"
+              title="Ouvrir la page Éditeur Code (+ console Python)"
+              onClick={() => p.onOpenCodePage?.()}
             >
-              <path d="M8 8 4.5 12 8 16" />
-              <path d="M16 8 19.5 12 16 16" />
-              <path d="M13 6 11 18" />
-            </svg>
-            Éditeur
-          </button>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                aria-hidden="true"
+              >
+                <path d="M8 8 4.5 12 8 16" />
+                <path d="M16 8 19.5 12 16 16" />
+                <path d="M13 6 11 18" />
+              </svg>
+              Éditeur
+            </button>
+          </div>
         ) : null}
       </header>
 
@@ -1084,6 +1034,20 @@ export function WorkspacePanel(p: Props) {
                 <path d="m5 8 7 5 7-5" />
               </svg>
               <span>Relances</span>
+            </button>
+            <button
+              type="button"
+              className="rel-side-btn"
+              aria-pressed={suiviPage === "codeur"}
+              title="Codeur / Texer"
+              aria-label="Suivi Codeur Texer"
+              onClick={() => setSuiviPage("codeur")}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <path d="M8 7h8M8 12h5M8 17h8" />
+                <rect x="4" y="4" width="16" height="16" rx="2" />
+              </svg>
+              <span>Codeur</span>
             </button>
             <button
               type="button"
@@ -1221,31 +1185,6 @@ export function WorkspacePanel(p: Props) {
             ) : null}
           </div>
 
-          {wsView === "memoire" ? (
-            <div className="type-filter type-filter-select">
-              <label className="ws-fact-select-wrap">
-                <span className="ws-fact-select-label">Filtrer</span>
-                <select
-                  className="ws-fact-select"
-                  value={factProv}
-                  aria-label="Filtrer les faits par source"
-                  onChange={(e) =>
-                    p.mem.setFactsFilter((prev) => ({
-                      ...prev,
-                      provenance: e.target.value,
-                    }))
-                  }
-                >
-                  {MEM_PROV_OPTIONS.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          ) : null}
-
           {wsView === "workspace" ? (
             <div
               className="type-filter"
@@ -1267,32 +1206,6 @@ export function WorkspacePanel(p: Props) {
           ) : null}
 
           <div className="item-list" role="listbox" aria-label={listTitle}>
-            {wsView === "memoire" ? (
-              factItems.length === 0 ? (
-                <p className="ws-empty-list">Aucun fait pour ce filtre.</p>
-              ) : (
-                factItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="item-btn"
-                    role="option"
-                    aria-current={selectedFactId === item.id}
-                    onClick={() => {
-                      setSelectedFactId(item.id);
-                      p.onClosePreview();
-                    }}
-                  >
-                    <span className="item-icon">{item.short}</span>
-                    <span className="item-meta">
-                      <span className="item-title od-clamp-2">{item.title}</span>
-                      <span className="item-sub od-truncate">{item.sub}</span>
-                    </span>
-                  </button>
-                ))
-              )
-            ) : null}
-
             {wsView === "document" ? (
               p.documents.length === 0 ? (
                 <p className="ws-empty-list">Aucun document importé.</p>
@@ -1453,7 +1366,11 @@ export function WorkspacePanel(p: Props) {
                   ? "Relances"
                   : suiviPage === "tri"
                     ? "Tri mail"
-                    : "Plans"}
+                    : suiviPage === "codeur"
+                      ? "Codeur"
+                      : suiviPage === "outils"
+                        ? "Outils"
+                        : "Plans"}
               </span>
             ) : wsView === "projet" ? (
               <span className="viewer-badge">{viewerBadge || "Projet"}</span>
@@ -1469,17 +1386,6 @@ export function WorkspacePanel(p: Props) {
                 <div className="viewer-empty">
                   <strong>Projets indisponibles</strong>
                   <span>Rechargez l’application.</span>
-                </div>
-              )
-            ) : null}
-
-            {wsView === "memoire" ? (
-              selectedFact?.fact ? (
-                <FactViewer fact={selectedFact.fact} />
-              ) : (
-                <div className="viewer-empty">
-                  <strong>Aucun fait ouvert</strong>
-                  <span>Choisissez un élément dans la liste Mémoire.</span>
                 </div>
               )
             ) : null}
@@ -1564,10 +1470,31 @@ export function WorkspacePanel(p: Props) {
                   <MailFollowPanel refreshKey={suiviRefreshKey} />
                 ) : suiviPage === "tri" ? (
                   <MailTriagePanel refreshKey={suiviRefreshKey} />
+                ) : suiviPage === "codeur" ? (
+                  <CodeurSuiviPanel refreshKey={suiviRefreshKey} />
                 ) : suiviPage === "outils" ? (
                   <ToolRequestsPanel />
                 ) : (
-                  <WorldPlansPanel />
+                  <WorldPlansPanel
+                    onOpenPanel={(panel) => {
+                      if (panel === "suivi_tri") {
+                        setSuiviPage("tri");
+                        setSuiviRefreshKey((k) => k + 1);
+                        setWsView("suivi");
+                      } else if (panel === "suivi_codeur") {
+                        setSuiviPage("codeur");
+                        setSuiviRefreshKey((k) => k + 1);
+                        setWsView("suivi");
+                      } else if (panel === "suivi_relances") {
+                        setSuiviPage("relances");
+                        setSuiviRefreshKey((k) => k + 1);
+                        setWsView("suivi");
+                      } else if (panel === "relation_validate") {
+                        setRelPage("validate");
+                        setWsView("relation");
+                      }
+                    }}
+                  />
                 )}
               </div>
             ) : null}
@@ -1583,12 +1510,6 @@ export function WorkspacePanel(p: Props) {
         />
       ) : null}
 
-      {codeModalOpen && isCodeProject ? (
-        <CodeEditorModal
-          projects={p.projects}
-          onClose={() => setCodeModalOpen(false)}
-        />
-      ) : null}
     </aside>
   );
 }

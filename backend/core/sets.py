@@ -19,6 +19,7 @@ INTENTS = frozenset(
         "EXPLORE_SUJETS",
         "EXPLORE_WEB",
         "PLANIFY",
+        "DAY_STATUS",
         "DRAFT_MAIL",
         "CONFIRM_MAIL",
         "MAIL_FOLLOW",
@@ -28,6 +29,7 @@ INTENTS = frozenset(
         "PROSPECT",
         "QUANT_QUERY",
         "COMPUTE_ARITH",
+        "RUN_PYTHON",
         "ASSERT_TOOL_TRIGGER",
         "READ_DOCUMENT",
         "LIST_DOCUMENTS",
@@ -45,6 +47,7 @@ INTENTS = frozenset(
         "CREATE_FILE",
         "READ_LOCAL_FILE",
         "READ_PDF_INVOICE",
+        "GENERATE_INVOICE_PDF",
         "OCR_PDF",
         "PDF_ADOBE",
         "GITHUB_REST",
@@ -55,6 +58,7 @@ INTENTS = frozenset(
         "MCP_LIST",
         "MCP_CALL",
         "SYSTEM_STATS",
+        "VISION",
     }
 )
 
@@ -77,6 +81,7 @@ TOOLS = frozenset(
         "world_simulate",
         "quant_query",
         "compute_arith",
+        "run_python",
         "assert_tool_trigger",
         "suggest_tools",
         "read_document",
@@ -95,6 +100,7 @@ TOOLS = frozenset(
         "create_file",
         "read_local_file",
         "read_pdf_invoice",
+        "generate_invoice_pdf",
         "ocr_pdf",
         "pdf_adobe",
         "github_rest",
@@ -105,6 +111,7 @@ TOOLS = frozenset(
         "mcp_list",
         "mcp_call",
         "system_stats",
+        "analyze_image",
     }
 )
 
@@ -124,6 +131,7 @@ ROUTE = {
     "ASSERT_NEGATIVE": "assert_negative",
     "QUANT_QUERY": "quant_query",
     "COMPUTE_ARITH": "compute_arith",
+    "RUN_PYTHON": "run_python",
     "ASSERT_TOOL_TRIGGER": "assert_tool_trigger",
     "READ_DOCUMENT": "read_document",
     "LIST_DOCUMENTS": "list_documents",
@@ -141,6 +149,7 @@ ROUTE = {
     "CREATE_FILE": "create_file",
     "READ_LOCAL_FILE": "read_local_file",
     "READ_PDF_INVOICE": "read_pdf_invoice",
+    "GENERATE_INVOICE_PDF": "generate_invoice_pdf",
     "OCR_PDF": "ocr_pdf",
     "PDF_ADOBE": "pdf_adobe",
     "GITHUB_REST": "github_rest",
@@ -151,12 +160,15 @@ ROUTE = {
     "MCP_LIST": "mcp_list",
     "MCP_CALL": "mcp_call",
     "SYSTEM_STATS": "system_stats",
+    "VISION": "analyze_image",
     "TRANCHER": "resolve_conflict",
     "JOURNAL_CAUSAL": "journal_causal",
     "SIMULATE": "world_simulate",
     "EXPLORE_SUJETS": None,  # traité dans dispatch (set_sujets + start)
     "EXPLORE_WEB": None,  # traité dans dispatch (add_web_links)
-    "PLANIFY": None,  # traité dans dispatch (world.plan)
+    "PLANIFY": None,
+    "DAY_STATUS": None,
+    "DAY_STATUS": None,  # traité dans dispatch (world.plan)
     "DRAFT_MAIL": None,
     "CONFIRM_MAIL": None,
     "MAIL_FOLLOW": None,
@@ -198,6 +210,10 @@ TOOL_SPECS: dict[str, dict] = {
                        "int": ("horizon_s",)},
     "quant_query": {"req": ("user_id", "mode", "set_name"), "opt": ("superset",)},
     "compute_arith": {"req": ("expression",)},
+    "run_python": {
+        "req": ("user_id",),
+        "opt": ("code", "path", "content", "query", "timeout_s"),
+    },
     "assert_tool_trigger": {"req": ("user_id", "condition", "tool_name")},
     "suggest_tools": {"req": ("user_id",), "opt": ("message",)},
     "read_document": {"req": ("user_id",), "opt": ("document_id", "title", "query")},
@@ -209,6 +225,20 @@ TOOL_SPECS: dict[str, dict] = {
     "agenda_create": {"req": ("user_id", "title", "start"), "int": ("minutes",), "opt": ("end", "location")},
     "desktop_notify": {"req": ("user_id",), "opt": ("title", "body", "manual_key")},
     "ensure_world_plan": {"req": ("user_id", "goal"), "opt": ("manual_key",)},
+    "ensure_daily_objectives": {"req": ("user_id",), "opt": ("force", "manual_key")},
+    "analyze_image": {
+        "req": ("user_id",),
+        "opt": (
+            "path",
+            "obs_id",
+            "media_uri",
+            "filename",
+            "propose",
+            "action",
+            "query",
+        ),
+        "bool": ("propose",),
+    },
     "mail_list": {"req": ("user_id",), "opt": ("query", "max_results")},
     "mail_send": {"req": ("user_id", "to", "subject"), "opt": ("body",)},
     "drive_list": {"req": ("user_id",), "int": ("max_results",), "opt": ("query",)},
@@ -221,6 +251,27 @@ TOOL_SPECS: dict[str, dict] = {
         "req": ("user_id",),
         "opt": ("path", "query"),
         "int": ("max_chars",),
+    },
+    "generate_invoice_pdf": {
+        "req": ("user_id",),
+        "opt": (
+            "client_name",
+            "client_address",
+            "client_siren",
+            "client_tva",
+            "lines",
+            "days",
+            "description",
+            "invoice_number",
+            "issue_date",
+            "service_date",
+            "due_days",
+            "tva_rate",
+            "notes",
+            "force",
+        ),
+        "int": ("due_days",),
+        "bool": ("force",),
     },
     "ocr_pdf": {
         "req": ("user_id",),

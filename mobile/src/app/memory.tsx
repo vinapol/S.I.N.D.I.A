@@ -11,8 +11,8 @@ import {
   type Fact,
   type RelationCandidate,
 } from '../../lib/client';
-import { colors } from '../theme';
-import MenuButton from '../components/MenuButton/MenuButton';
+import { colors, radius, space, type } from '../theme';
+import NavHeader from '../components/ui/NavHeader';
 import SectionHeader from '../components/SectionHeader/SectionHeader';
 import FactRow from '../components/FactRow/FactRow';
 import CandidateRow from '../components/CandidateRow/CandidateRow';
@@ -107,10 +107,7 @@ export default function MemoryScreen() {
       >
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
-        <View style={styles.titleRow}>
-          <MenuButton />
-          <Text style={styles.title}>Mémoire</Text>
-        </View>
+        <NavHeader title="Mémoire" subtitle="Faits et validations" />
 
         <SectionHeader>
           À valider {nbPending > 0 ? `· ${nbPending}` : ''}
@@ -149,20 +146,22 @@ export default function MemoryScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.bg },
-  scroll: { padding: 16, gap: 10 },
-  error: { color: colors.danger, fontSize: 12 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  title: { color: colors.text, fontSize: 20, fontWeight: '700', letterSpacing: 1, flex: 1 },
-  meta: { color: colors.textDim, fontSize: 12 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggle: {
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingVertical: 4,
-    paddingHorizontal: 10,
+  scroll: { paddingHorizontal: space.lg, paddingBottom: space.xxl, gap: space.sm },
+  error: { color: colors.danger, fontSize: 13 },
+  meta: { ...type.footnote, color: colors.textDim, paddingHorizontal: space.md },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: space.md,
   },
-  toggleOn: { borderColor: colors.accent },
-  toggleTxt: { color: colors.textDim, fontSize: 12 },
-  toggleTxtOn: { color: colors.accent, fontWeight: '700' },
+  toggle: {
+    backgroundColor: colors.panel,
+    borderRadius: radius.pill,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  toggleOn: { backgroundColor: colors.accentSoft },
+  toggleTxt: { ...type.footnote, color: colors.textDim },
+  toggleTxtOn: { color: colors.accent, fontWeight: '600' },
 });

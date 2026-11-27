@@ -7,7 +7,6 @@ type Props = {
   onNewChat: () => void;
   onChats: () => void;
   onDocs: () => void;
-  onMemory: () => void;
   onRelations: () => void;
 };
 
@@ -26,12 +25,6 @@ export function SidebarNav(p: Props) {
         label="Documents"
         active={p.tab === "docs"}
         onClick={p.onDocs}
-      />
-      <SidebarNavItem
-        icon="◇"
-        label="Mémoire"
-        active={p.tab === "memory"}
-        onClick={p.onMemory}
       />
       <SidebarNavItem
         icon="⊆"

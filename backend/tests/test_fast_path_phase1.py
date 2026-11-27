@@ -39,8 +39,16 @@ def test_fast_path_search_query():
     assert "embeddings" in (hit[1].get("query") or "")
 
 
-def test_fast_path_leaves_chitchat():
-    assert fast_path("bonjour ça va ?") is None
+def test_fast_path_greeting_and_day_plan():
+    hit = fast_path("bonjour ça va ?")
+    assert hit and hit[0] == "CHITCHAT"
+    hit2 = fast_path(
+        "Bonjour Sindia, qu'as tu prévu de faire aujourd'hui?"
+    )
+    assert hit2 and hit2[0] == "CHITCHAT"
+    hit3 = fast_path("Liste moi nos objectifs et les plans HITL")
+    assert hit3 and hit3[0] == "DAY_STATUS"
+    # Ambigu / long hors salutation → toujours LLM
     assert fast_path("explique-moi ton architecture en détail") is None
 
 

@@ -98,6 +98,7 @@ def test_desktop_notify_safe(monkeypatch):
 
     assert "desktop_notify" in AUTO_SAFE_TOOLS
     assert "ensure_world_plan" in AUTO_SAFE_TOOLS
+    assert "ensure_daily_objectives" in AUTO_SAFE_TOOLS
 
     calls = []
     monkeypatch.setattr(

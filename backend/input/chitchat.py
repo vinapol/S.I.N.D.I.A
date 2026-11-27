@@ -43,6 +43,25 @@ def _build_messages(
                 }
             )
 
+    # Briefing proactif non encore consommé (boucles autonomes → chat)
+    try:
+        from world.briefing import consume_pending_for_chat
+
+        briefing = consume_pending_for_chat(user_id)
+        if briefing:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "Briefing système à mentionner naturellement en 1–2 phrases "
+                        "(ne pas inventer d'autres actions) :\n"
+                        + briefing
+                    ),
+                }
+            )
+    except Exception:
+        pass
+
     recent = [
         t
         for t in (history or [])

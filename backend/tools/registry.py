@@ -90,11 +90,15 @@ from tools.inference_tools import (
 from tools.github_rest import github_rest
 from tools.ocr_pdf import ocr_pdf, pdf_adobe
 from tools.pdf_invoice import read_pdf_invoice
+from tools.generate_invoice import generate_invoice_pdf
+from tools.run_python import run_python
 from tools.speech_stt import speech_text, whisper_speech
 from tools.weather import weather_free
 from tools.web_read import read_page
 from tools.web_search import web_search
 from tools.notify import desktop_notify, ensure_world_plan
+from tools.analyze_image import analyze_image
+from world.daily_objectives import ensure_daily_objectives
 
 ToolFn = Callable[..., dict[str, Any]]
 
@@ -111,6 +115,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "resolve_conflict": resolve_conflict,
     "quant_query": quant_query,
     "compute_arith": compute_arith,
+    "run_python": run_python,
     "assert_tool_trigger": assert_tool_trigger,
     "suggest_tools": suggest_tools,
     "deduce_membership": deduce_membership,
@@ -132,6 +137,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "create_file": create_file,
     "read_local_file": read_local_file,
     "read_pdf_invoice": read_pdf_invoice,
+    "generate_invoice_pdf": generate_invoice_pdf,
     "ocr_pdf": ocr_pdf,
     "pdf_adobe": pdf_adobe,
     "github_rest": github_rest,
@@ -146,6 +152,8 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "world_simulate": world_simulate,
     "desktop_notify": desktop_notify,
     "ensure_world_plan": ensure_world_plan,
+    "ensure_daily_objectives": ensure_daily_objectives,
+    "analyze_image": analyze_image,
 }
 
 
@@ -172,6 +180,7 @@ TOOL_META: dict[str, str] = {
     "resolve_conflict": "Trancher un conflit de mémoire depuis la conversation (« garde X » / « c'est faux, X »)",
     "quant_query": "Quantificateurs ∃ / ∀ / cardinal sur un ensemble",
     "compute_arith": "Calcul arithmétique sûr (+ − × ÷ % **)",
+    "run_python": "Exécuter un snippet Python sandboxé (stdout, whitelist stdlib)",
     "assert_tool_trigger": "Lier un sujet à un outil (« quand je parle de X, cherche sur le web »)",
     "suggest_tools": "Déduire les outils utilisables selon le message",
     "deduce_membership": "Déduire un ∈ via la clôture du graphe",
@@ -193,6 +202,7 @@ TOOL_META: dict[str, str] = {
     "create_file": "Créer/écrire un fichier sur le disque",
     "read_local_file": "Lire un fichier du disque",
     "read_pdf_invoice": "Lire une facture PDF (texte + montant/date/n°)",
+    "generate_invoice_pdf": "Générer une facture PDF (TJM / lignes / mentions FR)",
     "ocr_pdf": "OCR / extraction texte d'un PDF (pypdf + tesseract si dispo)",
     "pdf_adobe": "PDF local type Adobe OCR (sans cloud Adobe)",
     "github_rest": "GitHub REST — lister / lire / chercher des issues",
@@ -207,6 +217,8 @@ TOOL_META: dict[str, str] = {
     "world_simulate": "Simuler une hypothèse (et si…) sans écrire en mémoire",
     "desktop_notify": "Notification bureau (toast / notify-send)",
     "ensure_world_plan": "Plan HITL (déduplique si déjà pending)",
+    "ensure_daily_objectives": "Pack d'objectifs du jour (business + auto-amélioration + veille)",
+    "analyze_image": "Vision : labels d'une image/obs → faits ou candidates HITL",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")

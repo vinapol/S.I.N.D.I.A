@@ -87,6 +87,18 @@ MANUAL_RULES: list[dict[str, Any]] = [
         "anti_spam_s": 21600,
         "confiance": 0.8,
     },
+    {
+        "key": "daily_pack",
+        "metrique": "heure_bureau",
+        "op": ">",
+        "seuil": 0.0,
+        "periodes": 1,
+        "action_kind": "tool",
+        "tool_name": "ensure_daily_objectives",
+        "args_json": {},
+        "anti_spam_s": 72000,
+        "confiance": 0.9,
+    },
 ]
 
 
@@ -160,7 +172,11 @@ def _ensure_perception_jobs(user_id: str) -> dict[str, Any]:
                 user_id=user_id,
                 capteur="sindia",
                 intervalle_s=180,
-                seuils={"mail_utile_pending": 0.0, "candidates_pending": 5.0},
+                seuils={
+                    "mail_utile_pending": 0.0,
+                    "candidates_pending": 5.0,
+                    "daily_objectives_open": 0.0,
+                },
                 active=True,
             ),
             upsert_job(
@@ -168,6 +184,13 @@ def _ensure_perception_jobs(user_id: str) -> dict[str, Any]:
                 capteur="agenda",
                 intervalle_s=300,
                 seuils={"agenda_events_today": 0.0, "agenda_soon_h": 0.0},
+                active=True,
+            ),
+            upsert_job(
+                user_id=user_id,
+                capteur="horloge",
+                intervalle_s=300,
+                seuils={"heure_bureau": 0.0},
                 active=True,
             ),
         ]

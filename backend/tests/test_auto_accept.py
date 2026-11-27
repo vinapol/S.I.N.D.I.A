@@ -25,6 +25,10 @@ def test_eligible_relation_thresholds(monkeypatch):
         {"support": 5, "source": "user", "ever_rejected": True},
         source_confiance=1.0,
     )
+    assert not aa.eligible_relation(
+        {"support": 9, "source": "web:veille:https://x"},
+        source_confiance=1.0,
+    )
 
 
 def test_eligible_relation_kill_switch(monkeypatch):

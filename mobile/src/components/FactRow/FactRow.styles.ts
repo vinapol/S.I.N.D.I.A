@@ -1,22 +1,24 @@
 import { StyleSheet } from 'react-native';
-import { colors } from '../../theme';
+import { colors, space, type } from '../../theme';
 
 export default StyleSheet.create({
   card: {
     backgroundColor: colors.panel,
-    borderRadius: 10,
-    padding: 10,
+    paddingHorizontal: space.lg,
+    paddingVertical: 14,
     gap: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.hairline,
   },
-  content: { color: colors.text, fontSize: 14 },
-  meta: { color: colors.textDim, fontSize: 11 },
+  content: { ...type.body, color: colors.text },
+  meta: { ...type.footnote, color: colors.textDim },
   badge: {
+    ...type.caption,
     color: colors.danger,
-    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
   },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  link: { color: colors.accent, fontSize: 12, paddingVertical: 4 },
-  expired: { color: colors.textFaint, fontSize: 11, fontStyle: 'italic' },
+  link: { ...type.subhead, color: colors.accent, paddingVertical: 4 },
+  expired: { ...type.footnote, color: colors.textFaint, fontStyle: 'italic' },
 });

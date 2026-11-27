@@ -114,9 +114,29 @@ Ordre incrémental — chaque phase livrable et testable sans la suivante.
 - Embeddings optionnels (Qdrant) pour re-ID soft — hors arêtes déterministes.
 - **Critère :** démo mobile bout-en-bout : caméra → objets stables dans le graphe → question chat « qu’est-ce qu’il y a sur la table ? » répond depuis le graphe.
 
+## Choix 2.1 (27/11)
+
+- Backend `VISION_BACKEND=auto` : `VISION_ANALYZE_URL` → Ollama **`moondream`** (`LLM_MODEL_VISION`) → stub nom de fichier.
+- Labels bornés (lexique FR/EN) → `assert_instance` si conf haute, sinon `relation_candidates` HITL.
+- Pas de caption prose dans le graphe.
+
+## Tranche 2.3-lite (27/11) — ancrage media
+
+Livré sans tracking fps ni boucle fermée :
+
+1. `obs_id` + `media_uri` sur `relation_instances` / Neo4j `INSTANCE` (+ nœud élément).
+2. Accept HITL vision → `add_instance(..., media_uri=, obs_id=)` (colonnes candidates + tags `media:`/`obs:`).
+3. `scene_priors` enrichi : classes de contexte + **instances assertées** (element/set/media) + tracks.
+
+## Tranche 2.2 + 2.4 (27/11 suite) — boucle fermée lite
+
+1. `track_needs_reanalyze` — le device ne reclassifie que si track nouveau / score bas / tick lent.
+2. `scene_inventory` + `GET /perception/vision/scene` — réponse chat « qu’est-ce qu’il y a sur la table ? » depuis graphe/tracks (fast_path `VISION`).
+3. Mobile Vision : priors + inventaire scène ; skip analyze si track stable.
+
 ## Hors scope tant que la phase n’est pas ouverte
 
-- Choix exact du poids ONNX / nano (trancher en 2.1–2.2).
+- Poids ONNX on-device (trancher en 2.2).
 - Codec / streaming vidéo serveur.
 - Avatar 3D qui « regarde » la scène (plus tard ; consommera le graphe de scène, pas les frames).
 

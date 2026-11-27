@@ -27,7 +27,6 @@ export type SidebarProps = {
   onNewChat: () => void;
   onChats: () => void;
   onDocs: () => void;
-  onMemory: () => void;
   onRelations: () => void;
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string, e: MouseEvent) => void;

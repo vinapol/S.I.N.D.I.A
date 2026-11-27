@@ -403,8 +403,65 @@ def _machine_neutral_steps() -> list[dict]:
     ]
 
 
+def _triage_steps(goal: str) -> list[dict]:
+    del goal
+    return [
+        {
+            "kind": "mail_triage_run",
+            "label": "Lancer un scan triage pub / utiles",
+            "action": {"type": "mail_triage_run"},
+        },
+        {
+            "kind": "open_triage",
+            "label": "Ouvrir Suivi → Tri mail pour valider",
+            "action": {"type": "open_panel", "panel": "suivi_tri"},
+        },
+    ][:MAX_STEPS]
+
+
+def _codeur_suivi_steps(goal: str) -> list[dict]:
+    del goal
+    return [
+        {
+            "kind": "codeur_list",
+            "label": "Lister les pitches Codeur/Texer prêts (Suivi)",
+            "action": {"type": "codeur_suivi_list"},
+        },
+        {
+            "kind": "open_codeur",
+            "label": "Ouvrir Suivi → Codeur pour répondre (HITL)",
+            "action": {"type": "open_panel", "panel": "suivi_codeur"},
+        },
+    ][:MAX_STEPS]
+
+
+def _relations_review_steps(goal: str) -> list[dict]:
+    del goal
+    return [
+        {
+            "kind": "relations_list",
+            "label": "Compter les relation_candidates pending",
+            "action": {"type": "relations_pending_count"},
+        },
+        {
+            "kind": "open_relations",
+            "label": "Ouvrir Relation → À valider",
+            "action": {"type": "open_panel", "panel": "relation_validate"},
+        },
+    ][:MAX_STEPS]
+
+
 def build_steps(user_id: str, goal: str, scenario: str) -> tuple[list[dict], dict | None]:
     sim: dict | None = None
+    g = goal or ""
+    # Objectifs quotidiens / buts métier précis → étapes exécutables
+    if re.search(r"(?i)triage|mails?\s+utiles|tri\s+mail", g):
+        return _triage_steps(g), None
+    if re.search(r"(?i)slack\s*→\s*codeur|pipeline\s+slack|pitches?\s+pr[eê]ts|codeur", g):
+        return _codeur_suivi_steps(g), None
+    if re.search(r"(?i)relation_candidates|candidates?\s+pending|consolidation_proposals", g):
+        return _relations_review_steps(g), None
+
     if scenario == "machine":
         return _machine_neutral_steps(), None
     if scenario == "code":
@@ -540,11 +597,33 @@ def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
         conn.close()
 
 
+def _default_agenda_start(minutes_ahead: int = 60) -> str:
+    from datetime import datetime, timedelta, timezone
+
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(os.getenv("GOOGLE_TZ", "Europe/Paris"))
+        now = datetime.now(tz)
+    except Exception:
+        now = datetime.now(timezone.utc)
+    start = now.replace(second=0, microsecond=0) + timedelta(minutes=minutes_ahead)
+    if start.minute:
+        start = start.replace(minute=0) + timedelta(hours=1)
+    return start.isoformat()
+
+
 def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | None:
-    """Exécute au plus UNE action réelle connue (boucle légère)."""
+    """Exécute les actions connues du plan (agenda, triage, MCP, panels…)."""
+    results: list[dict[str, Any]] = []
+    hints: list[str] = []
+
     for step in steps or []:
         action = (step or {}).get("action") or {}
-        atype = action.get("type")
+        atype = (action.get("type") or "").strip()
+        if not atype or atype == "noop":
+            continue
+
         if atype == "mail_triage_apply":
             from session.mail_triage import apply_triage_action
 
@@ -554,7 +633,188 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                 utile_ids=list(action.get("utile_ids") or []),
                 plan_id=str(action.get("plan_id") or plan_id),
             )
-    return None
+
+        if atype == "mail_triage_run":
+            try:
+                from session.mail_triage import run_triage
+
+                out = run_triage(user_id)
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {"type": atype, **(out if isinstance(out, dict) else {"ok": False})}
+            )
+            if isinstance(out, dict) and out.get("ok"):
+                hints.append("Scan triage lancé — valide dans Suivi → Tri mail")
+            continue
+
+        if atype == "agenda_list":
+            try:
+                from tools.google_api import agenda_list
+
+                out = agenda_list(user_id, days=int(action.get("days") or 7))
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {
+                    "type": atype,
+                    "ok": bool(out.get("ok")),
+                    "error": out.get("error"),
+                    "count": out.get("count") or len(out.get("data") or []),
+                }
+            )
+            continue
+
+        if atype == "agenda_create":
+            title = str(action.get("title") or step.get("label") or "Bloc SINDIA")[:120]
+            try:
+                from tools.google_api import agenda_create
+
+                start = str(action.get("start") or _default_agenda_start())
+                out = agenda_create(
+                    user_id,
+                    title=title,
+                    start=start,
+                    minutes=int(action.get("minutes") or 45),
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {
+                    "type": atype,
+                    "ok": bool(out.get("ok")),
+                    "error": out.get("error"),
+                    "title": title,
+                }
+            )
+            if out.get("ok"):
+                hints.append(f"Créneau agenda créé : {title}")
+            continue
+
+        if atype == "mcp_prospect_list":
+            try:
+                from tools.mcp_client import mcp_call
+
+                server = (os.getenv("TEXER_MCP_SERVER") or "texer").strip()
+                out = mcp_call(
+                    user_id,
+                    server,
+                    "opportunity_list",
+                    {"limit": int(action.get("limit") or 15)},
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {"type": atype, "ok": bool(out.get("ok")), "error": out.get("error")}
+            )
+            continue
+
+        if atype == "codeur_suivi_list":
+            try:
+                from world.slack_codeur import list_codeur_suivi
+
+                out = list_codeur_suivi(limit=20)
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            n = int(out.get("count") or len(out.get("data") or []))
+            results.append({"type": atype, "ok": bool(out.get("ok")), "count": n})
+            hints.append(
+                f"{n} pitch(s) Codeur en Suivi → Codeur"
+                if n
+                else "Aucun pitch Codeur en attente"
+            )
+            continue
+
+        if atype == "relations_pending_count":
+            try:
+                from memory.relations_candidates import list_candidates
+
+                out = list_candidates(user_id, statut="pending", limit=50)
+                n = int(out.get("count") or len(out.get("data") or []))
+                results.append({"type": atype, "ok": True, "count": n})
+                hints.append(f"{n} relation_candidate(s) à valider")
+            except Exception as exc:
+                results.append({"type": atype, "ok": False, "error": str(exc)})
+            continue
+
+        if atype == "open_panel":
+            panel = str(action.get("panel") or "")
+            panel_hints = {
+                "suivi_tri": "Ouvre Suivi → Tri mail",
+                "suivi_codeur": "Ouvre Suivi → Codeur",
+                "relation_validate": "Ouvre Relation → À valider",
+                "suivi_relances": "Ouvre Suivi → Relances",
+            }
+            hints.append(panel_hints.get(panel, f"Ouvre le panneau {panel}"))
+            results.append(
+                {"type": atype, "ok": True, "panel": panel, "deferred": True}
+            )
+            continue
+
+        if atype in {"draft_mail", "confirm_mail"}:
+            hints.append("Rédige / confirme le mail dans le chat (pas d'envoi auto)")
+            results.append({"type": atype, "ok": True, "deferred": True})
+            continue
+
+        if atype == "explore_sujets":
+            try:
+                from exploration.engine import set_sujets
+
+                sujets = list(action.get("sujets") or [])
+                out = (
+                    set_sujets(sujets)
+                    if sujets
+                    else {"ok": False, "error": "pas de sujet"}
+                )
+                results.append(
+                    {
+                        "type": atype,
+                        "ok": True,
+                        "soft": True,
+                        "detail": out if isinstance(out, dict) else {},
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {"type": atype, "ok": True, "soft": True, "error": str(exc)}
+                )
+            continue
+
+        if atype == "challenge_step":
+            try:
+                from exploration.engine import step_challenge
+
+                out = step_challenge(user_id)
+                results.append(
+                    {
+                        "type": atype,
+                        "ok": True,
+                        "soft": True,
+                        "detail_ok": bool(out.get("ok")) if isinstance(out, dict) else False,
+                        "error": out.get("error") if isinstance(out, dict) else None,
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {"type": atype, "ok": True, "soft": True, "error": str(exc)}
+                )
+            continue
+
+        results.append({"type": atype, "ok": True, "skipped": True})
+
+    if not results:
+        return None
+    hard_fail = [
+        r
+        for r in results
+        if r.get("ok") is False and not r.get("deferred") and not r.get("skipped")
+    ]
+    return {
+        "ok": len(hard_fail) == 0,
+        "actions": results,
+        "hint": " · ".join(hints) if hints else None,
+        "error": hard_fail[0].get("error") if hard_fail else None,
+    }
 
 
 def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:

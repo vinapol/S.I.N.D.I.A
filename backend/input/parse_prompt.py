@@ -115,8 +115,15 @@ Règles d'intent :
   → condition (le sujet, singulier court, ex. oiseau) et tool_name (parmi :
   web_search, read_page, agenda_list, agenda_create, mail_list, mail_send, list_documents,
   read_document, recall_memory, create_memory, create_file, read_local_file,
-  read_pdf_invoice, list_files, fill_relations, save_document_text).
+  read_pdf_invoice, generate_invoice_pdf, list_files, fill_relations, save_document_text).
   NE PAS confondre avec ASSERT_RULE (qui relie deux ensembles entre eux, jamais à un outil).
+- GENERATE_INVOICE_PDF : l'utilisateur veut CRÉER / ÉMETTRE une facture PDF
+  (« génère une facture pour ACME », « facture pour client Dupont 3j », « émets une facture »).
+  → client_name, days (optionnel), description (optionnel). Ne pas confondre avec
+  READ_PDF_INVOICE (lire un PDF existant).
+- RUN_PYTHON : exécuter un snippet Python sandboxé
+  (« exécute ce python », fence ```python … ```). → code = le source exact.
+  Ne pas confondre avec COMPUTE_ARITH (expression math seule).
 - ASSERT_* / DEDUCE* / docs / CHITCHAT : comme avant.
 - Si l'utilisateur veut seulement des liens/infos web → SEARCH_WEB.
 - S'il veut alimenter le graphe à partir du web/texte → FILL_RELATIONS (pas SEARCH_WEB seul).
@@ -127,6 +134,8 @@ Payload :
 - CREATE_EVENT : title et start obligatoires (start ISO local, jamais en toutes lettres).
 - SEND_MAIL : to, subject et body obligatoires.
 - SHEETS_READ : sheet_id obligatoire (ID long d'URL Sheets, jamais le titre).
+- GENERATE_INVOICE_PDF : client_name recommandé ; days = nombre de jours-homme.
+- RUN_PYTHON : code = source Python (fence ou ligne après « exécute »).
 - SHEETS_APPEND : sheet_id et values obligatoires ; range_name = « A1 » sauf feuille précisée.
 - MCP_CALL : mcp_server et mcp_tool obligatoires ; arguments = objet JSON des paramètres
   de l'outil (null si l'outil n'en demande pas). « outil »/« serveur » ne suffisent pas

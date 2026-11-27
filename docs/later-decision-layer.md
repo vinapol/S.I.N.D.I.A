@@ -24,6 +24,15 @@ Sans (1) on optimise n’importe quoi. Sans (2) on sait que \(x \in A\) mais on 
 - Heuristique / espérance simple d’abord.
 - Pattern : graphe filtre → score/\(\mathbb{E}\) range → seuil décide.
 
+## Branche (27/11) — heuristique livrée
+
+- Module : `backend/world/decision.py`
+- Entrées légales : suivi Codeur, plans HITL pending, mails utiles triage
+- Score : statut × fraîcheur × budget/TJM proxy
+- Sortie : `propose_top_action` → `ensure_world_plan` (HITL) + ligne dans briefing quotidien
+- API : `GET /world/decision`, `POST /world/decision/propose`
+- **Jamais** `mail_send` auto
+
 ## Exemple cible
 
 Parmi les leads ∈ `chaud ∩ B2B`, contacter celui qui max \(\mathbb{E}[\text{close}]\).

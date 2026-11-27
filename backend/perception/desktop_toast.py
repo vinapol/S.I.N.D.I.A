@@ -13,7 +13,8 @@ import sys
 import threading
 from pathlib import Path
 
-_ORB = Path(__file__).resolve().parent.parent / "data" / "notify" / "sindia-orb.png"
+_ORB = Path(__file__).resolve().parent.parent / "data" / "notify" / "sindia-avatar.png"
+_ORB_FALLBACK = Path(__file__).resolve().parent.parent / "data" / "notify" / "sindia-orb.png"
 _BACKEND = Path(__file__).resolve().parent.parent
 _DESKTOP_ID = "sindia"
 
@@ -50,12 +51,17 @@ def _env_for_gui() -> dict[str, str]:
 
 
 def _icon_path() -> str:
-    # Préfère l’icône installée (thème hicolor) puis le PNG du repo
+    # Avatar produit puis orb legacy / icône thème
+    home_avatar = Path.home() / ".local/share/icons/hicolor/256x256/apps/sindia-avatar.png"
+    if home_avatar.is_file():
+        return str(home_avatar)
+    if _ORB.is_file():
+        return str(_ORB)
     home_icon = Path.home() / ".local/share/icons/hicolor/256x256/apps/sindia-orb.png"
     if home_icon.is_file():
         return str(home_icon)
-    if _ORB.is_file():
-        return str(_ORB)
+    if _ORB_FALLBACK.is_file():
+        return str(_ORB_FALLBACK)
     return "dialog-information"
 
 

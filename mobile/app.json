@@ -8,22 +8,37 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "SINDIA utilise la caméra pour observer l'environnement.",
+        "NSPhotoLibraryUsageDescription": "SINDIA lit une photo pour en faire une observation."
+      }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0c1210",
+        "backgroundColor": "#0B0E14",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-router"
+      "expo-router",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SINDIA lit une photo pour en faire une observation.",
+          "cameraPermission": "SINDIA utilise la caméra pour observer l'environnement."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

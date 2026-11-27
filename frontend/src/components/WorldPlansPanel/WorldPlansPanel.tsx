@@ -6,10 +6,16 @@ import {
 } from "../../api/plans";
 import "./WorldPlansPanel.css";
 
-export function WorldPlansPanel() {
+type Props = {
+  /** Navigation UI après accept (ex. suivi_tri, suivi_codeur, relation_validate). */
+  onOpenPanel?: (panel: string) => void;
+};
+
+export function WorldPlansPanel({ onOpenPanel }: Props) {
   const [plans, setPlans] = useState<WorldPlan[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [lastResult, setLastResult] = useState("");
 
   async function refresh() {
     try {
@@ -29,8 +35,22 @@ export function WorldPlansPanel() {
 
   async function onDecide(id: string, accept: boolean) {
     setBusy(true);
+    setLastResult("");
     try {
-      await decideWorldPlan(id, accept);
+      const res = await decideWorldPlan(id, accept);
+      if (!accept) {
+        setLastResult("Plan rejeté.");
+      } else if (!res.ok) {
+        setError(res.error || res.hint || "exécution partielle / échouée");
+        setLastResult(res.hint || res.error || "");
+      } else {
+        const exec = (res.data as { execution?: { hint?: string; actions?: Array<{ type?: string; panel?: string }> } } | undefined)
+          ?.execution;
+        const hint = exec?.hint || res.hint || "Plan accepté et exécuté.";
+        setLastResult(hint);
+        const panel = exec?.actions?.find((a) => a.type === "open_panel")?.panel;
+        if (panel && onOpenPanel) onOpenPanel(panel);
+      }
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "échec");
@@ -42,9 +62,10 @@ export function WorldPlansPanel() {
   return (
     <div className="wp-panel">
       {error ? <p className="wp-error">{error}</p> : null}
+      {lastResult ? <p className="wp-result">{lastResult}</p> : null}
       <p className="wp-hint">
-        Plans courts HITL. Pour le tri mail, préfère Suivi → Tri mail
-        (Valider le tri).
+        Checklist du jour (HITL). Accepter lance les actions possibles
+        (agenda, triage, Codeur…) — le reste reste à valider dans Suivi.
       </p>
       {plans.length === 0 ? (
         <p className="wp-empty">

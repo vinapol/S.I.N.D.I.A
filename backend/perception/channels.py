@@ -471,13 +471,41 @@ def collect_slack(
             )
             _event_for_user(user_id, f"[slack] {user}: {text[:180]}", "slack")
             samples.append(
-                {"channel": cid, "kind": kind, "ts": ts, "text": text[:120]}
+                {
+                    "channel": cid,
+                    "kind": kind,
+                    "ts": ts,
+                    "text": text[:120],
+                    "ref": f"{cid}:{ts}",
+                    "full_text": text,
+                }
             )
         slack_ts[cid] = max_ts
 
     state["slack_ts"] = slack_ts
     state["slack_last_poll"] = _now_iso()
     _save_state(state)
+
+    # Pipeline Codeur IT : Slack → Texer pitch → notif lien (opt-in)
+    codeur_pipe: dict[str, Any] | None = None
+    try:
+        from world.slack_codeur import ACTIVE as _CODEUR_ON
+        from world.slack_codeur import process_slack_batch
+
+        if _CODEUR_ON and samples:
+            codeur_pipe = process_slack_batch(
+                [
+                    {
+                        "text": s.get("full_text") or s.get("text") or "",
+                        "channel": s.get("channel"),
+                        "ts": s.get("ts"),
+                        "ref": s.get("ref"),
+                    }
+                    for s in samples
+                ]
+            )
+    except Exception as exc:
+        codeur_pipe = {"ok": False, "error": str(exc)}
 
     lignes = [
         {
@@ -494,8 +522,12 @@ def collect_slack(
         },
     ]
     out = _persist(user_id, capteur, lignes)
-    out["new"] = samples[:10]
+    out["new"] = [
+        {k: v for k, v in s.items() if k != "full_text"} for s in samples[:10]
+    ]
     out["channels"] = channel_ids
+    if codeur_pipe is not None:
+        out["codeur_pipeline"] = codeur_pipe
     # Erreurs partielles (ex. salon sans invite) : OK si au moins une cible a marché
     ok_targets = len(channel_ids) - len(hist_errors)
     if hist_errors:

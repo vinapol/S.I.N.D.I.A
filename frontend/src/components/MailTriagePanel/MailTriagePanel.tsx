@@ -49,20 +49,13 @@ export function MailTriagePanel({ refreshKey = 0 }: { refreshKey?: number }) {
     };
   }, [refresh, refreshKey]);
 
-  async function onScan(train = false) {
+  async function onScan() {
     if (busy) return;
     setBusy(true);
-    setMsg(
-      train
-        ? "Entraînement : chargement des 200 derniers mails…"
-        : "Scan de l’inbox…",
-    );
+    setMsg("Scan de l’inbox…");
     setError("");
     try {
-      const res = await runMailTriage("moise", true, {
-        train,
-        limit: train ? 200 : undefined,
-      });
+      const res = await runMailTriage("moise", true);
       const text =
         res.reply ||
         (res.ok
@@ -168,18 +161,9 @@ export function MailTriagePanel({ refreshKey = 0 }: { refreshKey?: number }) {
           type="button"
           className="mail-scan-btn"
           disabled={busy}
-          onClick={() => void onScan(false)}
+          onClick={() => void onScan()}
         >
           {busy ? "Scan…" : "Scanner"}
-        </button>
-        <button
-          type="button"
-          className="mail-scan-btn"
-          disabled={busy}
-          onClick={() => void onScan(true)}
-          title="Charge les 200 derniers mails de l’inbox pour entraîner les poids"
-        >
-          {busy ? "…" : "Entraîner (200)"}
         </button>
       </div>
       {msg ? <p className="mail-follow-msg">{msg}</p> : null}
@@ -187,17 +171,9 @@ export function MailTriagePanel({ refreshKey = 0 }: { refreshKey?: number }) {
       {items.length === 0 ? (
         <div className="mail-follow-empty-block">
           <p className="mail-follow-empty">
-            Aucun triage en attente. « Entraîner (200) » charge l’historique inbox
-            pour corriger les guesses et apprendre les poids (sans archiver).
+            Aucun triage en attente. Clique « Scanner » pour proposer un tri
+            pub / utiles sur l’inbox.
           </p>
-          <button
-            type="button"
-            className="mail-scan-btn mail-scan-btn-lg"
-            disabled={busy}
-            onClick={() => void onScan(true)}
-          >
-            {busy ? "Chargement…" : "Entraîner sur 200 mails"}
-          </button>
         </div>
       ) : (
         <ul className="mail-follow-list mail-follow-triage">

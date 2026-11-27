@@ -126,6 +126,24 @@ export function artifactFromChannelAlert(alert: {
       ref: alert.ref ?? null,
     };
   }
+  if (channel === "codeur") {
+    const lines = [
+      alert.body || "",
+      alert.ref ? `\nTexer : ${alert.ref}` : null,
+    ].filter(Boolean);
+    return {
+      id: `alert:${alert.id}`,
+      msgId: `alert:${alert.id}`,
+      kind: "texte",
+      lang: "codeur",
+      title: alert.title || "Codeur",
+      body: lines.join("\n"),
+      short: "CDR",
+      source: "alert-codeur",
+      alertId: alert.id,
+      ref: alert.ref ?? null,
+    };
+  }
   return null;
 }
 

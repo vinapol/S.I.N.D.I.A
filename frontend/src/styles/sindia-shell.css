@@ -49,21 +49,25 @@
 /* /OD-LAYOUT-PRIMITIVES v1 */
 
 :root {
-  --bg: #0c0d10;
-  --bg-glow: #16081c;
-  --glass: rgba(28, 30, 36, 0.72);
-  --glass-strong: rgba(36, 38, 46, 0.88);
+  /* Tokens avatar — docs/design-tokens.md */
+  --bg: #0b0e14;
+  --bg-glow: #1a0a18;
+  --glass: rgba(20, 26, 36, 0.78);
+  --glass-strong: rgba(28, 36, 48, 0.9);
   --glass-soft: rgba(255, 255, 255, 0.04);
   --stroke: rgba(255, 255, 255, 0.08);
   --stroke-strong: rgba(255, 255, 255, 0.14);
   --text: #f2f3f5;
-  --text-muted: #a0a6b0;
-  --text-dim: #6e7480;
-  --neon: #ff01e2;
-  --neon-dim: #49016b;
-  --neon-soft: rgba(255, 1, 226, 0.16);
-  --neon-glow: 0 0 20px rgba(255, 1, 226, 0.28);
-  --violet-soft: rgba(73, 1, 107, 0.4);
+  --text-muted: #8b93a3;
+  --text-dim: #5c6575;
+  --neon: #e91e8c;
+  --neon-dim: #6b1048;
+  --neon-soft: rgba(233, 30, 140, 0.16);
+  --neon-glow: 0 0 20px rgba(233, 30, 140, 0.28);
+  --violet-soft: rgba(107, 16, 72, 0.4);
+  --cream: #f5f0e8;
+  --lavender: #c4b0e0;
+  --navy: #1a1f2e;
   --danger: #ff5c7a;
   --ok: #34c759;
   --radius: 20px;
@@ -136,6 +140,12 @@ button {
   height: 100dvh;
   padding: 16px;
   overflow: hidden;
+}
+
+.app.app-code-page {
+  grid-template-columns: 1fr;
+  padding: 0;
+  gap: 0;
 }
 
 .panel {
@@ -227,11 +237,18 @@ button.logo-mark-btn {
 
 .brand-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
 
+.ws-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
 .ws-code-launch {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   flex: none;
   min-height: 32px;
   border: 1px solid rgba(255, 1, 226, 0.35);
@@ -839,27 +856,45 @@ button.viewer-expand {
 }
 
 .orb {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
   background:
-    radial-gradient(circle at 40% 35%, #fff 0 8%, transparent 9%),
-    radial-gradient(circle at 50% 50%, var(--neon) 0%, var(--neon-dim) 55%, #1a0518 100%);
-  border: 1px solid rgba(255, 1, 226, 0.35);
+    url("/avatar/portrait-idle.png") center / cover no-repeat,
+    var(--navy);
+  border: 1px solid rgba(233, 30, 140, 0.45);
   box-shadow: var(--shadow-fab), var(--neon-glow);
 }
 
+.orb[data-busy="true"],
+.orb.busy {
+  background:
+    url("/avatar/portrait-busy.png") center / cover no-repeat,
+    var(--navy);
+}
+
 .orb[aria-expanded="true"] {
-  box-shadow: 0 0 22px rgba(255, 1, 226, 0.5), var(--shadow-fab);
+  box-shadow: 0 0 22px rgba(233, 30, 140, 0.55), var(--shadow-fab);
 }
 
 .orb-ring {
   position: absolute;
   inset: -4px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 1, 226, 0.35);
+  border: 1px solid rgba(233, 30, 140, 0.4);
   pointer-events: none;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 
-.orb { position: relative; }
+.orb-face {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  pointer-events: none;
+}
 
 .chat-heading-float {
   position: absolute;

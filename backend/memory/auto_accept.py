@@ -30,6 +30,15 @@ _GENERALIZE_RE = re.compile(r"^consolidation:generalize:(\d+)$")
 AST_PAIR_RELS = frozenset({"definit_fonction", "definit_methode", "importe"})
 
 
+def is_veille_blocked(source: str | None, tags: list | None = None) -> bool:
+    """Candidates veille marché : jamais d'auto-accept (HITL obligatoire)."""
+    s = (source or "").casefold()
+    if "veille" in s or s.startswith("web:veille:"):
+        return True
+    tagset = {str(t).casefold() for t in (tags or []) if t}
+    return "veille" in tagset or "veille-marche" in tagset
+
+
 def status() -> dict[str, Any]:
     return {
         "ok": True,
@@ -39,6 +48,7 @@ def status() -> dict[str, Any]:
         "causal_min_occ": CAUSAL_MIN_OCC,
         "causal_min_taux": CAUSAL_MIN_TAUX,
         "blocked_ast_rels": sorted(AST_PAIR_RELS),
+        "veille_auto_blocked": True,
     }
 
 
@@ -82,6 +92,8 @@ def eligible_relation(cand: dict, *, source_confiance: float | None = None) -> b
     """Test pur (sans I/O) — utile aux tests unitaires."""
     if not ACTIVE:
         return False
+    if is_veille_blocked(cand.get("source"), cand.get("tags")):
+        return False
     rel = (cand.get("rel") or "").strip().casefold()
     if rel in AST_PAIR_RELS:
         return False
@@ -122,7 +134,8 @@ def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
     try:
         cand = conn.execute(
             """
-            SELECT id, user_id, kind, gauche, rel, droite, statut, source, support
+            SELECT id, user_id, kind, gauche, rel, droite, statut, source, support,
+                   fact_id
             FROM relation_candidates
             WHERE user_id = %s AND id = %s
             """,
@@ -130,6 +143,25 @@ def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
         ).fetchone()
         if not cand or cand["statut"] != "pending":
             return {"ok": True, "accepted": False, "reason": "not_pending"}
+        if is_veille_blocked(cand.get("source")):
+            return {"ok": True, "accepted": False, "reason": "veille_hitl"}
+        # Tags du fait source (si présents) — second filet veille
+        fact_tags: list = []
+        try:
+            fid = cand.get("fact_id")
+            if fid:
+                frow = conn.execute(
+                    "SELECT tags FROM facts WHERE id = %s",
+                    (fid,),
+                ).fetchone()
+                if frow:
+                    fact_tags = list(
+                        frow["tags"] if isinstance(frow, dict) else (frow[0] or [])
+                    )
+        except Exception:
+            fact_tags = []
+        if is_veille_blocked(cand.get("source"), fact_tags):
+            return {"ok": True, "accepted": False, "reason": "veille_hitl"}
         if not _never_rejected_relation(
             conn,
             user_id,
@@ -145,14 +177,16 @@ def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
             "source": cand.get("source"),
             "rel": cand.get("rel") or "",
             "kind": cand.get("kind") or "",
+            "tags": fact_tags,
         }
         if (probe["rel"] or "").strip().casefold() in AST_PAIR_RELS:
             return {"ok": True, "accepted": False, "reason": "ast_noise"}
         if not eligible_relation(probe, source_confiance=conf):
+            reason = "veille_hitl" if is_veille_blocked(probe.get("source"), fact_tags) else "thresholds"
             return {
                 "ok": True,
                 "accepted": False,
-                "reason": "thresholds",
+                "reason": reason,
                 "support": int(probe["support"]),
                 "source_confiance": conf,
             }

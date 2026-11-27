@@ -62,14 +62,43 @@ def extract_candidates(content: str) -> list[dict]:
     ]
 
 
+def media_from_tags(tags: list[str] | None) -> tuple[str | None, str | None]:
+    """Extrait (media_uri, obs_id) depuis tags `media:…` / `obs:…`."""
+    media: str | None = None
+    obs: str | None = None
+    for t in tags or []:
+        s = str(t or "")
+        if s.startswith("media:") and not media:
+            media = s[6:].strip() or None
+        elif s.startswith("obs:") and not obs:
+            obs = s[4:].strip() or None
+    return media, obs
+
+
 def propose_candidates(
-    conn, user_id: str, fact_id: str, content: str, source: str = "user"
+    conn,
+    user_id: str,
+    fact_id: str,
+    content: str,
+    source: str = "user",
+    *,
+    media_uri: str | None = None,
+    obs_id: str | None = None,
+    tags: list[str] | None = None,
 ) -> list[dict]:
     """Insère les candidates d'un fait (best-effort, droits sur la même conn).
 
     Pending déjà présent → incrément de `support` (Phase 13, redondance).
     """
     from memory.auto_accept import support_from_source
+
+    if not media_uri or not obs_id:
+        tm, to = media_from_tags(tags)
+        media_uri = media_uri or tm
+        obs_id = obs_id or to
+    # Source spatiale vision : vision:spatial:/media/...
+    if not media_uri and isinstance(source, str) and source.startswith("vision:spatial:"):
+        media_uri = source[len("vision:spatial:") :].strip() or None
 
     out: list[dict] = []
     for cand in extract_candidates(content):
@@ -92,15 +121,18 @@ def propose_candidates(
             row = conn.execute(
                 """
                 INSERT INTO relation_candidates
-                    (user_id, kind, gauche, rel, droite, fact_id, source, support)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    (user_id, kind, gauche, rel, droite, fact_id, source,
+                     support, media_uri, obs_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id, kind, gauche, rel, droite, statut)
                 DO UPDATE SET
                     support = GREATEST(
                         relation_candidates.support + 1,
                         EXCLUDED.support
                     ),
-                    fact_id = COALESCE(EXCLUDED.fact_id, relation_candidates.fact_id)
+                    fact_id = COALESCE(EXCLUDED.fact_id, relation_candidates.fact_id),
+                    media_uri = COALESCE(EXCLUDED.media_uri, relation_candidates.media_uri),
+                    obs_id = COALESCE(EXCLUDED.obs_id, relation_candidates.obs_id)
                 WHERE relation_candidates.statut = 'pending'
                 RETURNING id, support
                 """,
@@ -113,6 +145,8 @@ def propose_candidates(
                     fact_id,
                     source,
                     initial_support,
+                    media_uri,
+                    obs_id,
                 ),
             ).fetchone()
             if row:
@@ -121,6 +155,8 @@ def propose_candidates(
                         **cand,
                         "id": str(row["id"]),
                         "support": int(row.get("support") or initial_support),
+                        "media_uri": media_uri,
+                        "obs_id": obs_id,
                     }
                 )
         except Exception:
@@ -165,6 +201,7 @@ def list_candidates(
             """
             SELECT id, user_id, kind, gauche, rel, droite, statut,
                    fact_id, source, support, auto_accepted,
+                   media_uri, obs_id,
                    created_at, decided_at
             FROM relation_candidates WHERE user_id = %s AND statut = %s
             ORDER BY created_at DESC LIMIT %s OFFSET %s
@@ -203,7 +240,8 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
     try:
         cand = conn.execute(
             """
-            SELECT id, user_id, kind, gauche, rel, droite, statut
+            SELECT id, user_id, kind, gauche, rel, droite, statut,
+                   fact_id, source, media_uri, obs_id
             FROM relation_candidates
             WHERE user_id = %s AND id = %s
             """,
@@ -211,15 +249,48 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
         ).fetchone()
         if not cand:
             return {"ok": False, "error": "candidate introuvable"}
+        cand = dict(cand)
         if cand["statut"] != "pending":
             return {"ok": False, "error": f"déjà tranchée ({cand['statut']})"}
+
+        media_uri = (cand.get("media_uri") or "").strip() or None
+        obs_id = (cand.get("obs_id") or "").strip() or None
+        # Repli : tags du fait lié (vision soft-path)
+        if (not media_uri or not obs_id) and cand.get("fact_id"):
+            try:
+                fact = conn.execute(
+                    "SELECT tags, source FROM facts WHERE id = %s",
+                    (cand["fact_id"],),
+                ).fetchone()
+                if fact:
+                    fact = dict(fact)
+                    tm, to = media_from_tags(list(fact.get("tags") or []))
+                    media_uri = media_uri or tm
+                    obs_id = obs_id or to
+                    src = fact.get("source") or cand.get("source") or ""
+                    if (
+                        not media_uri
+                        and isinstance(src, str)
+                        and src.startswith("vision:spatial:")
+                    ):
+                        media_uri = src[len("vision:spatial:") :].strip() or None
+            except Exception:
+                pass
+
         conn.execute(
             """
             UPDATE relation_candidates
-            SET statut = %s, decided_at = CURRENT_TIMESTAMP
+            SET statut = %s, decided_at = CURRENT_TIMESTAMP,
+                media_uri = COALESCE(%s, media_uri),
+                obs_id = COALESCE(%s, obs_id)
             WHERE id = %s
             """,
-            ("accepted" if accept else "rejected", candidate_id),
+            (
+                "accepted" if accept else "rejected",
+                media_uri,
+                obs_id,
+                candidate_id,
+            ),
         )
         conn.commit()
     except Exception as e:
@@ -235,7 +306,13 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
     if cand["kind"] == "subset":
         res = add_subset(user_id, cand["gauche"], cand["droite"])
     elif cand["kind"] == "instance":
-        res = add_instance(user_id, cand["gauche"], cand["droite"])
+        res = add_instance(
+            user_id,
+            cand["gauche"],
+            cand["droite"],
+            media_uri=media_uri,
+            obs_id=obs_id,
+        )
     else:
         res = add_pair(user_id, cand["rel"], cand["gauche"], cand["droite"])
     if not res.get("ok"):
@@ -252,4 +329,11 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
         finally:
             conn2.close()
         return {**res, "candidate_id": candidate_id}
-    return {"ok": True, "data": {"id": candidate_id, "statut": "accepted", "relation": res}}
+    out_data = {
+        "id": candidate_id,
+        "statut": "accepted",
+        "relation": res,
+        "media_uri": media_uri,
+        "obs_id": obs_id,
+    }
+    return {"ok": True, "data": out_data}

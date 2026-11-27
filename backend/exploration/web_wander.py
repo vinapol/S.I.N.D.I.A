@@ -17,6 +17,20 @@ from tools.web_read import read_page
 MAX_FOLLOW = int(os.getenv("WEB_WANDER_FOLLOW", "3"))
 MAX_FAITS = int(os.getenv("WEB_WANDER_MAX_FAITS", "40"))
 MAX_QUEUE = int(os.getenv("WEB_WANDER_MAX_QUEUE", "50"))
+DAILY_MAX = int(os.getenv("WEB_WANDER_DAILY_MAX", "5"))
+
+_VEILLE_SUJETS = frozenset(
+    {
+        "veille",
+        "veille-marche",
+        "concurrence",
+        "vdsi",
+        "codeur",
+        "wast-o",
+        "zot-si",
+        "pme-si",
+    }
+)
 
 _HREF_RE = re.compile(
     r"""href\s*=\s*["'](https?://[^"'#\s]+|/[^"'#\s]*)["']""",
@@ -121,12 +135,36 @@ def web_stats(state: dict) -> dict[str, int]:
     pending = sum(1 for e in queue if e.get("statut") == "pending")
     done = sum(1 for e in queue if e.get("statut") == "done")
     failed = sum(1 for e in queue if e.get("statut") == "failed")
+    day = _web_day(state)
     return {
         "total": len(queue),
         "pending": pending,
         "done": done,
         "failed": failed,
+        "daily_done": int(day.get("done") or 0),
+        "daily_max": DAILY_MAX,
     }
+
+
+def _web_day(state: dict) -> dict:
+    """Compteur pages done / jour civil (UTC date)."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    day = state.get("web_day")
+    if not isinstance(day, dict) or day.get("date") != today:
+        day = {"date": today, "done": 0}
+        state["web_day"] = day
+    return day
+
+
+def daily_budget_reached(state: dict) -> bool:
+    if DAILY_MAX <= 0:
+        return False
+    return int(_web_day(state).get("done") or 0) >= DAILY_MAX
+
+
+def _is_veille_sujets(sujets: list[str] | None) -> bool:
+    sset = {s.casefold() for s in (sujets or []) if s}
+    return bool(sset & {x.casefold() for x in _VEILLE_SUJETS})
 
 
 def step_web(
@@ -138,6 +176,16 @@ def step_web(
     ingest_fn=None,
 ) -> dict[str, Any]:
     """Explore le prochain lien pending. Mutates `state` (à sauver par l'appelant)."""
+    if daily_budget_reached(state):
+        return {
+            "ok": True,
+            "completed": False,
+            "skipped": True,
+            "reason": "daily_max",
+            "message": f"Plafond web journalier atteint ({DAILY_MAX}).",
+            "web": web_stats(state),
+        }
+
     queue: list[dict] = list(state.get("web_links") or [])
     pending_idx = next(
         (i for i, e in enumerate(queue) if e.get("statut") == "pending"), None
@@ -205,8 +253,12 @@ def step_web(
             "web": web_stats(state),
         }
 
-    source = f"web:{final_url}"
+    veille = _is_veille_sujets(sujets_n) or "veille" in sujets_n
+    # Préfixe source web:veille: → bloque HITL_AUTO (revue manuelle obligatoire)
+    source = f"web:veille:{final_url}" if veille else f"web:{final_url}"
     tags = ["exploration", "web"]
+    if veille:
+        tags.append("veille")
     if sujets_n:
         tags.extend(sujets_n[:5])
     ingest = ingest_fn(
@@ -218,6 +270,22 @@ def step_web(
         max_faits=MAX_FAITS,
     )
     facts_n = int(ingest.get("faits_count") or 0)
+
+    day = _web_day(state)
+    day["done"] = int(day.get("done") or 0) + 1
+    state["web_day"] = day
+    briefing: dict[str, Any] | None = None
+    if veille and daily_budget_reached(state):
+        try:
+            from world.briefing import announce_veille_done
+
+            briefing = announce_veille_done(
+                user_id,
+                pages=int(day.get("done") or 0),
+                max_pages=DAILY_MAX,
+            )
+        except Exception as exc:
+            briefing = {"ok": False, "error": str(exc)}
 
     # Découverte bornée same-host à partir des URLs présentes dans le texte extrait
     followed = 0
@@ -261,7 +329,7 @@ def step_web(
     state["web_history"] = hist[-30:]
     state["web_facts_total"] = int(state.get("web_facts_total") or 0) + facts_n
 
-    return {
+    out = {
         "ok": True,
         "url": final_url,
         "title": title,
@@ -273,3 +341,6 @@ def step_web(
         },
         "web": web_stats(state),
     }
+    if briefing is not None:
+        out["briefing"] = briefing
+    return out

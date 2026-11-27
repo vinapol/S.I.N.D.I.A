@@ -20,10 +20,16 @@ def _nulls(**keep):
 
 def test_fast_path_none_quand_rien_est_sur():
     assert fast_path("") is None
-    assert fast_path("salut") is None
     assert fast_path("raconte-moi une blague") is None
     # pourquoi sans verbe parler → pas de source sûr, LLM décide
     assert fast_path("pourquoi les pingouins ont-ils des ailes ?") is None
+
+
+def test_fast_path_salutations():
+    i, _ = fast_path("salut")
+    assert i == "CHITCHAT"
+    i2, _ = fast_path("bonjour Sindia")
+    assert i2 == "CHITCHAT"
 
 
 def test_fast_path_journal_causal():
@@ -133,5 +139,5 @@ def test_fast_path_recall_personnel():
 
 def test_fast_path_questions_non_reconnues_partent_au_llm():
     # formes ambiguës ou non ancrées : aucun pattern retenu
-    for msg in ("ça va ?", "tu es sûr ?", "quel temps fait-il ?", "pourquoi 42 ?"):
+    for msg in ("ça va ?", "tu es sûr ?", "pourquoi 42 ?"):
         assert fast_path(msg) is None, msg

@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS relation_instances (
     element TEXT NOT NULL,
     set_name TEXT NOT NULL,
     poids REAL NOT NULL DEFAULT 1.0 CHECK (poids >= 0.0 AND poids <= 10.0),
+    media_uri TEXT,
+    obs_id TEXT,
     PRIMARY KEY (user_id, element, set_name)
 );
 
@@ -143,6 +145,8 @@ CREATE TABLE IF NOT EXISTS relation_candidates (
     source TEXT NOT NULL DEFAULT 'user',
     support INT NOT NULL DEFAULT 1 CHECK (support >= 1),
     auto_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+    media_uri TEXT,
+    obs_id TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TIMESTAMP
 );

@@ -16,3 +16,4 @@ export * from "./llmRuntime";
 export * from "./codeChat";
 export * from "./mail";
 export * from "./consolidation";
+export * from "./runPython";

@@ -1,0 +1,156 @@
+.pycon-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: #090b10;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #e8eaed;
+}
+
+.pycon-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted, #a0a6b0);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.pycon-panel-hint {
+  font-weight: 400;
+  font-size: 11px;
+  color: #6e7480;
+}
+
+.pycon-panel-clear {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: #8b929c;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pycon-panel-file {
+  border: 1px solid rgba(255, 1, 226, 0.35);
+  background: rgba(255, 1, 226, 0.12);
+  color: var(--neon, #ff01e2);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.pycon-panel-file:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pycon-panel-file:hover:not(:disabled) {
+  background: rgba(255, 1, 226, 0.2);
+}
+
+.pycon-panel-clear:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pycon-panel-clear:hover:not(:disabled) {
+  color: var(--neon, #ff01e2);
+}
+
+.pycon-panel-hist {
+  flex: 1;
+  min-height: 48px;
+  overflow: auto;
+  padding: 8px 12px;
+}
+
+.pycon-panel-empty {
+  margin: 0;
+  font-size: 11px;
+  color: #6e7480;
+}
+
+.pycon-panel-line {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pycon-panel-in {
+  color: #9ad1ff;
+}
+
+.pycon-panel-out {
+  color: #d7ffe0;
+}
+
+.pycon-panel-err {
+  color: #ff8f9f;
+}
+
+.pycon-panel-meta {
+  color: #6e7480;
+  font-size: 11px;
+}
+
+.pycon-panel-form {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  align-items: end;
+}
+
+.pycon-panel-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 56px;
+  max-height: 140px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #12151c;
+  color: #f2f3f5;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pycon-panel.is-compact .pycon-panel-input {
+  min-height: 44px;
+}
+
+.pycon-panel-input:focus {
+  outline: none;
+  border-color: rgba(255, 1, 226, 0.45);
+}
+
+.pycon-panel-run {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #ff01e2;
+  color: #140016;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pycon-panel-run:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
