@@ -8,7 +8,8 @@ from core.tool_triggers import AUTO_SAFE_TOOLS, auto_args_for
 from input.parse_guard import fast_path
 
 
-def test_web_search_plans_two_readable_pages():
+def test_web_search_plans_two_readable_pages(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
     out = plan_next(
         "web_search",
         {
@@ -24,6 +25,16 @@ def test_web_search_plans_two_readable_pages():
     urls = [s["args"]["url"] for s in out]
     assert urls == ["https://example.com/a", "https://example.com/b"]
     assert all(s["args"].get("max_chars") == 4000 for s in out)
+
+
+def test_web_search_read_pages_zero_by_default(monkeypatch):
+    monkeypatch.delenv("WEB_SEARCH_READ_PAGES", raising=False)
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "0")
+    out = plan_next(
+        "web_search",
+        {"ok": True, "data": [{"url": "https://example.com/a"}]},
+    )
+    assert out == []
 
 
 def test_read_page_plans_memory_when_enabled(monkeypatch):
@@ -101,6 +112,7 @@ def test_fast_path_read_page_url():
 
 
 def test_dispatch_web_chain_reads_then_remembers(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
     monkeypatch.setenv("PLAN_NEXT_AUTO_REMEMBER", "1")
     monkeypatch.setattr(d, "_AUTO_INFER", True)
     monkeypatch.setattr(

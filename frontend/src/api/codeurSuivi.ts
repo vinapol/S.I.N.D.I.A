@@ -26,10 +26,15 @@ export async function listCodeurSuivi(opts?: {
 
 export async function closeCodeurSuivi(
   id: string,
-): Promise<{ ok: boolean; error?: string }> {
+  reason: "done" | "no_reply" = "done",
+): Promise<{ ok: boolean; error?: string; closed_reason?: string }> {
   const res = await fetch(
     `/assist/codeur/suivi/${encodeURIComponent(id)}/close`,
-    { method: "POST" },
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    },
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

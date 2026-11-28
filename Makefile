@@ -19,7 +19,7 @@ FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 re
 FRONTEND_PORT ?= 5175
 TEXT          ?= Bonjour, je suis SINDIA.
 
-.PHONY: help dev setup backend frontend mobile banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
+.PHONY: help dev setup backend frontend mobile desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
 
 help: ## Affiche cette aide
@@ -57,6 +57,10 @@ backend-watch: ## API stable + auto-relance (nuit / L2) — sans --reload
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
+
+desktop: ## App desktop Tauri (réutilise Vite sur $(FRONTEND_PORT) s'il tourne déjà)
+	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
+		FRONTEND_HOST=127.0.0.1 FRONTEND_PORT=$(FRONTEND_PORT) npm run desktop
 
 mobile: ## Lance l'app mobile (Expo, QR du LAN ; a = émulateur, i = iOS)
 	cd $(MOBILE) && exec env -u CI script -qec "npx expo start" /dev/null

@@ -116,13 +116,20 @@ def plan_next(task: str, result: dict) -> list[dict]:
                 ]
 
     if task == "web_search" and result.get("ok"):
-        # 2 pages max : laisse 1 slot de budget pour un éventuel remember
+        # 0 par défaut : read_page ×2 + narrate LLM = timeouts CPU fréquents
+        try:
+            n_pages = int(os.getenv("WEB_SEARCH_READ_PAGES", "0") or "0")
+        except ValueError:
+            n_pages = 0
+        n_pages = max(0, min(n_pages, 2))
+        if n_pages <= 0:
+            return []
         return [
             {
                 "task": "read_page",
                 "args": {"url": url, "max_chars": 4000},
             }
-            for url in _readable_urls(result, 2)
+            for url in _readable_urls(result, n_pages)
         ]
 
     if task == "read_page" and result.get("ok") and _auto_remember_enabled():

@@ -40,6 +40,8 @@ const proxyOpts = {
 
 export default defineConfig({
   plugins: [react()],
+  // Tauri attend Vite sur le port figé ; évite clearScreen qui masque les logs Rust.
+  clearScreen: false,
   server: {
     host: true,
     port: frontendPort,
@@ -60,6 +62,7 @@ export default defineConfig({
       "/world": { ...proxyOpts },
       "/files": { ...proxyOpts },
       "/assist": { ...proxyOpts },
+      "/cad": { ...proxyOpts },
       "/auth": { ...proxyOpts },
       "/llm": { ...proxyOpts },
       // Chat code (Ollama 7b CPU) : souvent > 2–3 min

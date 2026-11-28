@@ -74,6 +74,19 @@ async def _lifespan(app: FastAPI):
     perception_scheduler.start()
     # Niveau 1 : boucle d'errance et d'exploration autonome de code
     exploration_scheduler.start()
+    # Veille autonome : search seed + gate LLM (si WEB_SEARCH_SEED_AUTO)
+    try:
+        from exploration.search_seed import bootstrap_auto
+
+        boot_seed = bootstrap_auto()
+        if boot_seed.get("started") or boot_seed.get("veille"):
+            print(
+                f"[exploration] search_seed auto "
+                f"started={boot_seed.get('started')} "
+                f"veille={bool(boot_seed.get('veille'))}"
+            )
+    except Exception as exc:
+        print(f"[exploration] search_seed bootstrap impossible : {exc}")
     # Phase 10 : consolidation (« sommeil »)
     consolidation_scheduler.start()
     # Phase 5 puissance : règles causales manuelles (pas de CAUSAL_LEARN)
@@ -213,6 +226,7 @@ class InstanceCreate(BaseModel):
     user_id: str = Field(default="moise")
     element: str
     set_name: str
+    media_uri: str | None = None
 
 
 class SetOpCreate(BaseModel):
@@ -809,11 +823,22 @@ def assist_codeur_suivi(
     return list_codeur_suivi(include_closed=include_closed, limit=limit)
 
 
+class CodeurSuiviCloseBody(BaseModel):
+    reason: str = Field(
+        default="done",
+        description="done = répondu / traité ; no_reply = on ne répond pas",
+    )
+
+
 @app.post("/assist/codeur/suivi/{item_id}/close")
-def assist_codeur_suivi_close(item_id: str):
+def assist_codeur_suivi_close(
+    item_id: str,
+    body: CodeurSuiviCloseBody | None = None,
+):
     from world.slack_codeur import close_codeur_suivi
 
-    return close_codeur_suivi(item_id)
+    reason = (body.reason if body else None) or "done"
+    return close_codeur_suivi(item_id, reason=reason)
 
 
 # --- Triage inbox pub / utiles (boucle HITL) ---
@@ -1300,7 +1325,352 @@ def tools_run_python(body: RunPythonBody):
     )
 
 
-@app.patch("/tools/{name}")
+class CadMakeBoxBody(BaseModel):
+    user_id: str = "moise"
+    name: str | None = None
+    sx: float = 40.0
+    sy: float = 25.0
+    sz: float = 3.0
+
+
+class CadMakeBracketBody(BaseModel):
+    user_id: str = "moise"
+    name: str | None = None
+    width: float = 40.0
+    depth: float = 25.0
+    height: float = 20.0
+    thickness: float = 3.0
+
+
+@app.get("/cad/backends")
+def cad_backends_http():
+    from tools.cad_tools import cad_backends
+
+    return cad_backends()
+
+
+@app.post("/cad/make_box")
+def cad_make_box_http(body: CadMakeBoxBody):
+    from tools.cad_tools import cad_make_box
+
+    return cad_make_box(
+        body.user_id,
+        name=body.name,
+        sx=body.sx,
+        sy=body.sy,
+        sz=body.sz,
+    )
+
+
+@app.post("/cad/make_bracket")
+def cad_make_bracket_http(body: CadMakeBracketBody):
+    from tools.cad_tools import cad_make_bracket
+
+    return cad_make_bracket(
+        body.user_id,
+        name=body.name,
+        width=body.width,
+        depth=body.depth,
+        height=body.height,
+        thickness=body.thickness,
+    )
+
+
+@app.get("/cad/meshes")
+def cad_list_meshes_http():
+    from tools.cad_tools import cad_list_meshes
+
+    return cad_list_meshes()
+
+
+@app.delete("/cad/mesh/{mesh_id}")
+def cad_delete_mesh_http(mesh_id: str):
+    from tools.cad_tools import cad_delete_mesh
+
+    result = cad_delete_mesh(mesh_id=mesh_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error", "introuvable"))
+    return result
+
+
+@app.get("/cad/mesh/{mesh_id}/file")
+def cad_mesh_file_http(mesh_id: str):
+    """Sert le STL d'une pièce (atelier / meshes) pour le viewer navigateur."""
+    import json
+    from pathlib import Path
+
+    from tools.cad_tools import cad_list_meshes
+
+    mid = mesh_id.strip()
+    listed = cad_list_meshes()
+    stl: Path | None = None
+    for m in listed.get("meshes") or []:
+        if str(m.get("id")) == mid:
+            cand = Path(str(m.get("path") or ""))
+            if cand.is_file():
+                stl = cand
+            break
+    if stl is None:
+        home = Path.home() / ".sindia"
+        for cand in (home / "meshes" / f"{mid}.stl", home / "parts" / f"{mid}.stl"):
+            if cand.is_file():
+                stl = cand
+                break
+        meta = home / "meshes" / f"{mid}.json"
+        if stl is None and meta.is_file():
+            try:
+                data = json.loads(meta.read_text(encoding="utf-8"))
+                cand = Path(str(data.get("path") or ""))
+                if cand.is_file():
+                    stl = cand
+            except Exception:
+                pass
+    if stl is None or not stl.is_file():
+        raise HTTPException(status_code=404, detail="mesh introuvable")
+    return FileResponse(
+        path=str(stl),
+        media_type="model/stl",
+        filename=stl.name,
+    )
+
+
+class CadAtelierNewBody(BaseModel):
+    user_id: str = "moise"
+    name: str | None = None
+    kind: str = "box"
+    sx: float | None = None
+    sy: float | None = None
+    sz: float | None = None
+    width: float | None = None
+    depth: float | None = None
+    height: float | None = None
+    thickness: float | None = None
+    radius: float | None = None
+    diameter: float | None = None
+    radius1: float | None = None
+    radius2: float | None = None
+    radius_major: float | None = None
+    radius_minor: float | None = None
+
+
+class CadAtelierOpBody(BaseModel):
+    user_id: str = "moise"
+    part_id: str | None = None
+    mesh_id: str | None = None
+    op: str
+    face: str = "top"
+    distance: float | None = None
+    height: float | None = None
+    radius: float | None = None
+    length: float | None = None
+    diameter: float | None = None
+    depth: float | None = None
+    inset: float | None = None
+    sx: float | None = None
+    sy: float | None = None
+    sz: float | None = None
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    cbore_diameter: float | None = None
+    cbore_depth: float | None = None
+    entities: list[dict] | None = None
+    tool: str | None = None
+
+
+class CadAtelierSetOpsBody(BaseModel):
+    user_id: str = "moise"
+    part_id: str
+    ops: list[dict] | None = None
+    keep: int | None = None
+
+
+class CadAtelierExportBody(BaseModel):
+    user_id: str = "moise"
+    part_id: str | None = None
+    mesh_id: str | None = None
+
+
+class CadAtelierUndoBody(BaseModel):
+    user_id: str = "moise"
+    part_id: str | None = None
+    mesh_id: str | None = None
+
+
+class CadAtelierConsigneBody(BaseModel):
+    """Consigne FR libre → LLM parseur CAD → exécution atelier (pas de fast_path)."""
+
+    message: str
+    user_id: str = "moise"
+    part_id: str | None = None
+    face: str | None = None
+    name: str | None = None
+
+
+@app.get("/cad/atelier/backends")
+def cad_atelier_backends_http():
+    from tools.cad_atelier import cad_atelier_backends
+
+    return cad_atelier_backends()
+
+
+@app.get("/cad/atelier/parts")
+def cad_atelier_list_http():
+    from tools.cad_atelier import cad_atelier_list
+
+    return cad_atelier_list()
+
+
+@app.get("/cad/atelier/part/{part_id}")
+def cad_atelier_get_http(part_id: str):
+    from tools.cad_atelier import cad_atelier_get
+
+    result = cad_atelier_get(part_id=part_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error", "introuvable"))
+    return result
+
+
+@app.post("/cad/atelier/new")
+def cad_atelier_new_http(body: CadAtelierNewBody):
+    from tools.cad_atelier import cad_atelier_new
+
+    return cad_atelier_new(
+        body.user_id,
+        name=body.name,
+        kind=body.kind,
+        sx=body.sx,
+        sy=body.sy,
+        sz=body.sz,
+        width=body.width,
+        depth=body.depth,
+        height=body.height,
+        thickness=body.thickness,
+        radius=body.radius,
+        diameter=body.diameter,
+        radius1=body.radius1,
+        radius2=body.radius2,
+        radius_major=body.radius_major,
+        radius_minor=body.radius_minor,
+    )
+
+
+@app.post("/cad/atelier/op")
+def cad_atelier_op_http(body: CadAtelierOpBody):
+    from tools.cad_atelier import cad_atelier_op
+
+    result = cad_atelier_op(
+        body.user_id,
+        part_id=body.part_id,
+        mesh_id=body.mesh_id,
+        op=body.op,
+        face=body.face,
+        distance=body.distance,
+        height=body.height,
+        radius=body.radius,
+        length=body.length,
+        diameter=body.diameter,
+        depth=body.depth,
+        inset=body.inset,
+        sx=body.sx,
+        sy=body.sy,
+        sz=body.sz,
+        x=body.x,
+        y=body.y,
+        z=body.z,
+        cbore_diameter=body.cbore_diameter,
+        cbore_depth=body.cbore_depth,
+        entities=body.entities,
+        tool=body.tool,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "échec op"))
+    return result
+
+
+@app.post("/cad/atelier/undo")
+def cad_atelier_undo_http(body: CadAtelierUndoBody):
+    from tools.cad_atelier import cad_atelier_undo
+
+    result = cad_atelier_undo(
+        body.user_id,
+        part_id=body.part_id,
+        mesh_id=body.mesh_id,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "échec undo"))
+    return result
+
+
+@app.post("/cad/atelier/consigne")
+def cad_atelier_consigne_http(body: CadAtelierConsigneBody):
+    """Interprétation LLM d'une consigne CAD + exécution (hors fast_path)."""
+    from tools.cad_consigne import run_cad_consigne
+
+    result = run_cad_consigne(
+        body.message,
+        user_id=body.user_id,
+        part_id=body.part_id,
+        face=body.face,
+        name=body.name,
+    )
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=400,
+            detail=result.get("error") or result.get("reply") or "échec consigne",
+        )
+    return result
+
+
+@app.post("/cad/atelier/set_ops")
+def cad_atelier_set_ops_http(body: CadAtelierSetOpsBody):
+    from tools.cad_atelier import cad_atelier_set_ops
+
+    result = cad_atelier_set_ops(
+        body.user_id,
+        part_id=body.part_id,
+        ops=body.ops,
+        keep=body.keep,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "échec set_ops"))
+    return result
+
+
+@app.post("/cad/atelier/export_step")
+def cad_atelier_export_step_http(body: CadAtelierExportBody):
+    from tools.cad_atelier import cad_atelier_export_step
+
+    result = cad_atelier_export_step(
+        body.user_id,
+        part_id=body.part_id,
+        mesh_id=body.mesh_id,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "échec STEP"))
+    return result
+
+
+@app.get("/cad/atelier/part/{part_id}/step")
+def cad_atelier_step_file_http(part_id: str):
+    """Sert le fichier STEP d'une pièce atelier."""
+    from pathlib import Path
+
+    from tools.cad_atelier import cad_atelier_export_step, _step_path
+
+    step = _step_path(part_id)
+    if not step.is_file():
+        result = cad_atelier_export_step(part_id=part_id)
+        if not result.get("ok"):
+            raise HTTPException(status_code=404, detail=result.get("error", "STEP introuvable"))
+        step = Path(str(result.get("step_path") or step))
+    if not step.is_file():
+        raise HTTPException(status_code=404, detail="STEP introuvable")
+    return FileResponse(
+        path=str(step),
+        media_type="application/step",
+        filename=step.name,
+    )
 def tools_set(name: str, body: ToolToggle):
     result = set_enabled(name, body.enabled)
     if not result.get("ok"):
@@ -1927,7 +2297,12 @@ def memory_subset_delete(child: str, parent: str, user_id: str = "moise"):
 
 @app.post("/memory/relations/instance")
 def memory_instance_create(body: InstanceCreate):
-    return add_instance(body.user_id, body.element, body.set_name)
+    return add_instance(
+        body.user_id,
+        body.element,
+        body.set_name,
+        media_uri=body.media_uri,
+    )
 
 
 @app.delete("/memory/relations/instance")

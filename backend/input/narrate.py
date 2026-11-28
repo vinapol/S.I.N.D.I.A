@@ -276,6 +276,52 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             f"{more}"
         )
 
+    if task == "web_search":
+        q = (result.get("query") or "").strip()
+        if not data:
+            return (
+                f"Aucun résultat web pour « {q} »."
+                if q
+                else "Aucun résultat web."
+            )
+        lines: list[str] = []
+        for i, r in enumerate(data[:n], 1):
+            if not isinstance(r, dict):
+                continue
+            title = (r.get("title") or "sans titre").strip() or "sans titre"
+            url = (r.get("url") or "").strip()
+            snip = (r.get("snippet") or "").strip()
+            if len(snip) > 140:
+                snip = snip[:137] + "…"
+            bit = f"{i}. {title}"
+            if url:
+                bit += f" — {url}"
+            if snip:
+                bit += f"\n   {snip}"
+            lines.append(bit)
+        head = f"Voici {min(count, n)} résultat{'s' if count != 1 else ''}"
+        if q:
+            head += f" pour « {q} »"
+        head += " :"
+        body = "\n".join(lines)
+        if count > n:
+            body += f"\n(+{count - n} autres)"
+        # Digests pages lues en chaîne (si présents)
+        pages: list[str] = []
+        for step in result.get("chain") or []:
+            if not isinstance(step, dict) or step.get("tool") != "read_page":
+                continue
+            for p in step.get("pages") or []:
+                if not isinstance(p, dict):
+                    continue
+                t = (p.get("title") or p.get("url") or "page").strip()
+                txt = " ".join((p.get("text") or "").split())[:220]
+                if txt:
+                    pages.append(f"• {t} : {txt}…")
+        if pages:
+            body += "\n\nExtrait des pages :\n" + "\n".join(pages[:2])
+        return f"{head}\n{body}"
+
     if task == "drive_list":
         if not data:
             return "Drive : aucun fichier pour cette recherche."
@@ -714,6 +760,7 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
 # conversationnelles — et recall_memory quand il y a des faits —
 # passent par le LLM + vérificateur de chiffres.
 TEMPLATE_TOOLS = {
+    "web_search",
     "drive_list",
     "sheets_read",
     "sheets_append",

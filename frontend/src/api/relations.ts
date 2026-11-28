@@ -35,11 +35,21 @@ export async function deleteSubset(child: string, parent: string, userId = "mois
   return res.json();
 }
 
-export async function createInstance(element: string, setName: string, userId = "moise") {
+export async function createInstance(
+  element: string,
+  setName: string,
+  userId = "moise",
+  mediaUri?: string | null,
+) {
   const res = await fetch("/memory/relations/instance", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_id: userId, element, set_name: setName }),
+    body: JSON.stringify({
+      user_id: userId,
+      element,
+      set_name: setName,
+      media_uri: mediaUri || undefined,
+    }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

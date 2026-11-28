@@ -66,10 +66,13 @@ export function playAttentionChime(durationMs = 280): Promise<void> {
 }
 
 export async function speakText(text: string): Promise<void> {
+  const trimmed = text.trim();
+  if (!trimmed) return;
   const res = await fetch("/tts", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text: trimmed.slice(0, 800) }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();

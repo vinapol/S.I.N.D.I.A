@@ -77,6 +77,8 @@ type Props = {
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
   projects?: ProjectsHook;
   scopeLabel?: string;
+  /** Ouvre la page Atelier Pièces 3D (plein écran). */
+  onOpenPartsPage?: () => void;
   /** Ouvre la page Éditeur Code (plein écran). */
   onOpenCodePage?: () => void;
 };
@@ -778,20 +780,20 @@ export function WorkspacePanel(p: Props) {
           : wsView === "suivi"
             ? suiviPage === "relances"
               ? "Relances"
-                : suiviPage === "tri"
-                  ? "Tri mail"
-                  : suiviPage === "outils"
-                    ? "Outils"
-                    : suiviPage === "codeur"
-                      ? "Codeur"
-                      : "Plans"
-              : selectedArt
-                ? selectedArt.kind === "mail"
-                  ? "Mail"
-                  : selectedArt.kind === "code"
-                    ? "Code"
-                    : "Texte"
-                : null;
+              : suiviPage === "tri"
+                ? "Tri mail"
+                : suiviPage === "outils"
+                  ? "Outils"
+                  : suiviPage === "codeur"
+                    ? "Codeur"
+                    : "Plans"
+            : selectedArt
+              ? selectedArt.kind === "mail"
+                ? "Mail"
+                : selectedArt.kind === "code"
+                  ? "Code"
+                  : "Texte"
+              : null;
 
   return (
     <aside className="panel workspace" aria-label="Workspace">
@@ -905,8 +907,30 @@ export function WorkspacePanel(p: Props) {
           <div className="brand-name">S.I.N.D.I.A.</div>
           <div className="brand-sub">Symbolique · déterministe</div>
         </div>
-        {isCodeProject && p.onOpenCodePage ? (
-          <div className="ws-code-actions">
+        <div className="ws-code-actions">
+          {p.onOpenPartsPage ? (
+            <button
+              type="button"
+              className="ws-code-launch"
+              title="Ouvrir l’atelier Pièces 3D (CAD / scan)"
+              onClick={() => p.onOpenPartsPage?.()}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                aria-hidden="true"
+              >
+                <path d="M12 3 20 7.5v9L12 21 4 16.5v-9L12 3Z" />
+                <path d="M12 12 20 7.5M12 12v9M12 12 4 7.5" />
+              </svg>
+              Atelier 3D
+            </button>
+          ) : null}
+          {isCodeProject && p.onOpenCodePage ? (
             <button
               type="button"
               className="ws-code-launch"
@@ -928,8 +952,8 @@ export function WorkspacePanel(p: Props) {
               </svg>
               Éditeur
             </button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </header>
 
       <nav className="ws-nav" aria-label="Navigation workspace">

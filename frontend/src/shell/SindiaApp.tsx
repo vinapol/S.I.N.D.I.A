@@ -10,6 +10,9 @@ import { WorkspacePanel } from "./WorkspacePanel";
 const CodeEditorPage = lazy(() =>
   import("./CodeEditorPage").then((m) => ({ default: m.CodeEditorPage })),
 );
+const Parts3DPage = lazy(() =>
+  import("./Parts3DPage").then((m) => ({ default: m.Parts3DPage })),
+);
 
 type Ctrl = ReturnType<typeof useAppController>;
 
@@ -32,6 +35,7 @@ export function SindiaApp({
   const [focusNonce, setFocusNonce] = useState(0);
   const [focusSuiviTriNonce, setFocusSuiviTriNonce] = useState(0);
   const [codePageOpen, setCodePageOpen] = useState(false);
+  const [partsPageOpen, setPartsPageOpen] = useState(false);
   const prevMsgLen = useRef(a.messages.length);
 
   const scopeKey = a.projects.activeId || BASE_KEY;
@@ -145,6 +149,22 @@ export function SindiaApp({
     );
   }
 
+  if (partsPageOpen) {
+    return (
+      <div className="app app-code-page" id="app">
+        <Suspense
+          fallback={
+            <div className="parts-page" role="status">
+              Chargement de l’atelier 3D…
+            </div>
+          }
+        >
+          <Parts3DPage mem={a.mem} onBack={() => setPartsPageOpen(false)} />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <div className="app" id="app">
       <WorkspacePanel
@@ -167,6 +187,7 @@ export function SindiaApp({
         projects={a.projects}
         scopeLabel={scopeLabel}
         onOpenCodePage={() => setCodePageOpen(true)}
+        onOpenPartsPage={() => setPartsPageOpen(true)}
       />
       <ChatPanel
         sessionId={a.sessionId}

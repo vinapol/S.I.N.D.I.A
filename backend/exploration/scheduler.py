@@ -22,6 +22,13 @@ async def exploration_loop() -> None:
     while True:
         try:
             if engine.is_active():
+                # Seed search autonome (borné) avant de consommer la file
+                try:
+                    from exploration.search_seed import maybe_step
+
+                    await asyncio.to_thread(maybe_step)
+                except Exception:
+                    pass
                 # Priorité aux liens web pending, sinon fichiers locaux
                 st = engine._load_state()
                 web_pending = sum(

@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"COMMON_SET"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"READ_PDF_INVOICE"|"OCR_PDF"|"PDF_ADOBE"|"GITHUB_REST"|"WEATHER_FREE"|"WHISPER_SPEECH"|"SPEECH_TEXT"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"COMMON_SET"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"READ_PDF_INVOICE"|"OCR_PDF"|"PDF_ADOBE"|"GITHUB_REST"|"WEATHER_FREE"|"WHISPER_SPEECH"|"SPEECH_TEXT"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS"|"CAD_BACKENDS"|"CAD_LIST_MESHES"|"CAD_MAKE_BOX"|"CAD_MAKE_BRACKET"|"CAD_MESH_INFO"|"CAD_DELETE_MESH"|"CAD_ATELIER_BACKENDS"|"CAD_ATELIER_NEW"|"CAD_ATELIER_GET"|"CAD_ATELIER_LIST"|"CAD_ATELIER_OP"|"CAD_ATELIER_UNDO",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -35,7 +35,12 @@ Schéma exact :
 Règles d'intent :
 - REMEMBER : enseigner un fait (« note que… ») → content.
 - RECALL : question sur un fait stocké (« tu te souviens… »).
-- SEARCH_WEB : chercher sur internet (« cherche… », « recherche web… », « google… ») → query.
+- SEARCH_WEB : toute demande d'infos **actuelles / externes** (internet) → query.
+  Inclut : « cherche… », « tu peux me chercher… », « trouve-moi… », « où trouver… »,
+  « quels sites / plateformes… », news, prix publics, docs / listes hors mémoire perso.
+  query = mots-clés utiles pour un moteur (pas la phrase polie complète).
+  PAS SEARCH_WEB : faits perso déjà mémorisés (RECALL), agenda, mails, fichiers locaux,
+  Drive/Sheets, code projet, météo (WEATHER_FREE).
 - READ_PAGE : lire le contenu d'une page web précise (« lis/ouvre cette page : https://… »)
   quand une URL https://… est écrite dans le message ET qu'on demande de la lire → url.
 - LIST_AGENDA : événements à venir (« qu'est-ce que j'ai demain ? », « mon agenda de la semaine »)
@@ -83,6 +88,19 @@ Règles d'intent :
   → repo ou query ; action=list_issues|get_issue|search_issues.
 - WEATHER_FREE : météo d'une ville (« météo à Lyon », « weather Paris »)
   → query/city.
+- CAD_MAKE_BOX : générer une boîte/plaque 3D (« crée une plaque 80x40x3 mm »)
+  → sx,sy,sz (mm) et/ou name.
+- CAD_MAKE_BRACKET : générer une équerre L (« génère une équerre CAD »)
+  → width,depth,height,thickness optionnels.
+- CAD_MESH_INFO : mesurer un mesh (« dimensions du STL ~/.sindia/meshes/x.stl »)
+  → path.
+- CAD_LIST_MESHES : lister les pièces 3D (« liste mes pièces CAD »).
+- CAD_DELETE_MESH : supprimer une pièce (« supprime la pièce id:… » / path STL).
+- CAD_BACKENDS : quels moteurs CAD sont dispo (« backends CAD ? »).
+- CAD_ATELIER_NEW : démarrer une pièce atelier (« nouvelle pièce atelier plaque »).
+- CAD_ATELIER_OP : modelage — extrude / fillet|bevel / chamfer / trou|vissage / pocket|inset
+  (« extrude 5 mm face top », « fillet 2 mm », « trou 4 mm », « pocket 3 mm »).
+- CAD_ATELIER_UNDO : annuler la dernière op atelier.
 - WHISPER_SPEECH / SPEECH_TEXT : transcription audio (« transcris ~/audio.wav »)
   → path audio ; nécessite WHISPER_BASE_URL ou CLI whisper.
 - LIST_FILES : lister un dossier (« liste mon dossier Documents », « qu'y a-t-il dans ~/projets ? »)
@@ -153,6 +171,11 @@ Payload :
 
 Exemples :
 "cherche les dernières news sur Ollama" → SEARCH_WEB query=dernières news Ollama
+"Tu peux me chercher des sites de prospections pour freelance en développement informatique ?" → SEARCH_WEB query=sites prospection freelance développement informatique
+"Où trouver des plateformes freelance dev ?" → SEARCH_WEB query=plateformes freelance développeur
+"Quels sites pour prospecter en IT ?" → SEARCH_WEB query=sites prospection IT freelance
+"Compare Tavily et Brave Search API" → SEARCH_WEB query=Tavily vs Brave Search API
+"trouve-moi des alternatives open source à Notion" → SEARCH_WEB query=alternatives open source Notion
 "lis cette page : https://journaldugeek.com/dossier/avengers-5/" → READ_PAGE url=https://journaldugeek.com/dossier/avengers-5/
 "qu'est-ce que j'ai demain ?" → LIST_AGENDA days=1
 "ajoute un rendez-vous dentiste mardi 9h" → CREATE_EVENT title=rendez-vous dentiste start=<mardi 09:00 ISO> minutes=60

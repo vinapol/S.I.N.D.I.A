@@ -412,15 +412,24 @@ def list_codeur_suivi(
     return {"ok": True, "data": rows, "count": len(rows)}
 
 
-def close_codeur_suivi(item_id: str) -> dict[str, Any]:
+def close_codeur_suivi(
+    item_id: str,
+    *,
+    reason: str = "done",
+) -> dict[str, Any]:
+    """Ferme une entrée suivi. reason: done | no_reply."""
     from perception.channels import _load_state, _save_state
 
+    why = (reason or "done").strip().casefold()
+    if why not in {"done", "no_reply"}:
+        why = "done"
     state = _load_state()
     rows = list(state.get("codeur_suivi") or [])
     found = None
     for row in rows:
         if str(row.get("id")) == str(item_id):
             row["statut"] = "closed"
+            row["closed_reason"] = why
             row["updated_at"] = _now_iso()
             found = row
             break
@@ -428,7 +437,7 @@ def close_codeur_suivi(item_id: str) -> dict[str, Any]:
         return {"ok": False, "error": "introuvable"}
     state["codeur_suivi"] = rows
     _save_state(state)
-    return {"ok": True, "data": found}
+    return {"ok": True, "data": found, "closed_reason": why}
 
 
 def _plan_reply(texer_url: str, title: str) -> None:

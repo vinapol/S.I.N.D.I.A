@@ -1,6 +1,10 @@
 import ForceGraph3D from "3d-force-graph";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { useMemory } from "../../hooks/useMemory";
+import { HandCameraOverlay } from "../HandTracking/HandCameraOverlay";
+import { FaceCameraOverlay } from "../HandTracking/FaceCameraOverlay";
+import { applyHandCamera } from "../../lib/handTracking/applyHandCamera";
+import type { GestureFrame } from "../../lib/handTracking/gestures";
 import {
   buildGraph3D,
   DOMAIN_COLORS,
@@ -37,10 +41,16 @@ export function MemoryGraph3D({ mem }: { mem: Mem }) {
   const graphRef = useRef<any>(null);
   const sigRef = useRef<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [handsOn, setHandsOn] = useState(false);
+  const [faceOn, setFaceOn] = useState(false);
   const signature = useMemo(
     () => relationsSignature(mem),
     [mem.subsets, mem.instances, mem.setOps, mem.decls, mem.pairs],
   );
+
+  const onHandFrame = useCallback((frame: GestureFrame) => {
+    applyHandCamera(graphRef.current, frame);
+  }, []);
 
   useEffect(() => {
     if (signature === sigRef.current && graphRef.current) {
@@ -150,7 +160,27 @@ export function MemoryGraph3D({ mem }: { mem: Mem }) {
           <i style={{ background: LINK_COLORS.derived }} /> déduit
         </span>
       </div>
-      <div ref={boxRef} className="g3d-box" />
+      <div className="g3d-stage">
+        <div ref={boxRef} className="g3d-box" />
+        <div className="g3d-overlays">
+          <HandCameraOverlay
+            enabled={handsOn}
+            onToggle={(on) => {
+              setHandsOn(on);
+              if (on) setFaceOn(false);
+            }}
+            onFrame={onHandFrame}
+          />
+          <FaceCameraOverlay
+            enabled={faceOn}
+            onToggle={(on) => {
+              setFaceOn(on);
+              if (on) setHandsOn(false);
+            }}
+            onGraphLinked={() => void mem.refresh()}
+          />
+        </div>
+      </div>
     </div>
   );
 }

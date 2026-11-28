@@ -208,6 +208,15 @@ def reset() -> dict:
     state["web_links"] = []
     state["web_history"] = []
     state["web_facts_total"] = 0
+    state["search_seed"] = {
+        "queries": 0,
+        "hits": 0,
+        "retained": 0,
+        "dropped": 0,
+        "last_run": None,
+        "last_queries": [],
+        "history": [],
+    }
     _save_state(state)
     return status()
 
@@ -234,6 +243,7 @@ def status() -> dict:
 
     web = web_wander.web_stats(state)
     links = list(state.get("web_links") or [])
+    seed = state.get("search_seed") if isinstance(state.get("search_seed"), dict) else {}
     return {
         "ok": True,
         "active": state.get("active", False),
@@ -253,6 +263,15 @@ def status() -> dict:
         "web_links": links[-15:],
         "active_project_id": project_id,
         "project_root": str(root),
+        "search_seed": {
+            "queries": int(seed.get("queries") or 0),
+            "hits": int(seed.get("hits") or 0),
+            "retained": int(seed.get("retained") or 0),
+            "dropped": int(seed.get("dropped") or 0),
+            "last_run": seed.get("last_run"),
+            "last_error": seed.get("last_error"),
+            "history": list(state.get("search_seed_history") or [])[-5:],
+        },
     }
 
 

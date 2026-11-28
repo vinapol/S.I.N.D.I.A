@@ -1,0 +1,170 @@
+solid exemple_equerre
+  facet normal 0 0 1000
+    outer loop
+      vertex 0 0 0
+      vertex 40 0 0
+      vertex 40 25 0
+    endloop
+  endfacet
+  facet normal 0 0 1000
+    outer loop
+      vertex 0 0 0
+      vertex 40 25 0
+      vertex 0 25 0
+    endloop
+  endfacet
+  facet normal 0 0 -1000
+    outer loop
+      vertex 0 0 3
+      vertex 40 25 3
+      vertex 40 0 3
+    endloop
+  endfacet
+  facet normal 0 0 -1000
+    outer loop
+      vertex 0 0 3
+      vertex 0 25 3
+      vertex 40 25 3
+    endloop
+  endfacet
+  facet normal 0 120 0
+    outer loop
+      vertex 0 0 0
+      vertex 0 0 3
+      vertex 40 0 3
+    endloop
+  endfacet
+  facet normal 0 120 0
+    outer loop
+      vertex 0 0 0
+      vertex 40 0 3
+      vertex 40 0 0
+    endloop
+  endfacet
+  facet normal -75 0 0
+    outer loop
+      vertex 40 0 0
+      vertex 40 0 3
+      vertex 40 25 3
+    endloop
+  endfacet
+  facet normal -75 0 0
+    outer loop
+      vertex 40 0 0
+      vertex 40 25 3
+      vertex 40 25 0
+    endloop
+  endfacet
+  facet normal 0 -120 0
+    outer loop
+      vertex 40 25 0
+      vertex 40 25 3
+      vertex 0 25 3
+    endloop
+  endfacet
+  facet normal 0 -120 0
+    outer loop
+      vertex 40 25 0
+      vertex 0 25 3
+      vertex 0 25 0
+    endloop
+  endfacet
+  facet normal 75 0 0
+    outer loop
+      vertex 0 25 0
+      vertex 0 25 3
+      vertex 0 0 3
+    endloop
+  endfacet
+  facet normal 75 0 0
+    outer loop
+      vertex 0 25 0
+      vertex 0 0 3
+      vertex 0 0 0
+    endloop
+  endfacet
+  facet normal 0 0 75
+    outer loop
+      vertex 0 0 0
+      vertex 3 0 0
+      vertex 3 25 0
+    endloop
+  endfacet
+  facet normal 0 0 75
+    outer loop
+      vertex 0 0 0
+      vertex 3 25 0
+      vertex 0 25 0
+    endloop
+  endfacet
+  facet normal 0 0 -75
+    outer loop
+      vertex 0 0 20
+      vertex 3 25 20
+      vertex 3 0 20
+    endloop
+  endfacet
+  facet normal 0 0 -75
+    outer loop
+      vertex 0 0 20
+      vertex 0 25 20
+      vertex 3 25 20
+    endloop
+  endfacet
+  facet normal 0 60 0
+    outer loop
+      vertex 0 0 0
+      vertex 0 0 20
+      vertex 3 0 20
+    endloop
+  endfacet
+  facet normal 0 60 0
+    outer loop
+      vertex 0 0 0
+      vertex 3 0 20
+      vertex 3 0 0
+    endloop
+  endfacet
+  facet normal -500 0 0
+    outer loop
+      vertex 3 0 0
+      vertex 3 0 20
+      vertex 3 25 20
+    endloop
+  endfacet
+  facet normal -500 0 0
+    outer loop
+      vertex 3 0 0
+      vertex 3 25 20
+      vertex 3 25 0
+    endloop
+  endfacet
+  facet normal 0 -60 0
+    outer loop
+      vertex 3 25 0
+      vertex 3 25 20
+      vertex 0 25 20
+    endloop
+  endfacet
+  facet normal 0 -60 0
+    outer loop
+      vertex 3 25 0
+      vertex 0 25 20
+      vertex 0 25 0
+    endloop
+  endfacet
+  facet normal 500 0 0
+    outer loop
+      vertex 0 25 0
+      vertex 0 25 20
+      vertex 0 0 20
+    endloop
+  endfacet
+  facet normal 500 0 0
+    outer loop
+      vertex 0 25 0
+      vertex 0 0 20
+      vertex 0 0 0
+    endloop
+  endfacet
+endsolid exemple_equerre

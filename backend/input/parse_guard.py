@@ -67,10 +67,64 @@ _QUESTION_DEDUCE_RE = re.compile(
 )
 # Linguistique : ces mots en tête de question → pas une déduction symbolique
 _INTERROGATIVES = ("quel", "quoi", "qui", "comment", "combien", "où", "pourquoi", "quand")
+# Accélérateur : formulations directes + polies (« tu peux me chercher… »)
 _SEARCH_RE = re.compile(
-    r"(?i)^\s*(?:cherche|recherche|google|search)\s+(?:sur\s+(?:le\s+)?web\s+)?"
-    r"(?:moi\s+)?(.+)$"
+    r"(?i)^\s*"
+    r"(?:(?:est[- ]ce\s+que\s+)?(?:tu\s+)?(?:peux|pourrais)(?:[- ]tu)?\s+(?:me\s+)?)?"
+    r"(?:cherche(?:r)?|recherche(?:r)?|trouve(?:r|-moi)?|google|search)"
+    r"(?:\s+(?:sur\s+(?:le\s+)?(?:web|internet)))?"
+    r"(?:\s+moi)?"
+    r"\s+(.+)$"
 )
+# Filet correct_intent : besoin d'info externe même hors verbe « cherche »
+_EXTERNAL_INFO_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:cherche(?:r)?|recherche(?:r)?|trouve(?:r|-moi)?|google|search)\b|"
+    r"\b(?:sur\s+(?:le\s+)?(?:web|internet)|en\s+ligne)\b|"
+    r"\b(?:où\s+(?:trouver|chercher)|quels?\s+sites?|sites?\s+de|"
+    r"plateformes?\s+(?:pour|de)|alternatives?\s+(?:à|a|open))"
+    r"\b|"
+    r"\b(?:derni[eè]res?\s+news|actualit[ée]s?)\b"
+    r")"
+)
+_SEARCH_LOCAL_BLOCK_RE = re.compile(
+    r"(?i)\b(?:drive|gmail|mail|agenda|rdv|fichier|facture|projet|graphe|"
+    r"m[eé]moire|souviens|rappelle[- ]moi)\b"
+)
+
+
+def _extract_search_query(msg: str) -> str:
+    """Query SEARCH_WEB depuis un message (fast_path / filet correct_intent)."""
+    text = (msg or "").strip()
+    m = _SEARCH_RE.match(text)
+    if m:
+        return m.group(1).strip(" ?.!")[:300]
+    q = re.sub(
+        r"(?i)^\s*(?:est[- ]ce\s+que\s+)?(?:tu\s+)?(?:peux|pourrais)(?:[- ]tu)?\s+(?:me\s+)?",
+        "",
+        text,
+    )
+    q = re.sub(
+        r"(?i)^\s*(?:cherche(?:r)?|recherche(?:r)?|trouve(?:r|-moi)?|google|search)"
+        r"(?:\s+(?:sur\s+(?:le\s+)?(?:web|internet)))?(?:\s+moi)?\s+",
+        "",
+        q,
+    )
+    q = re.sub(r"(?i)^\s*(?:où\s+(?:trouver|chercher)|quels?\s+sites?)\s+", "", q)
+    q = q.strip(" ?.!")[:300]
+    return q or text[:300]
+
+
+def wants_web_search(msg: str) -> bool:
+    """True si le message demande clairement une info live / externe."""
+    text = (msg or "").strip()
+    if not text or _SEARCH_LOCAL_BLOCK_RE.search(text):
+        return False
+    if _SEARCH_RE.match(text):
+        return True
+    return bool(_EXTERNAL_INFO_RE.search(text))
+
+
 _FILL_RE = re.compile(
     r"(?i)\b(remplis?\s+les\s+relations|extrais?\s+les\s+(?:ensembles|relations)|"
     r"mets?\s+[àa]\s+jour\s+le\s+graphe|alimente\s+le\s+graphe)\b"
@@ -442,11 +496,10 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         intent = "FILL_RELATIONS"
         if not out.get("content") and not out.get("query"):
             out["content"] = msg
-    elif _SEARCH_RE.match(msg) and intent in {"CHITCHAT", "RECALL"}:
+    elif wants_web_search(msg) and intent in {"CHITCHAT", "RECALL"}:
         intent = "SEARCH_WEB"
-        m = _SEARCH_RE.match(msg)
-        if m and not out.get("query"):
-            out["query"] = m.group(1).strip()
+        if not out.get("query"):
+            out["query"] = _extract_search_query(msg)
 
     if _CREATE_FILE_RE.search(msg) and intent in {
         "CHITCHAT",
@@ -834,6 +887,57 @@ _FAST_WEATHER_RE = re.compile(
     r"|^\s*(?:quel\s+temps|il\s+fait\s+quel\s+temps)\b"
 )
 
+_FAST_CAD_BOX_RE = re.compile(
+    r"(?i)\b(?:cr[eé]er?|g[eé]n[eè]rer?|fais|faire|mod[eé]liser?)\b.+\b(?:bo[iî]te|plaque|parall[eé]l[eé]pip[eè]de|cube)\b"
+    r"|\b(?:bo[iî]te|plaque)\b.+\b(?:mm|cm)\b"
+)
+
+_FAST_CAD_BRACKET_RE = re.compile(
+    r"(?i)\b(?:cr[eé]er?|g[eé]n[eè]rer?|fais|faire|mod[eé]liser?)\b.+\b(?:[eé]querre|bracket|corni[eè]re)\b"
+    r"|\b[eé]querre\b.+\b(?:mm|cm|cad|3d)\b"
+)
+
+_FAST_CAD_INFO_RE = re.compile(
+    r"(?i)\b(?:mesure|bbox|dimensions?|info)\b.+\b(?:mesh|stl|pi[eè]ce|cad)\b"
+    r"|\bcad\s+backends?\b|\bbackends?\s+cad\b"
+)
+
+_FAST_CAD_LIST_RE = re.compile(
+    r"(?i)\b(?:liste|lister|affiche|montre)\b.+\b(?:pi[eè]ces?|meshes?|stl|cad)\b"
+    r"|\b(?:mes\s+)?pi[eè]ces?\s+3d\b|\bmeshes?\s+(?:dispo|disponibles?)\b"
+)
+
+_FAST_CAD_DELETE_RE = re.compile(
+    r"(?i)\b(?:supprime|supprimer|efface|effacer|delete|retire|enlever)\b.+\b"
+    r"(?:pi[eè]ce|mesh|stl|plaque|bo[iî]te|[eé]querre)\b"
+)
+
+_FAST_CAD_ATELIER_UNDO_RE = re.compile(
+    r"(?i)\b(?:undo|annule|annuler)\b.+\b(?:op|op[eé]ration|extrude|fillet|bevel|chamfer|trou|pocket)?\b"
+    r"|\b(?:annule\s+la\s+derni[eè]re\s+op)\b"
+)
+
+_FAST_CAD_ATELIER_OP_RE = re.compile(
+    r"(?i)\b(?:extrude|extrusion|bossage|fillet|bevel|arrondi|chanfrein|chamfer|"
+    r"pocket|inset|poche|fraisage|vissage|taraudage|"
+    r"(?:fais|ajoute|cr[eé]e)\s+(?:un\s+)?trou)\b"
+)
+
+# Strict : verbe de création + forme. Pas de match « cylindre + mm » seul
+# (évite calculs / blabla / fausses consignes vocales).
+_FAST_CAD_ATELIER_NEW_RE = re.compile(
+    r"(?i)\b(?:nouvelle?\s+pi[eè]ce\s+atelier|d[eé]marre\s+(?:l[''])?atelier|"
+    r"atelier\s+(?:box|bo[iî]te|plaque|cube|cylindre|sph[eè]re|c[oô]ne|tore|[eé]querre)|"
+    r"(?:cr[eé]e[sz]?|cr[eé]er|g[eé]n[eè]re[sz]?|g[eé]n[eè]rer|ajoute[sz]?|ajouter|"
+    r"mod[eé]lise[sz]?|mod[eé]liser|fais(?:\s+moi)?)\s+"
+    r"(?:un[e]?\s+|la\s+|l['’])?(?:cube|cylindre|sph[eè]re|c[oô]ne|tore|coin|plaque|bo[iî]te|[eé]querre)\b)"
+)
+
+_CAD_NON_MODELING_RE = re.compile(
+    r"(?i)\b(?:calcul(?:e|er)?|aire|volume|p[eé]rim[eè]tre|formule|combien|pourquoi|"
+    r"c['’]est\s+quoi|explique|sera|serait|n[eé]cessaires?\s+pour)\b|\?"
+)
+
 _FAST_SYSTEM_RE = re.compile(
     r"(?i)\b(?:charge\s+(?:de\s+)?(?:ma\s+|la\s+)?machine|"
     r"(?:stats?|statistiques?)\s+(?:syst[eè]me|machine|pc)|"
@@ -980,14 +1084,147 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         ).strip(" ?.") or msg
         return "WEATHER_FREE", _nulled(query=q[:120], content=msg)
 
+    # CAD atelier — modelage (avant les primitives simples)
+    if _FAST_CAD_ATELIER_UNDO_RE.search(msg):
+        return "CAD_ATELIER_UNDO", _nulled(content=msg, query=msg[:200])
+    if _FAST_CAD_ATELIER_OP_RE.search(msg):
+        op = None
+        face = None
+        ql = msg.lower()
+        if re.search(r"(?i)\b(?:fillet|bevel|arrondi)\b", msg):
+            op = "fillet"
+        elif re.search(r"(?i)\b(?:chamfer|chanfrein)\b", msg):
+            op = "chamfer"
+        elif re.search(r"(?i)\b(?:extrude|extrusion|bossage)\b", msg):
+            op = "extrude"
+        elif re.search(r"(?i)\b(?:vissage|taraudage|trou|hole|vis)\b", msg):
+            op = "hole"
+        elif re.search(r"(?i)\b(?:pocket|inset|poche|fraisage)\b", msg):
+            op = "pocket"
+        m_face = re.search(
+            r"(?i)\bface\s+(top|bottom|front|back|left|right|haut|bas|avant|arri[eè]re)\b",
+            msg,
+        )
+        if m_face:
+            raw = m_face.group(1).lower()
+            face = {
+                "haut": "top",
+                "bas": "bottom",
+                "avant": "front",
+                "arriere": "back",
+                "arrière": "back",
+            }.get(raw, raw)
+        payload = _nulled(content=msg, query=msg[:200], op=op, face=face)
+        nums = re.findall(r"(\d+(?:[.,]\d+)?)\s*mm", msg, flags=re.I)
+        if nums:
+            val = float(nums[0].replace(",", "."))
+            if op == "fillet":
+                payload["radius"] = val
+            elif op == "chamfer":
+                payload["length"] = val
+            elif op == "extrude":
+                payload["distance"] = val
+            elif op == "hole":
+                payload["diameter"] = val
+            elif op == "pocket":
+                payload["depth"] = val
+        return "CAD_ATELIER_OP", payload
+    # Jamais de pièce sur calcul / question (« le rayon sera… », « aire… »)
+    if _FAST_CAD_ATELIER_NEW_RE.search(msg) and not _CAD_NON_MODELING_RE.search(
+        msg
+    ):
+        kind = "box"
+        if re.search(r"(?i)[eé]querre|bracket", msg):
+            kind = "bracket"
+        elif re.search(r"(?i)cylindre|cylinder", msg):
+            kind = "cylinder"
+        elif re.search(r"(?i)sph[eè]re|sphere", msg):
+            kind = "sphere"
+        elif re.search(r"(?i)c[oô]ne|cone", msg):
+            kind = "cone"
+        elif re.search(r"(?i)\btore\b|torus", msg):
+            kind = "torus"
+        elif re.search(r"(?i)\bcoin\b|wedge", msg):
+            kind = "wedge"
+        payload = _nulled(content=msg, query=msg[:160], kind=kind)
+        # dims : Ø20 / diamètre de 15 / rayon 10 / hauteur de 10 / 40x25x10
+        m_dia = re.search(
+            r"(?i)(?:[Øø]|diam(?:[eè]tre)?)\s*(?:de\s+|:=?\s*)?(\d+(?:[.,]\d+)?)",
+            msg,
+        )
+        m_r = re.search(
+            r"(?i)rayon\s*(?:de\s+|:=?\s*)?(\d+(?:[.,]\d+)?)",
+            msg,
+        )
+        m_h = re.search(
+            r"(?i)(?:hauteur|height)\s*(?:de\s+|:=?\s*)?(\d+(?:[.,]\d+)?)",
+            msg,
+        )
+        dims = re.findall(
+            r"(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)",
+            msg,
+            flags=re.I,
+        )
+        if m_dia:
+            payload["diameter"] = float(m_dia.group(1).replace(",", "."))
+        if m_r:
+            payload["radius"] = float(m_r.group(1).replace(",", "."))
+        if m_h:
+            payload["height"] = float(m_h.group(1).replace(",", "."))
+        if dims:
+            a, b, c = dims[0]
+            payload["sx"] = float(a.replace(",", "."))
+            payload["sy"] = float(b.replace(",", "."))
+            payload["sz"] = float(c.replace(",", "."))
+        return "CAD_ATELIER_NEW", payload
+
+    # CAD — équerre / boîte / info / liste / suppression
+    if _FAST_CAD_DELETE_RE.search(msg):
+        m_id = re.search(
+            r"(?i)\b(?:id|mesh[_-]?id)\s*[:=]?\s*([0-9a-f-]{8,})",
+            msg,
+        )
+        m_path = re.search(
+            r"(/[^\s]+\.(?:stl|obj|ply)|~[/\\][^\s]+\.(?:stl|obj|ply))",
+            msg,
+            flags=re.I,
+        )
+        return "CAD_DELETE_MESH", _nulled(
+            content=msg,
+            mesh_id=m_id.group(1) if m_id else None,
+            path=m_path.group(1) if m_path else None,
+            query=msg[:200],
+        )
+    if _FAST_CAD_LIST_RE.search(msg):
+        return "CAD_LIST_MESHES", _nulled(content=msg, query=msg[:160])
+    if _FAST_CAD_BRACKET_RE.search(msg):
+        return "CAD_MAKE_BRACKET", _nulled(content=msg, query=msg[:160], name=None)
+    if _FAST_CAD_BOX_RE.search(msg):
+        dims = re.findall(r"(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)", msg, flags=re.I)
+        payload = _nulled(content=msg, query=msg[:160], name=None)
+        if dims:
+            a, b, c = dims[0]
+            payload["sx"] = float(a.replace(",", "."))
+            payload["sy"] = float(b.replace(",", "."))
+            payload["sz"] = float(c.replace(",", "."))
+        return "CAD_MAKE_BOX", payload
+    if _FAST_CAD_INFO_RE.search(msg):
+        if re.search(r"(?i)backend", msg):
+            return "CAD_BACKENDS", _nulled(content=msg)
+        m_path = re.search(r"(/[^\s]+\.(?:stl|obj|ply)|~[/\\][^\s]+\.(?:stl|obj|ply))", msg, flags=re.I)
+        return "CAD_MESH_INFO", _nulled(
+            content=msg,
+            path=m_path.group(1) if m_path else None,
+            query=msg[:200],
+        )
+
     # Stats machine
     if _FAST_SYSTEM_RE.search(msg):
         return "SYSTEM_STATS", _nulled(content=msg, query=None)
 
-    # Recherche web ancrée
-    m_search = _SEARCH_RE.match(msg)
-    if m_search:
-        return "SEARCH_WEB", _nulled(query=m_search.group(1).strip()[:300], content=msg)
+    # Recherche web ancrée (accélérateur — formulations directes / polies)
+    if _SEARCH_RE.match(msg):
+        return "SEARCH_WEB", _nulled(query=_extract_search_query(msg), content=msg)
 
     # Lecture d'une URL explicite
     m_url = re.search(r"(?i)(https?://\S+)", msg)

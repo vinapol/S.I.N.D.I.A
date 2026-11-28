@@ -98,6 +98,24 @@ from tools.web_read import read_page
 from tools.web_search import web_search
 from tools.notify import desktop_notify, ensure_world_plan
 from tools.analyze_image import analyze_image
+from tools.cad_tools import (
+    cad_backends,
+    cad_delete_mesh,
+    cad_list_meshes,
+    cad_make_box,
+    cad_make_bracket,
+    cad_mesh_info,
+)
+from tools.cad_atelier import (
+    cad_atelier_backends,
+    cad_atelier_export_step,
+    cad_atelier_get,
+    cad_atelier_list,
+    cad_atelier_new,
+    cad_atelier_op,
+    cad_atelier_set_ops,
+    cad_atelier_undo,
+)
 from world.daily_objectives import ensure_daily_objectives
 
 ToolFn = Callable[..., dict[str, Any]]
@@ -154,6 +172,20 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "ensure_world_plan": ensure_world_plan,
     "ensure_daily_objectives": ensure_daily_objectives,
     "analyze_image": analyze_image,
+    "cad_backends": cad_backends,
+    "cad_list_meshes": cad_list_meshes,
+    "cad_make_box": cad_make_box,
+    "cad_make_bracket": cad_make_bracket,
+    "cad_mesh_info": cad_mesh_info,
+    "cad_delete_mesh": cad_delete_mesh,
+    "cad_atelier_backends": cad_atelier_backends,
+    "cad_atelier_new": cad_atelier_new,
+    "cad_atelier_get": cad_atelier_get,
+    "cad_atelier_list": cad_atelier_list,
+    "cad_atelier_op": cad_atelier_op,
+    "cad_atelier_undo": cad_atelier_undo,
+    "cad_atelier_set_ops": cad_atelier_set_ops,
+    "cad_atelier_export_step": cad_atelier_export_step,
 }
 
 
@@ -189,7 +221,7 @@ TOOL_META: dict[str, str] = {
     "read_document": "Lire un document indexé",
     "list_documents": "Lister les documents indexés",
     "save_document_text": "Sauvegarder un texte comme document",
-    "web_search": "Recherche web (snippets DuckDuckGo)",
+    "web_search": "Recherche web (Serper/Brave, fallback DuckDuckGo)",
     "read_page": "Lire le texte complet d'une page web",
     "agenda_list": "Google Agenda — événements à venir",
     "agenda_create": "Google Agenda — créer un événement",
@@ -219,6 +251,20 @@ TOOL_META: dict[str, str] = {
     "ensure_world_plan": "Plan HITL (déduplique si déjà pending)",
     "ensure_daily_objectives": "Pack d'objectifs du jour (business + auto-amélioration + veille)",
     "analyze_image": "Vision : labels d'une image/obs → faits ou candidates HITL",
+    "cad_backends": "État backends CAD (trimesh / cadquery)",
+    "cad_list_meshes": "CAD : lister les pièces dans ~/.sindia/meshes",
+    "cad_make_box": "CAD : générer une boîte/plaque paramétrique (STL)",
+    "cad_make_bracket": "CAD : générer une équerre L paramétrique (STL)",
+    "cad_mesh_info": "CAD : bbox / volume d'un mesh STL/OBJ/PLY",
+    "cad_delete_mesh": "CAD : supprimer une pièce (mesh_id ou path)",
+    "cad_atelier_backends": "Atelier CAD : état CadQuery + ops dispo",
+    "cad_atelier_new": "Atelier : nouvelle pièce (box/bracket) avec historique d'ops",
+    "cad_atelier_get": "Atelier : lire une pièce + stack d'ops",
+    "cad_atelier_list": "Atelier : lister les pièces modelées",
+    "cad_atelier_op": "Atelier : sketch/pad/cut, booléens, extrude, fillet, hole…",
+    "cad_atelier_undo": "Atelier : annuler la dernière op",
+    "cad_atelier_set_ops": "Atelier : remplacer/tronquer l'historique d'ops",
+    "cad_atelier_export_step": "Atelier : exporter STEP",
 }
 
 _STATE_PATH_DEFAULT = str(Path(__file__).parent.parent / "data" / "tools_state.json")

@@ -108,7 +108,8 @@ def test_read_page_spa_fallback_from_js_bundle():
 
 # ------------------------------------------------------------------ plan_next
 
-def test_web_search_plans_read_page_filtre_junk():
+def test_web_search_plans_read_page_filtre_junk(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
     res = {
         "ok": True,
         "data": [
@@ -123,7 +124,6 @@ def test_web_search_plans_read_page_filtre_junk():
     assert [s["args"]["url"] for s in steps] == [
         "https://www.journaldugeek.com/dossier/test",
         "https://exemple.fr/deux",
-        "https://exemple.fr/trois",
     ]
 
 
@@ -141,9 +141,10 @@ def test_readable_urls_dedup_et_limite():
 # ------------------------------------------------------------------ chaîne
 
 def test_chain_web_search_lit_2_pages(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
     calls: list[str] = []
 
-    def fake_read_page(user_id: str, url: str) -> dict:
+    def fake_read_page(user_id: str, url: str, max_chars=None) -> dict:
         calls.append(url)
         return {
             "ok": True,
@@ -168,7 +169,9 @@ def test_chain_web_search_lit_2_pages(monkeypatch):
 
 
 def test_chain_page_en_echec_ne_casse_pas(monkeypatch):
-    def fake_read_page(user_id: str, url: str) -> dict:
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
+
+    def fake_read_page(user_id: str, url: str, max_chars=None) -> dict:
         if "a.fr" in url:
             return {"ok": False, "url": url, "error": "403"}
         return {"ok": True, "url": url, "data": [{"title": "", "url": url, "text": "contenu"}]}

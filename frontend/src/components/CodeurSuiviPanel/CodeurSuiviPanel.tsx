@@ -56,10 +56,10 @@ export function CodeurSuiviPanel({ refreshKey = 0 }: { refreshKey?: number }) {
     void refresh();
   }, [refresh, refreshKey]);
 
-  async function onClose(id: string) {
+  async function onClose(id: string, reason: "done" | "no_reply" = "done") {
     setBusy(true);
     try {
-      await closeCodeurSuivi(id);
+      await closeCodeurSuivi(id, reason);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "échec");
@@ -129,9 +129,18 @@ export function CodeurSuiviPanel({ refreshKey = 0 }: { refreshKey?: number }) {
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void onClose(it.id)}
+                    onClick={() => void onClose(it.id, "done")}
                   >
                     Fait
+                  </button>
+                  <button
+                    type="button"
+                    className="muted"
+                    disabled={busy}
+                    title="Retirer sans répondre"
+                    onClick={() => void onClose(it.id, "no_reply")}
+                  >
+                    Ne pas répondre
                   </button>
                 </div>
                 {errText ? (

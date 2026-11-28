@@ -19,6 +19,9 @@ from input.parse_guard import fast_path
         ("weather Paris", "WEATHER_FREE"),
         ("quelle est la charge de ma machine ?", "SYSTEM_STATS"),
         ("cherche Ollama news", "SEARCH_WEB"),
+        ("Tu peux me chercher des sites de prospection freelance", "SEARCH_WEB"),
+        ("Trouve-moi des plateformes freelance dev", "SEARCH_WEB"),
+        ("Recherche sur internet des sites de prospection", "SEARCH_WEB"),
         ("liste les fichiers", "LIST_FILES"),
         ("lis le fichier notes.txt", "READ_LOCAL_FILE"),
         ("lis la facture pdf", "READ_PDF_INVOICE"),
@@ -37,6 +40,17 @@ def test_fast_path_search_query():
     hit = fast_path("cherche embeddings nomic")
     assert hit and hit[0] == "SEARCH_WEB"
     assert "embeddings" in (hit[1].get("query") or "")
+
+
+def test_fast_path_search_polite_query():
+    hit = fast_path(
+        "Tu peux me chercher des sites de prospections pour freelance "
+        "en développement informatique?"
+    )
+    assert hit and hit[0] == "SEARCH_WEB"
+    q = hit[1].get("query") or ""
+    assert "prospection" in q.lower() or "freelance" in q.lower()
+    assert not q.lower().startswith("tu peux")
 
 
 def test_fast_path_greeting_and_day_plan():

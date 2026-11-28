@@ -204,8 +204,10 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
     current_task = task
     current_result = result
     for _ in range(_CHAIN_BUDGET):
+        # read_page en échec : on continue pour tenter l'URL suivante (web_search)
         if not current_result.get("ok"):
-            break
+            if not (task == "web_search" and current_task == "read_page"):
+                break
         # web_search : toujours planifier depuis le résultat search (multi-URL)
         plan_task = task if task == "web_search" else current_task
         plan_res = result if task == "web_search" else current_result
