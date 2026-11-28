@@ -73,8 +73,8 @@ sindia/
 ├── backend/
 │   ├── main.py                 # orchestrateur / API
 │   ├── input/                  # parse_guard, Ollama XOR chat/code, narration
-│   ├── core/                   # ensembles, plan_next, dispatch, tool_triggers
-│   ├── tools/                  # registry + notify, PDF, Google, MCP…
+│   ├── core/                   # identity, ensembles, plan_next, dispatch…
+│   ├── tools/                  # registry + notify, PDF, Google…
 │   ├── memory/                 # SQL, RAG (nomic), consolidation, purge
 │   ├── perception/             # capteurs machine/agenda/mail + toasts
 │   ├── causality/              # règles + seed manuel (Phase 5)
@@ -82,11 +82,111 @@ sindia/
 │   ├── world/                  # graph_feed, mail_learn, plans HITL
 │   ├── session/                # chat, mail_triage, code editor, projects
 │   ├── exploration/            # N1/N2 (souvent off en RAM basse)
-│   ├── scripts/                # baseline_fast_path, seed_moise_graph…
+│   ├── scripts/                # baseline, seed_example_profile, lanceur…
 │   └── …
-├── frontend/                   # UI chat + Sys + Code modal + triage mail
+├── frontend/                   # UI + .env.example (VITE_DEFAULT_USER_ID)
 └── …
 ```
+
+
+## Personnaliser SINDIA (profil local)
+
+Le dépôt Git est **normalisé** : aucun nom, e-mail ni tenant personnel en dur.
+Les `.env` locaux sont gitignorés (`.env`, `.env.local`, etc.) — un `git push`
+ne publie donc **pas** ton profil ni tes secrets.
+
+| Couche | Défaut clone / GitHub | Ta machine |
+|--------|----------------------|------------|
+| Code + `.env.example` | `DEFAULT_USER_ID=default`, persona « utilisateur » | ton `.env` |
+| Mémoire / médias | partition `default/` | ex. `data/media/…/moise/` si tu configures `moise` |
+| Factures | champs émetteur **vides** sans env | `INVOICE_ISSUER_*` dans `.env` |
+
+### 1. Backend
+
+```bash
+cd backend
+cp .env.example .env
+```
+
+Renseigne au minimum :
+
+```env
+# Partition mémoire, médias, sessions (chemins data/.../{user_id}/)
+DEFAULT_USER_ID=alice
+
+# Vocatif persona (prompts SINDIA — tutoiement)
+OWNER_DISPLAY_NAME=Alice
+# Optionnel : identité longue dans le prompt système
+OWNER_FULL_NAME=Alice Martin
+
+# Compte bootstrap (si AUTH_ENABLED=1)
+AUTH_BOOTSTRAP_USER=alice
+AUTH_BOOTSTRAP_PASSWORD=change-me-now
+
+# Facturation PDF (sinon émetteur vide → warnings à la génération)
+INVOICE_ISSUER_NAME=Alice Martin
+INVOICE_ISSUER_EMAIL=alice@example.com
+INVOICE_ISSUER_ADDRESS=
+INVOICE_ISSUER_SIREN=
+INVOICE_ISSUER_SIRET=
+INVOICE_ISSUER_TVA=
+INVOICE_ISSUER_FORME=
+```
+
+Redémarre le backend après toute modification.
+
+### 2. Frontend (web)
+
+```bash
+cd frontend
+cp .env.example .env.local
+# édite VITE_DEFAULT_USER_ID (= backend DEFAULT_USER_ID)
+# optionnel : VITE_PROJECT_PROVENANCE=mon-projet  (filtre Mémoire)
+```
+
+Sans `.env.local`, l’UI tombe sur `default` (aligné sur le clone).
+Redémarre Vite (`make frontend` / `npm run dev`).
+
+### 3. Seed graphe / mémoire (optionnel)
+
+```bash
+cd backend && PYTHONPATH=. python scripts/seed_moise_graph.py
+```
+
+- Si `scripts/seed_profile.local.py` existe (**gitignoré**) → ton profil perso
+- Sinon → `seed_example_profile.py` (exemple public)
+
+Créer ton seed local :
+
+```bash
+cp backend/scripts/seed_example_profile.py backend/scripts/seed_profile.local.py
+# édite les faits, puis relance seed_moise_graph.py
+```
+
+### Fichiers perso : ce qui part / ce qui reste
+
+| Reste en local (gitignore) | Publié sur GitHub |
+|----------------------------|-------------------|
+| `backend/.env`, `frontend/.env.local` | `*.env.example` (valeurs neutres) |
+| `backend/data/` (médias, factures, tokens, états) | schéma / migrations sans contenu |
+| `credentials.json`, `google_token.json`, `auth_secret.txt` | — |
+| `mcp_servers.json` (serveurs branchés), `tool_requests/*` | `mcp_servers.json.example` (stdio démo) |
+| `scripts/seed_profile.local.py` | `seed_example_profile.py` + lanceur |
+
+Les tests peuvent encore utiliser la chaîne `"moise"` comme **fixture** (pas tes données).
+Les docs historiques (`protocol-tests-*.md`, handoffs) peuvent citer des sessions passées.
+
+### Checklist « machine perso vs clone propre »
+
+- [ ] `backend/.env` présent et **non** commit
+- [ ] `DEFAULT_USER_ID` = même valeur backend + `VITE_DEFAULT_USER_ID`
+- [ ] `OWNER_DISPLAY_NAME` cohérent avec la persona voulue
+- [ ] `AUTH_BOOTSTRAP_USER` aligné si auth activée
+- [ ] Factures : `INVOICE_ISSUER_*` si tu génères des PDF
+- [ ] Frontend : `VITE_PROJECT_PROVENANCE` si tu filtres un projet (ex. `moise.pro`)
+- [ ] Seed perso dans `seed_profile.local.py` (pas dans le lanceur public)
+- [ ] `mcp_servers.json` local **non** commit (serveurs branchés restent chez toi)
+- [ ] Vérifier `git status` : aucun `.env` / `*.local.py` / secret listé avant push
 
 ## Puissance déterministe (local, RAM basse)
 
@@ -107,7 +207,7 @@ Plan : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.
 # Baseline fast-path
 cd backend && PYTHONPATH=. python scripts/baseline_fast_path.py
 
-# Seed profil Moïse → Neo4j + mémoire
+# Seed profil d’exemple → Neo4j + mémoire (voir « Personnaliser SINDIA »)
 PYTHONPATH=. python scripts/seed_moise_graph.py
 
 # Règles causales manuelles (idempotent)
@@ -118,21 +218,17 @@ curl -X POST http://127.0.0.1:8000/causality/manual/seed
 
 **Objectif :** une **fonctionnalité bout-en-bout** qui traverse toutes les couches, sans avatar 3D ni TTS.
 
-### Cible idéale d’usage
-**App mobile** — caméra + vision temps réel (environnement).  
-C’est le meilleur fit produit pour la couche **Input vision**.
-
 ### Découpage pragmatique
 
 | Phase | Interface | Ce qu’on prouve |
 |-------|-----------|-----------------|
-| **MVP-1** | Messagerie **texte** simple (web ou mobile chat) | Pipeline complet : Input LLM → Déterminisme → 1 tool → Mémoire |
-| **MVP-2** | **App mobile** + caméra | Vision temps réel branchée sur le même déterminisme |
+| **MVP-1** | Messagerie **texte** (web) | Pipeline complet : Input LLM → Déterminisme → 1 tool → Mémoire |
+| **MVP-2** | Vision (caméra / observe) | Labels → asserts / candidates HITL sur le même déterminisme |
 
 **MVP-1** (chat / mémoire / causalité) est en place. **MVP-2** démarre :
 
 - Identité avatar unifiée — [`docs/design-tokens.md`](docs/design-tokens.md)
-- Mobile drawer **Vision** : capture → `POST /perception/vision/observe`
+- Capture → `POST /perception/vision/observe`
 - Analyse vision légère (`moondream` via Ollama) → labels → asserts / candidates HITL ; tracks + priors scène
 
 Notes design vision × graphe :
@@ -182,7 +278,7 @@ pas diverger sur un même message.
 ```bash
 cd backend && PYTHONPATH=. python -c "
 from input.parse import parse
-print(parse('pourquoi tu me parles de charge CPU ?', user_id='moise'))"
+print(parse('pourquoi tu me parles de charge CPU ?', user_id='default'))"
 ```
 
 ```bash
@@ -300,21 +396,13 @@ proposée n'est jamais re-proposée. Kill switches dans `.env`
   `ensure_world_plan`.
 - API : `GET /causality/manual`, `POST /causality/manual/seed`.
 
-### Slack → Codeur / Texer (opt-in)
-
-Si `SLACK_CODEUR_PIPELINE=1` : chaque nouveau message Slack IT/dev (heuristique)
-avec lien Codeur/Texer → **entrée Suivi SINDIA** (toast + alerte + liens).
-**Ne crée pas** d’opportunité côté Texer. Pitch MCP optionnel seulement si
-`SLACK_CODEUR_GENERATE_PITCH=1` et un id Texer est déjà dans le message.
-API : `GET /assist/codeur/suivi`. **Pas d’envoi auto** sur Codeur.
-
 ### Objectifs quotidiens + veille marché
 
 - Pack HITL une fois/jour (`DAILY_OBJECTIVES_ACTIVE=1`) au tick `heure_bureau` :
-  mails utiles, agenda, pipeline Codeur, **+ 1** objectif self-improve
+  mails utiles, agenda, **+ 1** objectif self-improve
   (candidates / consolidation / graphe, rotation J+0..2).
-- Veille marché Techer (`VEILLE_MARCHE_ACTIVE=1`) : seeds
-  `data/veille_marche.json` (Codeur, zot-si, Wast’O, concurrence vDSI) →
+- Veille marché (`VEILLE_MARCHE_ACTIVE=1`) : seeds
+  `data/veille_marche.json` (éditer pour ton marché) →
   errance web bornée (`WEB_WANDER_DAILY_MAX=5`). Faits + `relation_candidates`
   avec source `web:veille:…` — **jamais d’auto-HITL** ; revue manuelle.
 - API : `GET/POST /assist/daily/*`, `POST /assist/veille/apply`.
@@ -346,39 +434,22 @@ API : `GET /assist/codeur/suivi`. **Pas d’envoi auto** sur Codeur.
 1. **Relancer** stack + smoke (triage, toast RAM, consolidation, seed causal).
 2. **Rejouer la baseline** — viser ≥70 % intents quotidiens en `fast_path`.
 3. **Densifier le graphe** — mails utiles réels → 5+ entités déductibles (`common_sets`).
-4. **Profil** — `scripts/seed_moise_graph.py` après reset Neo4j / nouvelle machine.
+4. **Profil** — `seed_profile.local.py` (ou exemple) via `scripts/seed_moise_graph.py` après reset Neo4j.
 5. **Errance N2** — seulement si RAM dispo (`LEVEL2_ENABLED=1`) ; sinon laisser off.
-6. **MCP** — GitHub / Texer via `.env` + `mcp_servers.json` local (non versionné).
-
 Checklist tools : [`backend/tools/README.md`](backend/tools/README.md).  
 Modèles : `input/models.py` + `LLM_MODEL_*` / `CODER_MODEL` dans `.env`.  
 Détail errance : [`docs/handoff-exploration.md`](docs/handoff-exploration.md).  
 Plan local : [`docs/plan-puissance-deterministe.md`](docs/plan-puissance-deterministe.md).
 
-## Outils & MCP
+## Outils
 
 Les tools sont enregistrés dans `backend/tools/registry.py` (TOOL_FUNCS + TOOL_META),
 routés via `backend/core/sets.py` (INTENTS → ROUTE → REQUEST_TYPES) et parsés par
 `backend/input/parse_prompt.py`. Beaucoup de narrations « données » sont générées en
 code pur (`backend/input/narrate.py`) pour éviter l'hallucination.
 
-### MCP (Model Context Protocol)
-
-Transports : **stdio** (commande locale) et **HTTP streamable** (`url` + `headers`).
-
-| Élément | Rôle |
-|---------|------|
-| `backend/mcp_servers.json` | Config (`commande` **ou** `url`/`headers` avec `${ENV_VAR}`) |
-| `backend/tools/mcp_client.py` | `mcp_list`, `mcp_call`, sonde, CRUD |
-| `GET/POST/DELETE /mcp/servers` + `GET /mcp/servers/{name}/tools` | API |
-| Panneau **MCP** (sidebar) | Ajout / retrait / sonde |
-
-Exemples livrés : `fichiers` (stdio, borné au repo) ; `github`
-(`https://api.githubcopilot.com/mcp/` + `Bearer ${GITHUB_MCP_PAT}`) ;
-`texer` (`https://api.plateform.zot-si.fr/mcp` + `Bearer ${TEXER_MCP_TOKEN}`).
-
-Chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
-« via le serveur X, appelle l'outil Y… » → `MCP_CALL`.
+Les éventuels serveurs MCP branchés vivent uniquement dans
+`backend/mcp_servers.json` (**local, non versionné**) — hors périmètre de ce README.
 
 ## Statut
 
@@ -386,7 +457,7 @@ Chat : « quels sont mes serveurs MCP ? » → `MCP_LIST` ;
 ⚡ **Puissance déterministe 0–5** : fast-path FR, `plan_next` safe, triage mail →
 graphe, consolidation idle + purge, règles manuelles (toast / plan / agenda).  
 💻 **Code** : éditeur modal XOR chat/coder ; N1/N2/N3 dispo (N2 souvent off RAM).  
-Neo4j relations acté ; profil Moïse seedable.  
+Neo4j relations acté ; profil local via env (voir **Personnaliser SINDIA**).  
 
 Protocole [`protocol-tests-capacites.md`](protocol-tests-capacites.md).  
 Monde : [`plan-world-model.md`](plan-world-model.md).  
@@ -419,13 +490,13 @@ Copier la config :
 
 ```bash
 cp backend/.env.example backend/.env
-# optionnel : cp backend/mcp_servers.json.example backend/mcp_servers.json
 ```
 
 Ollama reste **hors** Compose (installé sur la machine / Mac Mini).
 
 ### Secrets & fichiers locaux (`.gitignore`)
 
-Ignorés : `.env`, `backend/data/`, tokens Google, `mcp_servers.json`,
+Ignorés : `.env`, `.env.local`, `backend/data/`, tokens Google, `mcp_servers.json`,
 `tool_requests/{fulfilled,pending,rejected}/*` (sauf `.gitkeep`), venv,
-`node_modules`, états runtime. Toujours committer `backend/.env.example`.
+`node_modules`, états runtime. Toujours committer les `*.env.example`.
+Profil perso = env local uniquement (section **Personnaliser SINDIA**).

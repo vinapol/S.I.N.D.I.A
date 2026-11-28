@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 // Phase 4 — Causalité : journal (règles/predictions/actions) et file d'actions.
 // Phase 7 — candidates causales apprises des mesures (file de validation).
 
@@ -81,7 +82,7 @@ export type CausalJournal = {
   causal_learn_active?: boolean;
 };
 
-export async function getCausalJournal(userId = "moise"): Promise<CausalJournal> {
+export async function getCausalJournal(userId = DEFAULT_USER_ID): Promise<CausalJournal> {
   const res = await fetch(`/causality?user_id=${encodeURIComponent(userId)}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -89,7 +90,7 @@ export async function getCausalJournal(userId = "moise"): Promise<CausalJournal>
   return data.data as CausalJournal;
 }
 
-export async function getPendingActions(userId = "moise"): Promise<CausalAction[]> {
+export async function getPendingActions(userId = DEFAULT_USER_ID): Promise<CausalAction[]> {
   const res = await fetch(
     `/causality/actions?user_id=${encodeURIComponent(userId)}`,
   );
@@ -102,7 +103,7 @@ export async function getPendingActions(userId = "moise"): Promise<CausalAction[
 export async function decideAction(
   actionId: string,
   approuve: boolean,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ) {
   const res = await fetch(
     `/causality/actions/${encodeURIComponent(actionId)}/${approuve ? "confirm" : "reject"}`,
@@ -135,7 +136,7 @@ export type RegleInput = {
   anti_spam_s?: number;
 };
 
-export async function createRegle(regle: RegleInput, userId = "moise") {
+export async function createRegle(regle: RegleInput, userId = DEFAULT_USER_ID) {
   const res = await fetch("/causality", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -147,7 +148,7 @@ export async function createRegle(regle: RegleInput, userId = "moise") {
   return data;
 }
 
-export async function supprimerRegle(regleId: string, userId = "moise") {
+export async function supprimerRegle(regleId: string, userId = DEFAULT_USER_ID) {
   const res = await fetch(
     `/causality/${encodeURIComponent(regleId)}?user_id=${encodeURIComponent(userId)}`,
     { method: "DELETE" },
@@ -162,7 +163,7 @@ export async function supprimerRegle(regleId: string, userId = "moise") {
 
 export async function getCausalCandidates(
   statut = "pending",
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<CausalCandidate[]> {
   const res = await fetch(
     `/causality/candidates?statut=${encodeURIComponent(statut)}&user_id=${encodeURIComponent(userId)}`,
@@ -176,7 +177,7 @@ export async function getCausalCandidates(
 export async function decideCausalCandidate(
   candidateId: string,
   accept: boolean,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ) {
   const res = await fetch(
     `/causality/candidates/${encodeURIComponent(candidateId)}/${accept ? "accept" : "reject"}`,

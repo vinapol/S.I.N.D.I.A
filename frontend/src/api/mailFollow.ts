@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type MailThread = {
   id: string;
   to_addr?: string;
@@ -10,7 +11,7 @@ export type MailThread = {
   relance_count?: number;
 };
 
-export async function listMailThreads(userId = "moise"): Promise<{
+export async function listMailThreads(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   data: MailThread[];
   count: number;
@@ -22,7 +23,7 @@ export async function listMailThreads(userId = "moise"): Promise<{
   return res.json();
 }
 
-export async function listMailRelances(userId = "moise"): Promise<{
+export async function listMailRelances(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   data: MailThread[];
   count: number;
@@ -38,7 +39,7 @@ export async function listMailRelances(userId = "moise"): Promise<{
 export async function snoozeMailThread(
   id: string,
   days = 2,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch(`/assist/mail/threads/${encodeURIComponent(id)}/snooze`, {
     method: "POST",
@@ -51,7 +52,7 @@ export async function snoozeMailThread(
 
 export async function closeMailThread(
   id: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch(
     `/assist/mail/threads/${encodeURIComponent(id)}/close?user_id=${encodeURIComponent(userId)}`,
@@ -61,7 +62,7 @@ export async function closeMailThread(
   return res.json();
 }
 
-export async function syncMailReplies(userId = "moise"): Promise<{
+export async function syncMailReplies(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   checked?: number;
   replied?: number;

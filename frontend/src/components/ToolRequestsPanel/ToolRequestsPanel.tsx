@@ -6,6 +6,7 @@ import {
   type ToolRequest,
 } from "../../api/toolRequests";
 import "./ToolRequestsPanel.css";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 
 export function ToolRequestsPanel() {
   const [pending, setPending] = useState<ToolRequest[]>([]);
@@ -17,8 +18,8 @@ export function ToolRequestsPanel() {
   async function refresh() {
     try {
       const [p, f] = await Promise.all([
-        listToolRequests("moise", "pending"),
-        listToolRequests("moise", "fulfilled"),
+        listToolRequests(DEFAULT_USER_ID, "pending"),
+        listToolRequests(DEFAULT_USER_ID, "fulfilled"),
       ]);
       if (p.ok && p.data) setPending(p.data);
       if (f.ok && f.data) setFulfilled((f.data || []).slice(0, 5));

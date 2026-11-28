@@ -11,8 +11,9 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 TJM = float(os.getenv("MOISE_TJM") or os.getenv("SLACK_CODEUR_TJM") or "200")
 # Score minimal pour proposer un coup (sinon « rien à prioriser »)
 SCORE_THRESHOLD = float(os.getenv("DECISION_SCORE_THRESHOLD") or "0.35")

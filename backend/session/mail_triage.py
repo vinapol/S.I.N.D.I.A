@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 ACTIVE = os.getenv("MAIL_TRIAGE_ACTIVE", "1").strip().lower() not in (
     "",
@@ -369,7 +370,7 @@ def classify_row(
         keywords = extract_important(
             from_addr=frm, subject=subject, snippet=snippet
         )
-        uid = (prior or {}).get("user_id") or row.get("user_id") or "moise"
+        uid = (prior or {}).get("user_id") or row.get("user_id") or DEFAULT_USER_ID
         sw = score_from_weights(str(uid), keywords)
         if sw.get("delta"):
             score += float(sw["delta"])
@@ -384,7 +385,7 @@ def classify_row(
     try:
         from world.graph_prior import mail_entity_hints
 
-        uid = (prior or {}).get("user_id") or row.get("user_id") or "moise"
+        uid = (prior or {}).get("user_id") or row.get("user_id") or DEFAULT_USER_ID
         gh = mail_entity_hints(
             str(uid),
             from_addr=frm,
@@ -616,7 +617,7 @@ def _refresh_pending_plan_steps(user_id: str) -> None:
 
 
 def run_triage(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     force: bool = False,
     limit: int | None = None,
@@ -1081,7 +1082,7 @@ def _run_triage_body(
 
 
 def train_full_inbox(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     limit: int | None = None,
     query: str | None = None,
@@ -1433,7 +1434,7 @@ def _mark_item(user_id: str, gmail_id: str, statut: str, guess: str | None = Non
         conn.close()
 
 
-def learn_pending(user_id: str = "moise") -> dict:
+def learn_pending(user_id: str = DEFAULT_USER_ID) -> dict:
     """Enregistre les poids graphe depuis les guesses pending — SANS toucher Gmail.
 
     Pour l'entraînement sur l'historique : corriger les guesses puis apprendre,
@@ -1512,7 +1513,7 @@ def learn_pending(user_id: str = "moise") -> dict:
     }
 
 
-def apply_pending(user_id: str = "moise") -> dict:
+def apply_pending(user_id: str = DEFAULT_USER_ID) -> dict:
     """Valide le triage courant (guesses pending) — indépendant du statut du plan."""
     pending = list_pending(user_id, limit=TRAIN_MAX)
     items = pending.get("data") or []
@@ -1611,7 +1612,7 @@ def apply_pending(user_id: str = "moise") -> dict:
     return out
 
 
-def reject_pending(user_id: str = "moise") -> dict:
+def reject_pending(user_id: str = DEFAULT_USER_ID) -> dict:
     pending = list_pending(user_id, limit=TRAIN_MAX)
     items = pending.get("data") or []
     plan_id = next((i.get("plan_id") for i in items if i.get("plan_id")), None)

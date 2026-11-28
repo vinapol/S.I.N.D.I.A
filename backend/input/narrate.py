@@ -361,29 +361,88 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             (r.get("title") or r.get("filename") or "sans titre")[:60] for r in data[:n]
         )
         return f"{count} document{'s' if count > 1 else ''} : {names}{more}."
+    if task == "list_invoices":
+        if not data:
+            return "Aucune facture enregistrée dans le registre."
+        items = []
+        for r in data[:n]:
+            num = r.get("invoice_number") or "?"
+            client = r.get("client_name") or "?"
+            ttc = r.get("total_ttc")
+            ttc_s = (
+                f"{float(ttc):.2f} €".replace(".", ",")
+                if ttc is not None
+                else ""
+            )
+            items.append(f"{num} → {client}" + (f" ({ttc_s})" if ttc_s else ""))
+        return (
+            f"{count} facture{'s' if count > 1 else ''} : "
+            + " ; ".join(items)
+            + more
+            + "."
+        )
+    if task == "get_invoice":
+        row = result.get("data") if isinstance(result.get("data"), dict) else None
+        if not row:
+            return result.get("error") or "Facture introuvable."
+        num = row.get("invoice_number") or "?"
+        client = row.get("client_name") or "?"
+        ttc = row.get("total_ttc")
+        uri = row.get("media_uri") or ""
+        line = f"Facture {num} — {client}"
+        if ttc is not None:
+            line += f" — {float(ttc):.2f} € TTC".replace(".", ",")
+        if uri:
+            line += f". Fichier : {uri}"
+        return line + "."
     if task == "generate_invoice_pdf":
         if result.get("blocked"):
             gaps = result.get("blocking") or result.get("warnings") or []
-            return (
-                "Facture bloquée — checklist incomplète : "
-                + " ; ".join(str(g) for g in gaps[:3])
-                + ". Renseigne SIREN ou force=true."
-            )
+            hint = result.get("hint") or ""
+            head = "Facture bloquée — mentions obligatoires manquantes. "
+            detail = " ; ".join(str(g) for g in gaps[:4])
+            tail = hint or "Complète adresses / SIREN / prestation, ou « brouillon »."
+            return f"{head}{detail}. {tail}"
         num = result.get("invoice_number") or "?"
         client = result.get("client") or "client"
         ttc = result.get("total_ttc")
-        uri = result.get("media_uri") or result.get("path") or ""
+        uri = result.get("media_uri") or ""
         warn = result.get("warnings") or []
         line = (
-            f"Facture {num} pour {client} — "
+            f"Facture originale {num} archivée pour {client} — "
             f"{ttc:.2f} € TTC".replace(".", ",")
             if isinstance(ttc, (int, float))
-            else f"Facture {num} pour {client}"
+            else f"Facture originale {num} archivée pour {client}"
         )
-        if uri:
-            line += f". Fichier : {uri}"
+        if result.get("sha256"):
+            line += f" (SHA-256 {str(result['sha256'])[:12]}…)"
         if warn:
-            line += " (compléter : " + " ; ".join(str(w) for w in warn[:3]) + ")"
+            line += " (à vérifier : " + " ; ".join(str(w) for w in warn[:3]) + ")"
+        if uri:
+            title = f"Facture {num} — {client}"
+            ttc_s = (
+                f"{ttc:.2f}".replace(".", ",")
+                if isinstance(ttc, (int, float))
+                else ""
+            )
+            fence = (
+                f"```invoice\n"
+                f"title: {title}\n"
+                f"number: {num}\n"
+                f"media: {uri}\n"
+                f"client: {client}\n"
+                f"status: archived\n"
+            )
+            if ttc_s:
+                fence += f"ttc: {ttc_s} EUR\n"
+            inv_id = result.get("invoice_id")
+            if inv_id:
+                fence += f"invoice_id: {inv_id}\n"
+            doc_id = result.get("document_id")
+            if doc_id:
+                fence += f"document_id: {doc_id}\n"
+            fence += "```"
+            return f"{line}.\n\n{fence}"
         return line + "."
     if task == "analyze_image":
         if result.get("action") == "scene_inventory" or result.get("reply"):
@@ -766,6 +825,8 @@ TEMPLATE_TOOLS = {
     "sheets_append",
     "list_files",
     "list_documents",
+    "list_invoices",
+    "get_invoice",
     "generate_invoice_pdf",
     "analyze_image",
     "run_python",

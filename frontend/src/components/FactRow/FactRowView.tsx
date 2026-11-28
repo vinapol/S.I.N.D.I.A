@@ -1,5 +1,6 @@
 import type { Fact } from "../../api/memoryTypes";
 import { confiancePct, formatDateFr } from "../../lib/dates";
+import { PROJECT_PROVENANCE } from "../../lib/identity";
 import { GhostButton } from "../GhostButton/GhostButton";
 
 type Props = {
@@ -11,7 +12,7 @@ type Props = {
 };
 
 const PROV_SHORT: Record<string, string> = {
-  "moise.pro": "moise.pro",
+  ...(PROJECT_PROVENANCE ? { [PROJECT_PROVENANCE]: PROJECT_PROVENANCE } : {}),
   user: "Moi",
   doc: "Doc",
   web: "Web",

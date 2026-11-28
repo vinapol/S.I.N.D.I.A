@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type ToolRequest = {
   id: string;
   name_slug: string;
@@ -12,7 +13,7 @@ export type ToolRequest = {
 };
 
 export async function listToolRequests(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   statut = "pending",
 ): Promise<{ ok: boolean; data?: ToolRequest[]; count?: number; error?: string }> {
   const res = await fetch(
@@ -25,7 +26,7 @@ export async function listToolRequests(
 export async function decideToolRequest(
   id: string,
   accept: boolean,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; statut?: string; error?: string }> {
   const res = await fetch(
     `/assist/tools/requests/${encodeURIComponent(id)}/decide`,
@@ -41,7 +42,7 @@ export async function decideToolRequest(
 
 export async function fetchToolRequestSpec(
   id: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; markdown?: string; md_path?: string; error?: string }> {
   const res = await fetch(
     `/assist/tools/requests/${encodeURIComponent(id)}/spec?user_id=${encodeURIComponent(userId)}`,

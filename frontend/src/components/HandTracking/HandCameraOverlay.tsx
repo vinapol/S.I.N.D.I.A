@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  formatTrackerError,
   useHandTracker,
   type HandTrackerStatus,
 } from "../../lib/handTracking/useHandTracker";
@@ -140,7 +141,7 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
       } else if (name === "NotSupportedError" || name === "SecurityError") {
         setCamError("Webcam indisponible (HTTPS ou localhost requis).");
       } else {
-        setCamError(e instanceof Error ? e.message : String(e));
+        setCamError(formatTrackerError(e));
       }
     } finally {
       setBusy(false);
@@ -202,13 +203,19 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
           >
             {status === "starting"
               ? "Chargement…"
-              : gesture.present
-                ? `${MODE_LABEL[gesture.mode]} · ${gesture.hands} main${gesture.hands > 1 ? "s" : ""}`
-                : status === "running"
-                  ? "Montre une main face caméra"
-                  : "Pas de main"}
+              : status === "error"
+                ? "Erreur tracking"
+                : gesture.present
+                  ? `${MODE_LABEL[gesture.mode]} · ${gesture.hands} main${gesture.hands > 1 ? "s" : ""}`
+                  : status === "running"
+                    ? "Montre une main (paume face caméra)"
+                    : "Pas de main"}
           </span>
-          {enabled && hint ? <span className="hco-hint">{hint}</span> : null}
+          {enabled && hint ? (
+            <span className="hco-hint" title={hint}>
+              {hint}
+            </span>
+          ) : null}
         </div>
         <ul className="hco-legend" aria-hidden>
           <li>1 main paume → orbit</li>

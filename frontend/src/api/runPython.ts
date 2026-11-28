@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type RunPythonResult = {
   ok: boolean;
   verdict?: string;
@@ -21,7 +22,7 @@ export async function runPython(
     body: JSON.stringify({
       code: code || "",
       path: opts.path || null,
-      user_id: opts.user_id ?? "moise",
+      user_id: opts.user_id ?? DEFAULT_USER_ID,
       timeout_s: opts.timeout_s,
     }),
   });

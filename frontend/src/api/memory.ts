@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type {
   ComposeRel,
   DeclRel,
@@ -21,7 +22,7 @@ export type FactsFilter = {
   sort?: "recent" | "confidence";
 };
 
-export async function listFacts(userId = "moise", filter: FactsFilter = {}) {
+export async function listFacts(userId = DEFAULT_USER_ID, filter: FactsFilter = {}) {
   const q = new URLSearchParams({ user_id: userId });
   if (filter.conflit !== undefined) q.set("conflit", String(filter.conflit));
   if (filter.include_expired) q.set("include_expired", "1");
@@ -38,7 +39,7 @@ export async function listFacts(userId = "moise", filter: FactsFilter = {}) {
   }>;
 }
 
-export async function createFact(content: string, tags: string[] = [], userId = "moise") {
+export async function createFact(content: string, tags: string[] = [], userId = DEFAULT_USER_ID) {
   const res = await fetch("/memory/facts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -49,7 +50,7 @@ export async function createFact(content: string, tags: string[] = [], userId = 
 }
 
 export async function updateFact(
-  id: string, content: string, tags?: string[], userId = "moise",
+  id: string, content: string, tags?: string[], userId = DEFAULT_USER_ID,
 ) {
   const res = await fetch(`/memory/facts/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -60,7 +61,7 @@ export async function updateFact(
   return res.json();
 }
 
-export async function deleteFact(id: string, userId = "moise") {
+export async function deleteFact(id: string, userId = DEFAULT_USER_ID) {
   const q = `user_id=${encodeURIComponent(userId)}`;
   const res = await fetch(`/memory/facts/${encodeURIComponent(id)}?${q}`, {
     method: "DELETE",
@@ -69,7 +70,7 @@ export async function deleteFact(id: string, userId = "moise") {
   return res.json();
 }
 
-export async function resolveFact(id: string, userId = "moise") {
+export async function resolveFact(id: string, userId = DEFAULT_USER_ID) {
   const res = await fetch("/memory/facts/resolve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

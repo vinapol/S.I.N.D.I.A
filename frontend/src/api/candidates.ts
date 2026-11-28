@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type RelationCandidate = {
   id: string;
   kind: "subset" | "instance" | "pair";
@@ -25,7 +26,7 @@ export type CandidatesPage = {
 export const CANDIDATES_PAGE_SIZE = 50;
 
 export async function listCandidates(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   statut: RelationCandidate["statut"] = "pending",
   opts: { limit?: number; offset?: number } = {},
 ): Promise<CandidatesPage> {
@@ -44,7 +45,7 @@ export async function listCandidates(
 export async function decideCandidate(
   id: string,
   accept: boolean,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ) {
   const action = accept ? "accept" : "reject";
   const res = await fetch(

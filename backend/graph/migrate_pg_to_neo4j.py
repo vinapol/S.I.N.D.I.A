@@ -17,6 +17,7 @@ import argparse
 from db import get_connection
 from graph import neo4j_store
 from graph.store import backend
+from core.identity import DEFAULT_USER_ID
 
 
 def lire_tables(conn, user_id: str) -> dict[str, list[dict]]:
@@ -108,7 +109,7 @@ def migrer(user_id: str, purge: bool = False) -> dict:
 
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
-    args.add_argument("--user", default="moise")
+    args.add_argument("--user", default=DEFAULT_USER_ID)
     args.add_argument("--purge", action="store_true")
     parsed = args.parse_args()
     print(migrer(parsed.user, parsed.purge))

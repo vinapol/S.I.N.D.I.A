@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type WorldPlan = {
   id: string;
   goal: string;
@@ -8,7 +9,7 @@ export type WorldPlan = {
 };
 
 export async function listWorldPlans(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   statut = "pending",
 ): Promise<{ ok: boolean; data?: WorldPlan[]; error?: string }> {
   const res = await fetch(
@@ -21,7 +22,7 @@ export async function listWorldPlans(
 export async function decideWorldPlan(
   id: string,
   accept: boolean,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{
   ok: boolean;
   error?: string;

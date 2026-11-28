@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from core.identity import DEFAULT_USER_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,11 +30,11 @@ JOBS = [
 def main() -> int:
     ok_n = 0
     for rid, tool, conds in JOBS:
-        out = fulfill("moise", rid, tool_name=tool, conditions=conds)
+        out = fulfill(DEFAULT_USER_ID, rid, tool_name=tool, conditions=conds)
         print(json.dumps({"tool": tool, **{k: out.get(k) for k in ("ok", "statut", "already", "error")}}, ensure_ascii=False))
         if out.get("ok"):
             ok_n += 1
-    inbox = rebuild_inbox(user_id="moise")
+    inbox = rebuild_inbox(user_id=DEFAULT_USER_ID)
     print(json.dumps({"inbox": inbox, "fulfilled_ok": ok_n, "total": len(JOBS)}, ensure_ascii=False))
     return 0 if ok_n == len(JOBS) else 1
 

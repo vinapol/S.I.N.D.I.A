@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _PATH = Path(__file__).resolve().parent.parent / "data" / "themes_metier.json"
 _VEILLE_PATH = Path(__file__).resolve().parent.parent / "data" / "veille_marche.json"
@@ -55,7 +56,7 @@ def themes_status() -> dict[str, Any]:
     }
 
 
-def apply_themes_to_exploration(user_id: str = "moise") -> dict[str, Any]:
+def apply_themes_to_exploration(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Pose les sujets d'errance métier (sans démarrer forcément la boucle)."""
     from exploration import engine as exploration_engine
 
@@ -65,7 +66,7 @@ def apply_themes_to_exploration(user_id: str = "moise") -> dict[str, Any]:
     return {"ok": True, "sujets": st.get("sujets"), "exploration": st}
 
 
-def apply_veille_to_exploration(user_id: str = "moise") -> dict[str, Any]:
+def apply_veille_to_exploration(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Sujets veille + enqueue des seeds URL (errance web bornée)."""
     del user_id  # signature homogène tools / API
     if not VEILLE_ACTIVE:

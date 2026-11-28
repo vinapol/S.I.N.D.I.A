@@ -1,4 +1,4 @@
-"""Tests generate_invoice_pdf — PDF + câblage registre / fast-path."""
+"""Tests generate_invoice_pdf — PDF archivé + câblage registre / fast-path."""
 
 from __future__ import annotations
 
@@ -11,48 +11,121 @@ from core.replies import prepare_args
 from core.route_task import route_task
 from input.parse_guard import fast_path
 from tools import registry
-from tools.generate_invoice import generate_invoice_pdf
+from tools.generate_invoice import (
+    _siren_luhn_ok,
+    _tva_intracom_fr,
+    generate_invoice_pdf,
+)
+
+
+def _patch_issuer(gi, monkeypatch, **over):
+    base = {
+        "name": "Test EI",
+        "address": "10 rue de Test, 75001 Paris",
+        "siren": "552100554",
+        "siret": "55210055400013",
+        "tva": "FRANCHISE_293B",
+        "email": "a@b.c",
+        "forme": "EI",
+    }
+    base.update(over)
+    monkeypatch.setattr(gi, "_issuer_defaults", lambda: dict(base))
+    monkeypatch.setattr(gi, "_lookup_entreprise", lambda _s: None)
+
+    # Isoler du registre Postgres (CI / machine locale)
+    import memory.invoices as inv
+
+    monkeypatch.setattr(inv, "number_exists", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        inv,
+        "allocate_invoice_number",
+        lambda user_id, when=None: f"FAC-TEST-{user_id[:4].upper()}-0001",
+    )
+    monkeypatch.setattr(
+        inv,
+        "register_invoice",
+        lambda user_id, payload: {
+            "ok": True,
+            "invoice_id": "00000000-0000-0000-0000-000000000001",
+            "invoice_number": payload.get("invoice_number"),
+            "data": {},
+        },
+    )
+
+
+def test_siren_luhn_and_tva():
+    assert _siren_luhn_ok("133023820")
+    assert _siren_luhn_ok("902445915")
+    assert not _siren_luhn_ok("123456789")
+    assert _tva_intracom_fr("902445915") == "FR51902445915"
 
 
 def test_generate_invoice_pdf_writes_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("MEDIA_PATH", str(tmp_path))
-    # Rebind module-level MEDIA_ROOT
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
     monkeypatch.setattr(gi, "_DEFAULT_TJM", 200.0)
+    _patch_issuer(gi, monkeypatch)
 
     out = generate_invoice_pdf(
         "moise",
         client_name="ACME SAS",
-        client_siren="123456789",
+        client_siren="552100554",
+        client_address="1 avenue Client, 69001 Lyon",
         days=3,
-        description="Dev web",
+        description="Développement application web React et API REST",
         invoice_number="FAC-TEST-001",
-        force=True,  # SIREN émetteur souvent absent en CI
     )
     assert out["ok"] is True
     assert out["invoice_number"] == "FAC-TEST-001"
+    assert out["archived"] is True
+    assert out["immutable"] is True
+    assert out["sha256"]
     assert out["total_ht"] == pytest.approx(600.0)
-    assert out["total_ttc"] == pytest.approx(720.0)
+    assert out["total_ttc"] == pytest.approx(600.0)  # franchise 293B
     path = Path(out["path"])
     assert path.is_file()
+    assert "archive" in path.parts
     assert path.stat().st_size > 500
-    assert out["media_uri"].startswith("/media/invoices/moise/")
+    assert out["media_uri"].startswith("/media/invoices/moise/archive/")
     assert path.read_bytes()[:4] == b"%PDF"
+    assert path.with_suffix(".pdf.sha256.json").is_file()
+
+
+def test_archive_is_immutable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import tools.generate_invoice as gi
+
+    monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
+    _patch_issuer(gi, monkeypatch)
+    kwargs = dict(
+        client_name="ACME",
+        client_siren="552100554",
+        client_address="1 rue A, 75001 Paris",
+        description="Audit technique infrastructure cloud et CI/CD",
+        days=1,
+        invoice_number="FAC-IMMUT-1",
+    )
+    first = generate_invoice_pdf("moise", **kwargs)
+    assert first["ok"] is True
+    second = generate_invoice_pdf("moise", **kwargs)
+    assert second["ok"] is False
+    assert second.get("blocked") is True
 
 
 def test_generate_invoice_pdf_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
+    _patch_issuer(gi, monkeypatch, tva="")  # assujetti → TVA 20 % sur lignes
     out = generate_invoice_pdf(
         "moise",
         client_name="Client X",
-        client_siren="987654321",
+        client_siren="552100554",
+        client_address="2 rue B, 33000 Bordeaux",
         lines=[
             {
-                "description": "Audit",
+                "description": "Audit sécurité applicative et plan de remédiation",
                 "quantity": 2,
                 "unit_price_ht": 150,
                 "tva_rate": 20,
@@ -108,32 +181,38 @@ def test_generate_blocked_without_siren(tmp_path: Path, monkeypatch: pytest.Monk
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
-    monkeypatch.setattr(gi, "_issuer_defaults", lambda: {
-        "name": "Test",
-        "address": "Paris",
-        "siren": "",
-        "siret": "",
-        "tva": "",
-        "email": "a@b.c",
-        "forme": "EI",
-    })
+    _patch_issuer(gi, monkeypatch, siren="", siret="", address="Paris")
     out = generate_invoice_pdf("moise", client_name="ACME", days=1, force=False)
     assert out["ok"] is False
     assert out.get("blocked") is True
 
 
-def test_generate_force_bypasses_checklist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_generate_blocked_invalid_client_siren(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
-    monkeypatch.setattr(gi, "_issuer_defaults", lambda: {
-        "name": "Test",
-        "address": "Paris",
-        "siren": "",
-        "siret": "",
-        "tva": "",
-        "email": "a@b.c",
-        "forme": "EI",
-    })
+    _patch_issuer(gi, monkeypatch)
+    out = generate_invoice_pdf(
+        "moise",
+        client_name="ACME",
+        client_siren="123456789",
+        client_address="1 rue A, 75001 Paris",
+        description="Développement module facturation et tests associés",
+        days=1,
+        force=False,
+    )
+    assert out["ok"] is False
+    assert any("SIREN client invalide" in w for w in (out.get("blocking") or []))
+
+
+def test_generate_force_bypasses_checklist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import tools.generate_invoice as gi
+
+    monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
+    _patch_issuer(gi, monkeypatch, siren="", siret="", address="Paris", tva="")
     out = generate_invoice_pdf("moise", client_name="ACME", days=1, force=True)
     assert out["ok"] is True

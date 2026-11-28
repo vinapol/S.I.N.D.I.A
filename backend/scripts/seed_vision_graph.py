@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
@@ -24,7 +25,7 @@ from tools.inference_tools import (
     assert_subset,
 )
 
-USER = "moise"
+USER = DEFAULT_USER_ID
 
 # child ⊆ parent — taxonomie large pour borner moondream + priors
 SUBSETS: list[tuple[str, str]] = [

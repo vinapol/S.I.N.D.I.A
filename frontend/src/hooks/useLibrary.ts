@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listDocuments, listSessions } from "../api/index";
 import type { DocumentSummary } from "../api/documents";
 import type { SessionSummary } from "../api/sessions";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export function useLibrary(projectId: string | null = null) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -10,7 +11,7 @@ export function useLibrary(projectId: string | null = null) {
   const refresh = useCallback(async () => {
     try {
       const [s, d] = await Promise.all([
-        listSessions("moise", { projectId }),
+        listSessions(DEFAULT_USER_ID, { projectId }),
         listDocuments(),
       ]);
       if (s.ok && s.data) setSessions(s.data);

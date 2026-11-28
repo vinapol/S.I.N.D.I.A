@@ -17,4 +17,8 @@ export {
   type HandsSample,
   type Landmark,
 } from "./gestures";
-export { useHandTracker, type HandTrackerStatus } from "./useHandTracker";
+export {
+  formatTrackerError,
+  useHandTracker,
+  type HandTrackerStatus,
+} from "./useHandTracker";

@@ -12,6 +12,7 @@ import json
 import os
 import re
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 ACTIVE = os.getenv("SLACK_CODEUR_PIPELINE", "0").strip().lower() in {
     "1",
@@ -148,7 +149,7 @@ def texer_opportunity_url(opportunity_id: str, *, preferred: str | None = None) 
 def _mcp(tool: str, arguments: dict | None = None) -> dict[str, Any]:
     from tools.mcp_client import mcp_call
 
-    return mcp_call("moise", MCP_SERVER, tool, arguments or {})
+    return mcp_call(DEFAULT_USER_ID, MCP_SERVER, tool, arguments or {})
 
 
 def _parse_structured(out: dict[str, Any]) -> Any:
@@ -310,7 +311,7 @@ def _notify(title: str, body: str, *, ref: str | None = None) -> None:
         state = _load_state()
         _push_alert(state, channel="codeur", title=title, body=body, ref=ref)
         _save_state(state)
-        _event_for_user("moise", f"[codeur] {title} — {body[:160]}", "codeur")
+        _event_for_user(DEFAULT_USER_ID, f"[codeur] {title} — {body[:160]}", "codeur")
     except Exception:
         pass
 
@@ -445,7 +446,7 @@ def _plan_reply(texer_url: str, title: str) -> None:
         from tools.notify import ensure_world_plan
 
         goal = f"Répondre pitch Codeur (Texer) : {title[:80]} — {texer_url}"
-        ensure_world_plan("moise", goal=goal)
+        ensure_world_plan(DEFAULT_USER_ID, goal=goal)
     except Exception:
         pass
 

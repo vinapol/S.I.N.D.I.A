@@ -11,6 +11,7 @@ from typing import Any
 
 from tools.registry import TOOL_FUNCS, TOOL_META, list_tools
 from world.tool_request import list_requests, propose_request, slugify
+from core.identity import DEFAULT_USER_ID
 
 # Plafonds anti-bruit
 MAX_QUERIES = 6
@@ -212,7 +213,7 @@ def extract_candidates(
 
 
 def explore_tool_needs(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     queries: list[str] | None = None,
     max_propose: int = MAX_PROPOSE,

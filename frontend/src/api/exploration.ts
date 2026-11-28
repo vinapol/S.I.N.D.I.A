@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type WebLinkEntry = {
   url: string;
   statut: string;
@@ -235,7 +236,7 @@ export async function createProject(body: {
   const res = await fetch("/assist/projects", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_id: "moise", ...body }),
+    body: JSON.stringify({ user_id: DEFAULT_USER_ID, ...body }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

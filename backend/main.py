@@ -58,6 +58,7 @@ from tools.mcp_client import DEFAULT_TIMEOUT, mcp_delete, mcp_probe, mcp_save, m
 from tools.sysmon import system_snapshot
 
 
+from core.identity import DEFAULT_USER_ID
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     try:
@@ -172,7 +173,7 @@ async def _unhandled_exception(request: Request, exc: Exception):
 
 class ChatRequest(BaseModel):
     message: str
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     session_id: str = Field(default="default")
     voice: bool = Field(default=False, description="Synthétiser la réponse (Pocket TTS)")
     project_id: str | None = Field(
@@ -187,7 +188,7 @@ class TTSRequest(BaseModel):
 
 
 class SessionCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     title: str | None = None
     project_id: str | None = None
 
@@ -199,7 +200,7 @@ class SessionUpdate(BaseModel):
 
 
 class FactCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     content: str
     tags: list[str] = Field(default_factory=list)
     source: str = Field(default="user", description="user|doc|web|mcp|capteur|inference")
@@ -209,7 +210,7 @@ class FactCreate(BaseModel):
 
 
 class FactUpdate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     content: str
     tags: list[str] | None = None
     valid_until: datetime | None = None
@@ -217,20 +218,20 @@ class FactUpdate(BaseModel):
 
 
 class SubsetCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     child: str
     parent: str
 
 
 class InstanceCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     element: str
     set_name: str
     media_uri: str | None = None
 
 
 class SetOpCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     result: str
     op: str
     left: str
@@ -238,14 +239,14 @@ class SetOpCreate(BaseModel):
 
 
 class DeclCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     name: str
     domain: str
     codomain: str
 
 
 class PairCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     rel_name: str
     left_el: str
     right_el: str
@@ -280,7 +281,7 @@ def health():
 
 
 class AuthLoginBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     password: str
 
 
@@ -371,7 +372,7 @@ def auth_me(request: Request):
     from auth.users import get_user
 
     if not AUTH_ENABLED:
-        return {"ok": True, "auth_disabled": True, "user_id": "moise"}
+        return {"ok": True, "auth_disabled": True, "user_id": DEFAULT_USER_ID}
     payload = resolve_user(request)
     if not payload:
         raise HTTPException(status_code=401, detail="non authentifié")
@@ -563,7 +564,7 @@ def tts_audio(filename: str):
 
 
 class FileWriteBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     path: str
     content: str
     append: bool = False
@@ -583,7 +584,7 @@ def files_write(body: FileWriteBody):
 
 
 class FileReadBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     path: str
     max_chars: int = 0
 
@@ -600,7 +601,7 @@ def files_read(body: FileReadBody):
 
 
 class FileListBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     path: str | None = None
     max_entries: int = 400
     max_depth: int = 6
@@ -642,7 +643,7 @@ def llm_runtime_mode(body: LlmModeBody):
 
 
 class CodeChatBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     session_id: str = Field(default="default")
     message: str
     path: str | None = None
@@ -666,7 +667,7 @@ def code_chat_endpoint(body: CodeChatBody):
 
 @app.get("/code/chat/history")
 def code_chat_history(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     session_id: str = "default",
     limit: int = 200,
 ):
@@ -684,7 +685,7 @@ def assist_themes():
 
 
 @app.post("/assist/themes/apply")
-def assist_themes_apply(user_id: str = "moise"):
+def assist_themes_apply(user_id: str = DEFAULT_USER_ID):
     """Applique les sujets d'errance métier au moteur d'exploration."""
     from session.themes import apply_themes_to_exploration
 
@@ -692,7 +693,7 @@ def assist_themes_apply(user_id: str = "moise"):
 
 
 @app.get("/assist/daily/status")
-def assist_daily_status(user_id: str = "moise"):
+def assist_daily_status(user_id: str = DEFAULT_USER_ID):
     """État du pack d'objectifs quotidiens (business + self-improve + veille)."""
     from world.daily_objectives import status as daily_status
 
@@ -700,7 +701,7 @@ def assist_daily_status(user_id: str = "moise"):
 
 
 @app.post("/assist/daily/ensure")
-def assist_daily_ensure(user_id: str = "moise", force: bool = False):
+def assist_daily_ensure(user_id: str = DEFAULT_USER_ID, force: bool = False):
     """Seed idempotent du pack du jour (+ veille marché si active)."""
     from world.daily_objectives import ensure_daily_objectives
 
@@ -708,7 +709,7 @@ def assist_daily_ensure(user_id: str = "moise", force: bool = False):
 
 
 @app.post("/assist/veille/apply")
-def assist_veille_apply(user_id: str = "moise"):
+def assist_veille_apply(user_id: str = DEFAULT_USER_ID):
     """Sujets + seeds URL de veille marché Techer → exploration web."""
     from session.themes import apply_veille_to_exploration
 
@@ -716,7 +717,7 @@ def assist_veille_apply(user_id: str = "moise"):
 
 
 @app.get("/assist/briefing/status")
-def assist_briefing_status(user_id: str = "moise"):
+def assist_briefing_status(user_id: str = DEFAULT_USER_ID):
     """Dernier briefing proactif (toast / TTS / pending chat)."""
     from world.briefing import status as briefing_status
 
@@ -724,7 +725,7 @@ def assist_briefing_status(user_id: str = "moise"):
 
 
 @app.post("/assist/briefing/announce")
-def assist_briefing_announce(user_id: str = "moise", force: bool = False):
+def assist_briefing_announce(user_id: str = DEFAULT_USER_ID, force: bool = False):
     """Rejoue le briefing du pack quotidien (toast + TTS)."""
     from world.briefing import announce_daily_pack
     from world.daily_objectives import pack_goals_for, self_improve_goal_for, status as daily_status
@@ -741,7 +742,7 @@ def assist_briefing_announce(user_id: str = "moise", force: bool = False):
 
 
 class MailSendBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     to: str | None = None
     subject: str | None = None
     body: str | None = None
@@ -768,14 +769,14 @@ def assist_mail_send(body: MailSendBody):
 
 
 @app.get("/assist/mail/threads")
-def assist_mail_threads(user_id: str = "moise", statut: str | None = None, limit: int = 30):
+def assist_mail_threads(user_id: str = DEFAULT_USER_ID, statut: str | None = None, limit: int = 30):
     from memory.mail_threads import list_threads
 
     return list_threads(user_id, statut=statut, limit=limit)
 
 
 @app.get("/assist/mail/relances")
-def assist_mail_relances(user_id: str = "moise", limit: int = 20):
+def assist_mail_relances(user_id: str = DEFAULT_USER_ID, limit: int = 20):
     """Relances dues selon l'horloge propre (SINDIA_NOW / maintenant)."""
     from memory.mail_threads import due_relances
 
@@ -783,7 +784,7 @@ def assist_mail_relances(user_id: str = "moise", limit: int = 20):
 
 
 @app.post("/assist/mail/sync")
-def assist_mail_sync(user_id: str = "moise"):
+def assist_mail_sync(user_id: str = DEFAULT_USER_ID):
     """Détecte les réponses Gmail sur les fils suivis → statut replied."""
     from memory.mail_threads import sync_replies
 
@@ -791,7 +792,7 @@ def assist_mail_sync(user_id: str = "moise"):
 
 
 class MailThreadAction(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     days: int = 2
 
 
@@ -803,7 +804,7 @@ def assist_mail_snooze(thread_id: str, body: MailThreadAction):
 
 
 @app.post("/assist/mail/threads/{thread_id}/close")
-def assist_mail_close(thread_id: str, user_id: str = "moise"):
+def assist_mail_close(thread_id: str, user_id: str = DEFAULT_USER_ID):
     from memory.mail_threads import close_thread
 
     return close_thread(user_id, thread_id)
@@ -846,7 +847,7 @@ def assist_codeur_suivi_close(
 
 @app.post("/assist/mail/triage/run")
 def assist_mail_triage_run(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     force: bool = True,
     train: bool = False,
     limit: int | None = None,
@@ -872,7 +873,7 @@ def assist_mail_triage_run(
 
 @app.post("/assist/mail/triage/train-full")
 def assist_mail_triage_train_full(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     limit: int | None = None,
     query: str | None = None,
 ):
@@ -886,7 +887,7 @@ def assist_mail_triage_train_full(
 
 
 @app.get("/assist/mail/triage")
-def assist_mail_triage_list(user_id: str = "moise", limit: int = 200):
+def assist_mail_triage_list(user_id: str = DEFAULT_USER_ID, limit: int = 200):
     from session.mail_triage import list_pending
 
     try:
@@ -896,7 +897,7 @@ def assist_mail_triage_list(user_id: str = "moise", limit: int = 200):
 
 
 class MailTriageGuessBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     guess: str  # promo | utile | incertain
 
 
@@ -908,14 +909,14 @@ def assist_mail_triage_guess(item_id: str, body: MailTriageGuessBody):
 
 
 @app.get("/assist/mail/triage/brief")
-def assist_mail_triage_brief(user_id: str = "moise"):
+def assist_mail_triage_brief(user_id: str = DEFAULT_USER_ID):
     from session.mail_triage import brief
 
     return {"ok": True, **brief(user_id)}
 
 
 @app.post("/assist/mail/triage/apply")
-def assist_mail_triage_apply(user_id: str = "moise"):
+def assist_mail_triage_apply(user_id: str = DEFAULT_USER_ID):
     """Valide le triage pending → archive pubs + label utiles."""
     from session.mail_triage import apply_pending
 
@@ -923,7 +924,7 @@ def assist_mail_triage_apply(user_id: str = "moise"):
 
 
 @app.post("/assist/mail/triage/learn")
-def assist_mail_triage_learn(user_id: str = "moise"):
+def assist_mail_triage_learn(user_id: str = DEFAULT_USER_ID):
     """Apprend les poids depuis les guesses — sans modifier Gmail."""
     from session.mail_triage import learn_pending
 
@@ -931,7 +932,7 @@ def assist_mail_triage_learn(user_id: str = "moise"):
 
 
 @app.post("/assist/mail/triage/purge-noise")
-def assist_mail_triage_purge_noise(user_id: str = "moise"):
+def assist_mail_triage_purge_noise(user_id: str = DEFAULT_USER_ID):
     """Retire les ∈ promo/utile/incertain dont l'élément est du bruit lexical."""
     from world.mail_learn import purge_noise_weights
 
@@ -939,7 +940,7 @@ def assist_mail_triage_purge_noise(user_id: str = "moise"):
 
 
 @app.post("/assist/mail/triage/reject")
-def assist_mail_triage_reject(user_id: str = "moise"):
+def assist_mail_triage_reject(user_id: str = DEFAULT_USER_ID):
     from session.mail_triage import reject_pending
 
     return reject_pending(user_id)
@@ -949,7 +950,7 @@ def assist_mail_triage_reject(user_id: str = "moise"):
 
 
 class ProjectBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     name: str
     kind: str = "code"  # pro | code
     description: str | None = None
@@ -966,7 +967,7 @@ class ProjectBody(BaseModel):
 
 
 @app.get("/assist/projects")
-def assist_projects_list(user_id: str = "moise"):
+def assist_projects_list(user_id: str = DEFAULT_USER_ID):
     from session.projects import default_sindia_project, list_projects
 
     default_sindia_project(user_id)
@@ -997,7 +998,7 @@ def assist_projects_create(body: ProjectBody):
 
 @app.post("/assist/projects/deactivate")
 @app.post("/assist/projects/clear")
-def assist_projects_clear(user_id: str = "moise"):
+def assist_projects_clear(user_id: str = DEFAULT_USER_ID):
     """Désélectionne le projet actif → historique de base.
 
     Deux chemins (deactivate + clear) : évite le 405 quand
@@ -1009,21 +1010,21 @@ def assist_projects_clear(user_id: str = "moise"):
 
 
 @app.post("/assist/projects/{project_id}/activate")
-def assist_projects_activate(project_id: str, user_id: str = "moise"):
+def assist_projects_activate(project_id: str, user_id: str = DEFAULT_USER_ID):
     from session.projects import activate_project
 
     return activate_project(user_id, project_id)
 
 
 @app.delete("/assist/projects/{project_id}")
-def assist_projects_delete(project_id: str, user_id: str = "moise"):
+def assist_projects_delete(project_id: str, user_id: str = DEFAULT_USER_ID):
     from session.projects import delete_project
 
     return delete_project(user_id, project_id)
 
 
 class CodeApplyBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     path: str | None = None
     content: str | None = None
     message: str = ""
@@ -1049,35 +1050,35 @@ def assist_code_compose(body: CodeApplyBody):
 
 
 @app.post("/assist/code/compose/retry")
-def assist_code_compose_retry(user_id: str = "moise"):
+def assist_code_compose_retry(user_id: str = DEFAULT_USER_ID):
     from session.code_compose import retry_compose_after_tests
 
     return retry_compose_after_tests(user_id)
 
 
 @app.post("/assist/code/apply-test")
-def assist_code_apply_test(user_id: str = "moise"):
+def assist_code_apply_test(user_id: str = DEFAULT_USER_ID):
     from session.code_compose import apply_and_test
 
     return apply_and_test(user_id)
 
 
 @app.post("/assist/code/apply")
-def assist_code_apply(user_id: str = "moise"):
+def assist_code_apply(user_id: str = DEFAULT_USER_ID):
     from session.code_edit import apply_pending
 
     return apply_pending(user_id)
 
 
 @app.post("/assist/code/discard")
-def assist_code_discard(user_id: str = "moise"):
+def assist_code_discard(user_id: str = DEFAULT_USER_ID):
     from session.code_edit import discard_pending
 
     return discard_pending(user_id)
 
 
 @app.post("/assist/code/test")
-def assist_code_test(user_id: str = "moise"):
+def assist_code_test(user_id: str = DEFAULT_USER_ID):
     from session.code_edit import run_project_tests
 
     return run_project_tests(user_id)
@@ -1088,7 +1089,7 @@ def assist_code_test(user_id: str = "moise"):
 
 @app.get("/assist/tools/requests")
 def assist_tool_requests_list(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     statut: str = "pending",
     limit: int = 30,
 ):
@@ -1098,7 +1099,7 @@ def assist_tool_requests_list(
 
 
 class ToolRequestCreate(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     intent: str
     why: str = ""
     name_hint: str | None = None
@@ -1123,7 +1124,7 @@ def assist_tool_requests_create(body: ToolRequestCreate):
 
 
 class ToolRequestDecide(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     accept: bool
 
 
@@ -1135,7 +1136,7 @@ def assist_tool_requests_decide(request_id: str, body: ToolRequestDecide):
 
 
 class ToolRequestFulfill(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     tool_name: str
     conditions: list[str] | None = None
 
@@ -1153,14 +1154,14 @@ def assist_tool_requests_fulfill(request_id: str, body: ToolRequestFulfill):
 
 
 @app.get("/assist/tools/requests/{request_id}/spec")
-def assist_tool_requests_spec(request_id: str, user_id: str = "moise"):
+def assist_tool_requests_spec(request_id: str, user_id: str = DEFAULT_USER_ID):
     from world.tool_request import read_spec_markdown
 
     return read_spec_markdown(user_id, request_id)
 
 
 @app.post("/assist/tools/inbox/rebuild")
-def assist_tools_inbox_rebuild(user_id: str = "moise"):
+def assist_tools_inbox_rebuild(user_id: str = DEFAULT_USER_ID):
     """Régénère ``tool_requests/PENDING.md`` depuis la file PG."""
     from world.tool_request import rebuild_inbox
 
@@ -1169,7 +1170,7 @@ def assist_tools_inbox_rebuild(user_id: str = "moise"):
 
 
 class ToolExploreBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     max_propose: int = 6
     dry_run: bool = False
     queries: list[str] | None = None
@@ -1225,7 +1226,7 @@ class GitCloneBody(BaseModel):
     provider: str
     clone_url: str
     name: str | None = None
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     default_branch: str = "main"
     activate: bool = True
 
@@ -1245,7 +1246,7 @@ def assist_git_clone(body: GitCloneBody):
 
 
 class GitPRBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     branch: str
     title: str
     body: str = ""
@@ -1279,14 +1280,14 @@ def assist_git_pr(body: GitPRBody):
 
 
 @app.post("/exploration/challenges/derive")
-def exploration_derive(user_id: str = "moise", limit: int = 5):
+def exploration_derive(user_id: str = DEFAULT_USER_ID, limit: int = 5):
     from exploration.derived_challenges import derive_from_project
 
     return derive_from_project(user_id, limit=limit)
 
 
 @app.get("/exploration/bench")
-def exploration_bench(user_id: str = "moise"):
+def exploration_bench(user_id: str = DEFAULT_USER_ID):
     from exploration.derived_challenges import run_bench
 
     return run_bench(user_id)
@@ -1307,7 +1308,7 @@ def tools_list():
 class RunPythonBody(BaseModel):
     code: str = ""
     path: str | None = None
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     timeout_s: float | None = None
 
 
@@ -1318,7 +1319,7 @@ def tools_run_python(body: RunPythonBody):
     from tools.run_python import run_python
 
     return run_python(
-        body.user_id or "moise",
+        body.user_id or DEFAULT_USER_ID,
         code=body.code or None,
         path=body.path,
         timeout_s=body.timeout_s,
@@ -1326,7 +1327,7 @@ def tools_run_python(body: RunPythonBody):
 
 
 class CadMakeBoxBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     name: str | None = None
     sx: float = 40.0
     sy: float = 25.0
@@ -1334,7 +1335,7 @@ class CadMakeBoxBody(BaseModel):
 
 
 class CadMakeBracketBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     name: str | None = None
     width: float = 40.0
     depth: float = 25.0
@@ -1435,7 +1436,7 @@ def cad_mesh_file_http(mesh_id: str):
 
 
 class CadAtelierNewBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     name: str | None = None
     kind: str = "box"
     sx: float | None = None
@@ -1454,7 +1455,7 @@ class CadAtelierNewBody(BaseModel):
 
 
 class CadAtelierOpBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     part_id: str | None = None
     mesh_id: str | None = None
     op: str
@@ -1479,20 +1480,20 @@ class CadAtelierOpBody(BaseModel):
 
 
 class CadAtelierSetOpsBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     part_id: str
     ops: list[dict] | None = None
     keep: int | None = None
 
 
 class CadAtelierExportBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     part_id: str | None = None
     mesh_id: str | None = None
 
 
 class CadAtelierUndoBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     part_id: str | None = None
     mesh_id: str | None = None
 
@@ -1501,7 +1502,7 @@ class CadAtelierConsigneBody(BaseModel):
     """Consigne FR libre → LLM parseur CAD → exécution atelier (pas de fast_path)."""
 
     message: str
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     part_id: str | None = None
     face: str | None = None
     name: str | None = None
@@ -1737,7 +1738,7 @@ def system_status():
 
 @app.get("/sessions")
 def sessions_list(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     project_id: str | None = None,
     scope: str = "base",
 ):
@@ -1783,7 +1784,7 @@ def sessions_delete(session_id: str):
 @app.post("/documents/upload")
 async def documents_upload(
     file: UploadFile = File(...),
-    user_id: str = Form(default="moise"),
+    user_id: str = Form(default=DEFAULT_USER_ID),
     title: str | None = Form(default=None),
     ingest: bool = Form(default=True),
 ):
@@ -1818,7 +1819,7 @@ async def documents_upload(
 
 
 @app.post("/documents/{document_id}/ingest")
-def documents_ingest(document_id: str, user_id: str = "moise"):
+def documents_ingest(document_id: str, user_id: str = DEFAULT_USER_ID):
     doc = read_document(user_id=user_id, document_id=document_id)
     if not doc.get("ok"):
         return doc
@@ -1838,7 +1839,7 @@ def documents_ingest(document_id: str, user_id: str = "moise"):
 class MemoryIngestRequest(BaseModel):
     text: str
     source: str = Field(default="doc")
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     title: str | None = None
     tags: list[str] | None = None
     max_faits: int = Field(default=200)
@@ -1905,7 +1906,7 @@ def exploration_stop_api():
 
 
 @app.post("/exploration/step")
-def exploration_step_api(user_id: str = "moise"):
+def exploration_step_api(user_id: str = DEFAULT_USER_ID):
     from exploration import engine as exploration_engine
     return exploration_engine.step(user_id=user_id)
 
@@ -1919,7 +1920,7 @@ def exploration_add_links(req: ExplorationLinksRequest):
 
 
 @app.post("/exploration/step-web")
-def exploration_step_web_api(user_id: str = "moise"):
+def exploration_step_web_api(user_id: str = DEFAULT_USER_ID):
     from exploration import engine as exploration_engine
     return exploration_engine.step_web(user_id=user_id)
 
@@ -1935,7 +1936,7 @@ def exploration_reset_api():
 # ---------------------------------------------------------------------------
 
 @app.get("/exploration/challenges")
-def exploration_challenges_status_api(user_id: str = "moise"):
+def exploration_challenges_status_api(user_id: str = DEFAULT_USER_ID):
     """Retourne l'état du Niveau 2 (liste challenges + stats snippets)."""
     from exploration import engine as exploration_engine
     return exploration_engine.challenges_status(user_id=user_id)
@@ -1963,7 +1964,7 @@ def exploration_challenges_reset_api():
 
 
 @app.post("/exploration/challenges/step")
-def exploration_challenges_step_api(user_id: str = "moise"):
+def exploration_challenges_step_api(user_id: str = DEFAULT_USER_ID):
     """Résout un challenge immédiatement : génère → exécute → stocke (isolé)."""
     from exploration import engine as exploration_engine
     return exploration_engine.step_challenge_isolated(user_id=user_id)
@@ -1971,7 +1972,7 @@ def exploration_challenges_step_api(user_id: str = "moise"):
 
 @app.get("/exploration/snippets")
 def exploration_snippets_list_api(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     sujet: str | None = None,
     verdict: str | None = "passed",
     langage: str | None = None,
@@ -1985,7 +1986,7 @@ def exploration_snippets_list_api(
 
 
 @app.get("/exploration/compose")
-def exploration_compose_status(user_id: str = "moise"):
+def exploration_compose_status(user_id: str = DEFAULT_USER_ID):
     """État causalité d'assemblage A⊕B⇒C."""
     from exploration import compose_causal
 
@@ -1994,7 +1995,7 @@ def exploration_compose_status(user_id: str = "moise"):
 
 @app.get("/exploration/compose/recipes")
 def exploration_compose_recipes(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     statut: str | None = "accepted",
     limit: int = 30,
 ):
@@ -2005,7 +2006,7 @@ def exploration_compose_recipes(
 
 
 @app.post("/exploration/compose/step")
-def exploration_compose_step(user_id: str = "moise"):
+def exploration_compose_step(user_id: str = DEFAULT_USER_ID):
     """Un essai A⊕B⇒C isolé (LLM + sandbox)."""
     from exploration import compose_causal
 
@@ -2013,7 +2014,7 @@ def exploration_compose_step(user_id: str = "moise"):
 
 
 @app.post("/exploration/challenges/retry/{challenge_id}")
-def exploration_challenges_retry_api(challenge_id: str, user_id: str = "moise"):
+def exploration_challenges_retry_api(challenge_id: str, user_id: str = DEFAULT_USER_ID):
     """Relance manuellement un challenge spécifique (par son UUID builtins)."""
     from exploration.code_challenges import get_all_challenges
     from exploration import engine as exploration_engine
@@ -2036,18 +2037,32 @@ def exploration_challenges_retry_api(challenge_id: str, user_id: str = "moise"):
     )
 
 
+@app.get("/invoices")
+def invoices_list(user_id: str = DEFAULT_USER_ID, client: str | None = None, limit: int = 50):
+    from memory.invoices import list_invoices
+
+    return list_invoices(user_id=user_id, client=client, limit=limit)
+
+
+@app.get("/invoices/{invoice_number}")
+def invoices_get(invoice_number: str, user_id: str = DEFAULT_USER_ID):
+    from memory.invoices import get_invoice
+
+    return get_invoice(user_id=user_id, invoice_number=invoice_number)
+
+
 @app.get("/documents")
-def documents_list(user_id: str = "moise"):
+def documents_list(user_id: str = DEFAULT_USER_ID):
     return list_documents(user_id=user_id)
 
 
 @app.get("/documents/{document_id}")
-def documents_get(document_id: str, user_id: str = "moise"):
+def documents_get(document_id: str, user_id: str = DEFAULT_USER_ID):
     return read_document(user_id=user_id, document_id=document_id)
 
 
 @app.api_route("/documents/{document_id}/file", methods=["GET", "HEAD"])
-def documents_file(document_id: str, user_id: str = "moise"):
+def documents_file(document_id: str, user_id: str = DEFAULT_USER_ID):
     resolved = resolve_document_path(user_id=user_id, document_id=document_id)
     if not resolved.get("ok"):
         raise HTTPException(status_code=404, detail=resolved.get("error", "introuvable"))
@@ -2069,13 +2084,13 @@ def documents_file(document_id: str, user_id: str = "moise"):
 
 
 @app.delete("/documents/{document_id}")
-def documents_delete(document_id: str, user_id: str = "moise"):
+def documents_delete(document_id: str, user_id: str = DEFAULT_USER_ID):
     return delete_document(user_id=user_id, document_id=document_id)
 
 
 @app.get("/memory/facts")
 def memory_facts_list(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     include_expired: bool = False,
     conflit: bool | None = None,
     provenance: str | None = None,
@@ -2118,12 +2133,12 @@ def memory_facts_update(fact_id: str, body: FactUpdate):
 
 
 @app.delete("/memory/facts/{fact_id}")
-def memory_facts_delete(fact_id: str, user_id: str = "moise"):
+def memory_facts_delete(fact_id: str, user_id: str = DEFAULT_USER_ID):
     return delete_fact_row(user_id=user_id, fact_id=fact_id)
 
 
 class FactResolve(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     fact_id: str
 
 
@@ -2135,7 +2150,7 @@ def memory_facts_resolve(body: FactResolve):
 
 @app.get("/memory/candidates")
 def memory_candidates_list(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     statut: str = "pending",
     limit: int = 50,
     offset: int = 0,
@@ -2147,13 +2162,13 @@ def memory_candidates_list(
 
 
 @app.post("/memory/candidates/{candidate_id}/accept")
-def memory_candidates_accept(candidate_id: str, user_id: str = "moise"):
+def memory_candidates_accept(candidate_id: str, user_id: str = DEFAULT_USER_ID):
     """Valide une candidate : écrit la relation dans le graphe."""
     return decide_candidate(user_id=user_id, candidate_id=candidate_id, accept=True)
 
 
 @app.post("/memory/candidates/{candidate_id}/reject")
-def memory_candidates_reject(candidate_id: str, user_id: str = "moise"):
+def memory_candidates_reject(candidate_id: str, user_id: str = DEFAULT_USER_ID):
     """Rejette une candidate : archivée, rien n'est écrit dans le graphe."""
     return decide_candidate(user_id=user_id, candidate_id=candidate_id, accept=False)
 
@@ -2170,7 +2185,7 @@ def memory_auto_accept_status():
 
 
 @app.post("/memory/auto-accept/sweep")
-def memory_auto_accept_sweep(user_id: str = "moise", limit: int = 50):
+def memory_auto_accept_sweep(user_id: str = DEFAULT_USER_ID, limit: int = 50):
     """Balaye les pending éligibles (support / taux / source)."""
     from memory import auto_accept
 
@@ -2179,7 +2194,7 @@ def memory_auto_accept_sweep(user_id: str = "moise", limit: int = 50):
 
 @app.get("/memory/auto-accept/log")
 def memory_auto_accept_log(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     kind: str = "relation",
     limit: int = 50,
 ):
@@ -2193,7 +2208,7 @@ def memory_auto_accept_log(
 
 
 class ConsolidationStart(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     interval_s: int | None = Field(default=None, ge=30)
 
 
@@ -2216,13 +2231,13 @@ def consolidation_stop_api():
 
 
 @app.post("/memory/consolidation/step")
-def consolidation_step_api(user_id: str = "moise"):
+def consolidation_step_api(user_id: str = DEFAULT_USER_ID):
     return consolidation_engine.step(user_id=user_id)
 
 
 @app.get("/memory/consolidation/proposals")
 def consolidation_proposals_list(
-    user_id: str = "moise", statut: str = "pending", limit: int = 50
+    user_id: str = DEFAULT_USER_ID, statut: str = "pending", limit: int = 50
 ):
     return consolidation_engine.list_proposals(
         user_id=user_id, statut=statut, limit=limit
@@ -2230,14 +2245,14 @@ def consolidation_proposals_list(
 
 
 @app.post("/memory/consolidation/proposals/{proposal_id}/accept")
-def consolidation_proposal_accept(proposal_id: str, user_id: str = "moise"):
+def consolidation_proposal_accept(proposal_id: str, user_id: str = DEFAULT_USER_ID):
     return consolidation_engine.decide_proposal(
         user_id=user_id, proposal_id=proposal_id, accept=True
     )
 
 
 @app.post("/memory/consolidation/proposals/{proposal_id}/reject")
-def consolidation_proposal_reject(proposal_id: str, user_id: str = "moise"):
+def consolidation_proposal_reject(proposal_id: str, user_id: str = DEFAULT_USER_ID):
     return consolidation_engine.decide_proposal(
         user_id=user_id, proposal_id=proposal_id, accept=False
     )
@@ -2247,7 +2262,7 @@ def consolidation_proposal_reject(proposal_id: str, user_id: str = "moise"):
 
 
 class MemoryPurgeBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     dry_run: bool = Field(default=True)
 
 
@@ -2260,7 +2275,7 @@ def memory_graph_schema():
 
 
 @app.get("/memory/purge/preview")
-def memory_purge_preview(user_id: str = "moise"):
+def memory_purge_preview(user_id: str = DEFAULT_USER_ID):
     from memory.purge import preview as purge_preview
 
     return purge_preview(user_id)
@@ -2275,12 +2290,12 @@ def memory_purge_run(body: MemoryPurgeBody | None = None):
 
 
 @app.get("/memory/relations")
-def memory_relations_list(user_id: str = "moise"):
+def memory_relations_list(user_id: str = DEFAULT_USER_ID):
     return list_relations(user_id=user_id)
 
 
 @app.get("/memory/derived")
-def memory_derived(user_id: str = "moise", cap: int = 100):
+def memory_derived(user_id: str = DEFAULT_USER_ID, cap: int = 100):
     """Graphe dérivé par le moteur : assertions + tout ce qui s'en déduit."""
     return derive_graph(user_id, cap=max(1, min(cap, 500)), new_only=False)
 
@@ -2291,7 +2306,7 @@ def memory_subset_create(body: SubsetCreate):
 
 
 @app.delete("/memory/relations/subset")
-def memory_subset_delete(child: str, parent: str, user_id: str = "moise"):
+def memory_subset_delete(child: str, parent: str, user_id: str = DEFAULT_USER_ID):
     return delete_subset(user_id=user_id, child=child, parent=parent)
 
 
@@ -2306,7 +2321,7 @@ def memory_instance_create(body: InstanceCreate):
 
 
 @app.delete("/memory/relations/instance")
-def memory_instance_delete(element: str, set_name: str, user_id: str = "moise"):
+def memory_instance_delete(element: str, set_name: str, user_id: str = DEFAULT_USER_ID):
     return delete_instance(user_id=user_id, element=element, set_name=set_name)
 
 
@@ -2316,7 +2331,7 @@ def memory_set_op_create(body: SetOpCreate):
 
 
 @app.delete("/memory/relations/set_op")
-def memory_set_op_delete(result: str, user_id: str = "moise"):
+def memory_set_op_delete(result: str, user_id: str = DEFAULT_USER_ID):
     return delete_set_op(user_id=user_id, result=result)
 
 
@@ -2326,7 +2341,7 @@ def memory_decl_create(body: DeclCreate):
 
 
 @app.delete("/memory/relations/decl")
-def memory_decl_delete(name: str, user_id: str = "moise"):
+def memory_decl_delete(name: str, user_id: str = DEFAULT_USER_ID):
     return delete_decl(user_id=user_id, name=name)
 
 
@@ -2337,7 +2352,7 @@ def memory_pair_create(body: PairCreate):
 
 @app.delete("/memory/relations/pair")
 def memory_pair_delete(
-    rel_name: str, left_el: str, right_el: str, user_id: str = "moise"
+    rel_name: str, left_el: str, right_el: str, user_id: str = DEFAULT_USER_ID
 ):
     return delete_pair(
         user_id=user_id, rel_name=rel_name, left_el=left_el, right_el=right_el
@@ -2345,7 +2360,7 @@ def memory_pair_delete(
 
 
 class SymbolRename(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     ancien: str
     nouveau: str
 
@@ -2361,7 +2376,7 @@ def memory_symbol_rename(body: SymbolRename):
 # ---------------------------------------------------------------- perception
 
 class PerceptionJobCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     capteur: str = "machine"
     intervalle_s: int = Field(default=300, ge=10)
     seuils: dict[str, float] = Field(default_factory=dict)
@@ -2369,11 +2384,11 @@ class PerceptionJobCreate(BaseModel):
 
 
 class PerceptionJobBaseRun(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
 
 
 @app.get("/perception")
-def perception_journal(user_id: str = "moise", limit: int = 50):
+def perception_journal(user_id: str = DEFAULT_USER_ID, limit: int = 50):
     """Journal « activité récente » : mesures, anomalies, jobs."""
     return perception_engine.journal(user_id=user_id, limit=limit)
 
@@ -2400,7 +2415,7 @@ def perception_run(body: PerceptionJobBaseRun):
 
 
 class PerceptionBootstrap(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     intervalle_s: int = Field(default=120, ge=30)
     include_meteo: bool | None = None
 
@@ -2427,7 +2442,7 @@ def perception_alerts(include_acked: bool = False, limit: int = 30):
 @app.post("/perception/vision/observe")
 async def perception_vision_observe(
     file: UploadFile = File(...),
-    user_id: str = Form(default="moise"),
+    user_id: str = Form(default=DEFAULT_USER_ID),
     track_id: str | None = Form(default=None),
     confiance: float | None = Form(default=None),
     analyze: bool = Form(default=False),
@@ -2454,7 +2469,7 @@ async def perception_vision_observe(
 
 
 @app.get("/perception/vision/observations")
-def perception_vision_list(user_id: str = "moise", limit: int = 30):
+def perception_vision_list(user_id: str = DEFAULT_USER_ID, limit: int = 30):
     from perception import vision as vision_mod
 
     return vision_mod.list_observations(user_id, limit=limit)
@@ -2462,7 +2477,7 @@ def perception_vision_list(user_id: str = "moise", limit: int = 30):
 
 @app.post("/perception/vision/analyze")
 def perception_vision_analyze(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     obs_id: str | None = None,
     filename: str | None = None,
 ):
@@ -2473,7 +2488,7 @@ def perception_vision_analyze(
 
 
 class VisionTrackBody(BaseModel):
-    user_id: str = "moise"
+    user_id: str = DEFAULT_USER_ID
     track_id: str
     label: str | None = None
     box: list[float] | None = None
@@ -2499,7 +2514,7 @@ def perception_vision_track(body: VisionTrackBody):
 
 
 @app.get("/perception/vision/tracks")
-def perception_vision_tracks(user_id: str = "moise", active_only: bool = True):
+def perception_vision_tracks(user_id: str = DEFAULT_USER_ID, active_only: bool = True):
     from perception import vision as vision_mod
 
     return vision_mod.list_tracks(user_id, active_only=active_only)
@@ -2507,7 +2522,7 @@ def perception_vision_tracks(user_id: str = "moise", active_only: bool = True):
 
 @app.get("/perception/vision/priors")
 def perception_vision_priors(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     contexte: str = "bureau",
     limit: int = 24,
 ):
@@ -2518,7 +2533,7 @@ def perception_vision_priors(
 
 
 @app.get("/perception/vision/scene")
-def perception_vision_scene(user_id: str = "moise", query: str = ""):
+def perception_vision_scene(user_id: str = DEFAULT_USER_ID, query: str = ""):
     """MVP-2.4 : inventaire scène depuis graphe/tracks (pas de VLM)."""
     from perception import vision as vision_mod
 
@@ -2528,7 +2543,7 @@ def perception_vision_scene(user_id: str = "moise", query: str = ""):
 @app.get("/perception/vision/track/{track_id}/reanalyze")
 def perception_vision_track_reanalyze(
     track_id: str,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
 ):
     """MVP-2.2/2.4 : le device doit-il reclasser ce track ?"""
     from perception import vision as vision_mod
@@ -2537,7 +2552,7 @@ def perception_vision_track_reanalyze(
 
 
 @app.get("/world/decision")
-def world_decision_rank(user_id: str = "moise", limit: int = 5):
+def world_decision_rank(user_id: str = DEFAULT_USER_ID, limit: int = 5):
     """Couche E[U] : classement des coups légaux (HITL)."""
     from world.decision import rank_moves
 
@@ -2545,7 +2560,7 @@ def world_decision_rank(user_id: str = "moise", limit: int = 5):
 
 
 @app.post("/world/decision/propose")
-def world_decision_propose(user_id: str = "moise", create_plan: bool = True):
+def world_decision_propose(user_id: str = DEFAULT_USER_ID, create_plan: bool = True):
     from world.decision import propose_top_action
 
     return propose_top_action(user_id, create_plan=create_plan)
@@ -2553,14 +2568,17 @@ def world_decision_propose(user_id: str = "moise", create_plan: bool = True):
 
 @app.get("/media/{path:path}")
 def media_file(path: str):
-    """Sert les fichiers sous MEDIA_PATH (vision/…, documents/…)."""
+    """Sert les fichiers sous MEDIA_PATH (vision/…, invoices/…, documents/…)."""
     from perception.vision import MEDIA_ROOT
 
     root = MEDIA_ROOT.resolve()
     target = (root / path).resolve()
     if not str(target).startswith(str(root)) or not target.is_file():
         raise HTTPException(status_code=404, detail="media introuvable")
-    return FileResponse(target)
+    media_type = None
+    if target.suffix.lower() == ".pdf":
+        media_type = "application/pdf"
+    return FileResponse(target, media_type=media_type)
 
 
 @app.post("/perception/alerts/{alert_id}/ack")
@@ -2578,7 +2596,7 @@ def perception_alerts_ack_all():
 
 
 @app.delete("/perception/{job_id}")
-def perception_job_delete(job_id: str, user_id: str = "moise"):
+def perception_job_delete(job_id: str, user_id: str = DEFAULT_USER_ID):
     return perception_engine.delete_job(user_id=user_id, job_id=job_id)
 
 
@@ -2589,7 +2607,7 @@ from causality import learn as causality_learn  # noqa: E402
 
 
 class CausalRuleCreate(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     metrique: str
     seuil: float
     action_kind: str  # evenement | tool | predire
@@ -2607,12 +2625,12 @@ class CausalRuleCreate(BaseModel):
 
 
 class ActionDecision(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     approuve: bool = False
 
 
 class ToolApproval(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     tool_name: str
     approuve: bool = True
 
@@ -2621,7 +2639,7 @@ class ToolApproval(BaseModel):
 
 
 class WorldSimulateBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     text: str | None = None
     hypothesis: dict | None = None
     horizon_s: int | None = Field(default=None, ge=0)
@@ -2644,7 +2662,7 @@ def world_simulate_api(body: WorldSimulateBody):
 
 
 @app.get("/world/state")
-def world_state_api(user_id: str = "moise"):
+def world_state_api(user_id: str = DEFAULT_USER_ID):
     """Phase 14 — snapshot unifié machine / mémoire / code / graphe."""
     from world.state import get_world_state
 
@@ -2652,12 +2670,12 @@ def world_state_api(user_id: str = "moise"):
 
 
 class WorldPlanBody(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
     goal: str
 
 
 @app.get("/world/plans")
-def world_plans_list(user_id: str = "moise", statut: str = "pending"):
+def world_plans_list(user_id: str = DEFAULT_USER_ID, statut: str = "pending"):
     from world.plan import list_plans
 
     return list_plans(user_id, statut=statut)
@@ -2674,38 +2692,38 @@ def world_plans_create(body: WorldPlanBody):
 
 
 @app.post("/world/plans/{plan_id}/accept")
-def world_plans_accept(plan_id: str, user_id: str = "moise"):
+def world_plans_accept(plan_id: str, user_id: str = DEFAULT_USER_ID):
     from world.plan import decide_plan
 
     return decide_plan(user_id, plan_id, accept=True)
 
 
 @app.post("/world/plans/{plan_id}/reject")
-def world_plans_reject(plan_id: str, user_id: str = "moise"):
+def world_plans_reject(plan_id: str, user_id: str = DEFAULT_USER_ID):
     from world.plan import decide_plan
 
     return decide_plan(user_id, plan_id, accept=False)
 
 
 @app.get("/causality")
-def causality_journal(user_id: str = "moise"):
+def causality_journal(user_id: str = DEFAULT_USER_ID):
     """Journal causal : règles (confiance), prédictions, file d'actions."""
     return causality_engine.journal(user_id=user_id)
 
 
 @app.get("/causality/actions")
-def causality_actions(user_id: str = "moise"):
+def causality_actions(user_id: str = DEFAULT_USER_ID):
     return causality_engine.actions_en_attente(user_id=user_id)
 
 
 @app.get("/causality/candidates")
-def causality_candidates(statut: str = "pending", user_id: str = "moise"):
+def causality_candidates(statut: str = "pending", user_id: str = DEFAULT_USER_ID):
     """Candidates causales apprises des mesures (Phase 7, file de validation)."""
     return causality_learn.list_candidates(user_id=user_id, statut=statut)
 
 
 class CandidateDecision(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
 
 
 @app.post("/causality/candidates/{candidate_id}/accept")
@@ -2747,7 +2765,7 @@ def causality_rule_create(body: CausalRuleCreate):
 
 
 class CausalManualSeed(BaseModel):
-    user_id: str = Field(default="moise")
+    user_id: str = Field(default=DEFAULT_USER_ID)
 
 
 @app.get("/causality/manual")
@@ -2768,7 +2786,7 @@ def causality_manual_seed(body: CausalManualSeed | None = None):
 
 
 @app.delete("/causality/{regle_id}")
-def causality_rule_delete(regle_id: str, user_id: str = "moise"):
+def causality_rule_delete(regle_id: str, user_id: str = DEFAULT_USER_ID):
     return causality_engine.supprimer_regle(user_id=user_id, regle_id=regle_id)
 
 

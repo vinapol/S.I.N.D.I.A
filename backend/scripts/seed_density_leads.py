@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
@@ -21,7 +22,7 @@ from tools.inference_tools import (
     assert_subset,
 )
 
-USER = "moise"
+USER = DEFAULT_USER_ID
 
 
 def _ok(label: str, out: dict) -> None:
@@ -53,7 +54,7 @@ def seed() -> None:
         ("gamma_studio", "client_b2b"),
         ("gamma_studio", "client"),
         ("helix_io", "lead_b2b"),
-        ("techer_digital", "organisation"),
+        ("demo_org", "organisation"),
     ]
     for el, st in entities:
         _ok(f"{el} ∈ {st}", assert_instance(USER, el, st))
@@ -69,12 +70,12 @@ def seed() -> None:
     )
     for lead in ("acme_sas", "dupont_sarl", "beta_tech", "helix_io"):
         _ok(
-            f"(moise, {lead}) ∈ prospecte",
-            assert_pair(USER, "prospecte", "moise", lead),
+            f"({DEFAULT_USER_ID}, {lead}) ∈ prospecte",
+            assert_pair(USER, "prospecte", DEFAULT_USER_ID, lead),
         )
     _ok(
-        "(moise, gamma_studio) ∈ travaille_avec",
-        assert_pair(USER, "travaille_avec", "moise", "gamma_studio"),
+        f"({DEFAULT_USER_ID}, gamma_studio) ∈ travaille_avec",
+        assert_pair(USER, "travaille_avec", DEFAULT_USER_ID, "gamma_studio"),
     )
     _ok(
         "interesse_par ⊆ lead × offre",

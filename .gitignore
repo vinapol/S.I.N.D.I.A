@@ -61,11 +61,8 @@ logs/
 *.pid
 /tmp/sindia-*.lock
 
-# Mobile (Expo/React Native)
-mobile/.expo/
-mobile/.dart_tool/
-mobile/build/
-mobile/node_modules/
+# Mobile (Expo/React Native) — hors dépôt public
+mobile/
 
 # Tool requests HITL (contenu généré ; garder structure)
 tool_requests/fulfilled/*
@@ -80,6 +77,11 @@ unified_harness_scratchpad:*.py
 script.py
 *.bak
 *.tmp
+
+# Profils / seeds personnels (ne pas pousser)
+backend/scripts/seed_profile.local.py
+backend/scripts/*.local.py
+
 
 # Cursor / agents (si présents dans le repo)
 .cursor/

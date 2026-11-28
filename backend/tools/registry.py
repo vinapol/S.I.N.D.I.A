@@ -39,6 +39,7 @@ from tools.mcp_client import mcp_call, mcp_list
 from tools.sysmon import system_snapshot as _system_snapshot
 
 
+from core.identity import DEFAULT_USER_ID
 def system_stats(user_id: str = "") -> dict:
     """État de la machine — wrapper : dispatch injecte user_id (non utilisé)."""
     return _system_snapshot()
@@ -48,7 +49,7 @@ def journal_causal(user_id: str = "") -> dict:
     """Journal causal — règles (confiance), prédictions (verdict), actions."""
     from causality.engine import journal as _causal_journal
 
-    return _causal_journal(user_id=user_id or "moise")
+    return _causal_journal(user_id=user_id or DEFAULT_USER_ID)
 
 
 def world_simulate(
@@ -61,7 +62,7 @@ def world_simulate(
     from world.simulate import format_simulation_reply, simulate
 
     res = simulate(
-        user_id=user_id or "moise",
+        user_id=user_id or DEFAULT_USER_ID,
         hypothesis=hypothesis,
         text=text,
         horizon_s=horizon_s,
@@ -91,6 +92,7 @@ from tools.github_rest import github_rest
 from tools.ocr_pdf import ocr_pdf, pdf_adobe
 from tools.pdf_invoice import read_pdf_invoice
 from tools.generate_invoice import generate_invoice_pdf
+from tools.invoice_tools import get_invoice_tool, list_invoices_tool
 from tools.run_python import run_python
 from tools.speech_stt import speech_text, whisper_speech
 from tools.weather import weather_free
@@ -156,6 +158,8 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "read_local_file": read_local_file,
     "read_pdf_invoice": read_pdf_invoice,
     "generate_invoice_pdf": generate_invoice_pdf,
+    "list_invoices": list_invoices_tool,
+    "get_invoice": get_invoice_tool,
     "ocr_pdf": ocr_pdf,
     "pdf_adobe": pdf_adobe,
     "github_rest": github_rest,
@@ -235,6 +239,8 @@ TOOL_META: dict[str, str] = {
     "read_local_file": "Lire un fichier du disque",
     "read_pdf_invoice": "Lire une facture PDF (texte + montant/date/n°)",
     "generate_invoice_pdf": "Générer une facture PDF (TJM / lignes / mentions FR)",
+    "list_invoices": "Lister les factures du registre (n°, client, montants)",
+    "get_invoice": "Retrouver une facture par n° (FAC-…)",
     "ocr_pdf": "OCR / extraction texte d'un PDF (pypdf + tesseract si dispo)",
     "pdf_adobe": "PDF local type Adobe OCR (sans cloud Adobe)",
     "github_rest": "GitHub REST — lister / lire / chercher des issues",

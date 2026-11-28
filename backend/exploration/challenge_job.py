@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from core.identity import DEFAULT_USER_ID
 
 
 def main() -> int:
@@ -22,7 +23,7 @@ def main() -> int:
     from exploration.engine import step_challenge
 
     out = step_challenge(
-        user_id=str(req.get("user_id") or "moise"),
+        user_id=str(req.get("user_id") or DEFAULT_USER_ID),
         challenge_id=req.get("challenge_id"),
     )
     sys.stdout.write(json.dumps(out, ensure_ascii=False, default=str) + "\n")

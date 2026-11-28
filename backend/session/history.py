@@ -6,6 +6,7 @@ import os
 from typing import Any, Literal
 
 from session import store
+from core.identity import DEFAULT_USER_ID
 
 Role = Literal["user", "assistant"]
 
@@ -23,7 +24,7 @@ def append_turn(
     content: str,
     *,
     intent: str | None = None,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     title: str | None = None,
     project_id: str | None = None,
 ) -> list[dict[str, Any]]:

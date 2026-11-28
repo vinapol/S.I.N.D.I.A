@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type MailSendResult = {
   ok: boolean;
   reply?: string;
@@ -14,7 +15,7 @@ export async function sendMailDraft(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      user_id: opts?.userId ?? "moise",
+      user_id: opts?.userId ?? DEFAULT_USER_ID,
       panel,
       to: opts?.to,
       subject: opts?.subject,

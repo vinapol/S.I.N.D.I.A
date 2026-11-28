@@ -10,6 +10,7 @@ import {
   type MailTriageItem,
 } from "../../api/mailTriage";
 import "../MailFollowPanel/MailFollowPanel.css";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 
 const GUESS_OPTS: MailTriageGuess[] = ["promo", "utile", "incertain"];
 
@@ -21,7 +22,7 @@ export function MailTriagePanel({ refreshKey = 0 }: { refreshKey?: number }) {
 
   const refresh = useCallback(async () => {
     try {
-      const t = await listMailTriage("moise", 200);
+      const t = await listMailTriage(DEFAULT_USER_ID, 200);
       setItems(t.data || []);
       setError("");
       return true;
@@ -55,7 +56,7 @@ export function MailTriagePanel({ refreshKey = 0 }: { refreshKey?: number }) {
     setMsg("Scan de l’inbox…");
     setError("");
     try {
-      const res = await runMailTriage("moise", true);
+      const res = await runMailTriage(DEFAULT_USER_ID, true);
       const text =
         res.reply ||
         (res.ok

@@ -17,9 +17,9 @@ import {
   type Landmark,
 } from "./gestures";
 
-/** Assets locaux (public/mediapipe) — évite l’échec CDN « wasm fetching failed ». */
-const WASM_BASE = `${import.meta.env.BASE_URL}mediapipe/wasm`;
-const MODEL_URL = `${import.meta.env.BASE_URL}mediapipe/hand_landmarker.task`;
+/** Assets locaux (public/vision-models) — évite CDN + collision proxy Vite `/mcp`. */
+const WASM_BASE = `${import.meta.env.BASE_URL}vision-models/wasm`;
+const MODEL_URL = `${import.meta.env.BASE_URL}vision-models/hand_landmarker.task`;
 
 export type HandTrackerStatus =
   | "off"
@@ -39,6 +39,39 @@ type Opts = {
 
 function toLandmarks(raw: NormalizedLandmark[]): Landmark[] {
   return raw.map((p) => ({ x: p.x, y: p.y, z: p.z ?? 0 }));
+}
+
+/** MediaPipe / DOM lancent parfois un Event au lieu d’une Error. */
+export function formatTrackerError(err: unknown): string {
+  if (err == null) return "Erreur inconnue";
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err instanceof Error && err.message) return err.message;
+  if (err instanceof DOMException) {
+    return err.message || err.name || "DOMException";
+  }
+  // Event (ex. error media / wasm)
+  if (typeof Event !== "undefined" && err instanceof Event) {
+    const t = err.target as
+      | (EventTarget & { error?: MediaError | null; src?: string })
+      | null;
+    const mediaErr = t && "error" in t ? t.error : null;
+    if (mediaErr?.message) return mediaErr.message;
+    if (mediaErr?.code) return `Erreur média (code ${mediaErr.code})`;
+    return `Échec chargement (${err.type || "event"})`;
+  }
+  if (typeof err === "object") {
+    const o = err as { message?: unknown; reason?: unknown; name?: unknown };
+    if (typeof o.message === "string" && o.message.trim()) return o.message;
+    if (typeof o.reason === "string" && o.reason.trim()) return o.reason;
+    if (typeof o.name === "string" && o.name.trim()) return o.name;
+  }
+  try {
+    const s = JSON.stringify(err);
+    if (s && s !== "{}") return s.slice(0, 180);
+  } catch {
+    /* ignore */
+  }
+  return "Erreur tracking mains";
 }
 
 /**
@@ -124,9 +157,13 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
               cleanup();
               resolve();
             };
-            const onErr = () => {
+            const onErr = (ev: Event) => {
               cleanup();
-              reject(new Error("Flux vidéo indisponible"));
+              reject(
+                new Error(
+                  formatTrackerError(ev) || "Flux vidéo indisponible",
+                ),
+              );
             };
             const cleanup = () => {
               video.removeEventListener("loadeddata", onReady);
@@ -143,6 +180,18 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
         await video.play().catch(() => undefined);
         if (cancelled) return;
 
+        // Préflight GET (pas HEAD : certains reverse-proxy / Vite répondent faux)
+        const modelProbe = await fetch(MODEL_URL, {
+          method: "GET",
+          headers: { Range: "bytes=0-0" },
+          cache: "force-cache",
+        }).catch(() => null);
+        if (modelProbe && !modelProbe.ok) {
+          throw new Error(
+            `Modèle mains introuvable (${modelProbe.status}) — ${MODEL_URL}`,
+          );
+        }
+
         const vision = await FilesetResolver.forVisionTasks(WASM_BASE);
         if (cancelled) return;
 
@@ -154,16 +203,22 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
             },
             runningMode: "VIDEO",
             numHands: 2,
-            minHandDetectionConfidence: 0.35,
-            minHandPresenceConfidence: 0.35,
-            minTrackingConfidence: 0.35,
+            minHandDetectionConfidence: 0.25,
+            minHandPresenceConfidence: 0.25,
+            minTrackingConfidence: 0.25,
           });
 
         let landmarker: HandLandmarker;
         try {
           landmarker = await makeLandmarker("GPU");
-        } catch {
-          landmarker = await makeLandmarker("CPU");
+        } catch (gpuErr) {
+          try {
+            landmarker = await makeLandmarker("CPU");
+          } catch (cpuErr) {
+            throw new Error(
+              `MediaPipe mains: ${formatTrackerError(cpuErr)} (GPU: ${formatTrackerError(gpuErr)})`,
+            );
+          }
         }
         if (cancelled) {
           landmarker.close();
@@ -178,18 +233,26 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
           if (cancelled || !enabledRef.current) return;
           const v = videoRef.current;
           const lm = landmarkerRef.current;
-          if (v && lm && v.readyState >= 2) {
+          if (v && lm && v.readyState >= 2 && v.videoWidth > 0) {
             const now = performance.now();
+            // MediaPipe exige des timestamps strictement croissants
             if (now > lastTsRef.current) {
               lastTsRef.current = now;
-              const result = lm.detectForVideo(v, now);
-              const rawHands = result.landmarks ?? [];
-              const hands = rawHands.map((h) => toLandmarks(h));
-              setLandmarks(hands);
-              const sample = sampleFromHands(hands);
-              const frame = filterRef.current(sample);
-              setGesture(frame);
-              onFrameRef.current?.(frame);
+              try {
+                const result = lm.detectForVideo(v, now);
+                const rawHands = result.landmarks ?? [];
+                const hands = rawHands.map((h) => toLandmarks(h));
+                setLandmarks(hands);
+                const sample = sampleFromHands(hands);
+                const frame = filterRef.current(sample);
+                setGesture(frame);
+                onFrameRef.current?.(frame);
+              } catch (detectErr) {
+                // Une frame ratée ne doit pas tuer la boucle
+                if (import.meta.env.DEV) {
+                  console.warn("[hands] detectForVideo", detectErr);
+                }
+              }
             }
           }
           rafRef.current = requestAnimationFrame(loop);
@@ -198,7 +261,7 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
       } catch (e) {
         if (cancelled) return;
         setStatus("error");
-        setError(e instanceof Error ? e.message : String(e));
+        setError(formatTrackerError(e));
         stopLoop();
       }
     }

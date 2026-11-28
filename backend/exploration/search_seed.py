@@ -8,6 +8,7 @@ from typing import Any
 
 from exploration import relevance as relevance_mod
 from exploration.web_wander import MAX_QUEUE, enqueue_links, normalize_url, web_stats
+from core.identity import DEFAULT_USER_ID
 
 SEED_INTERVAL_S = int(os.getenv("WEB_SEARCH_SEED_INTERVAL_S", "120") or "120")
 MAX_PER_TICK = int(os.getenv("WEB_SEARCH_SEED_MAX_PER_TICK", "5") or "5")
@@ -52,7 +53,7 @@ def _seed_bucket(state: dict) -> dict[str, Any]:
     return seed
 
 
-def collect_topics(state: dict, user_id: str = "moise") -> list[str]:
+def collect_topics(state: dict, user_id: str = DEFAULT_USER_ID) -> list[str]:
     """Sujets exploration + thèmes + mots-clés veille + projet actif."""
     out: list[str] = []
 
@@ -172,7 +173,7 @@ def should_run(state: dict | None = None) -> bool:
 def step(
     state: dict | None = None,
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     force: bool = False,
 ) -> dict[str, Any]:
     """Un tour de seed search. Mute `state` (persisté par l'appelant / engine)."""
@@ -292,7 +293,7 @@ def step(
     }
 
 
-def maybe_step(user_id: str = "moise") -> dict[str, Any]:
+def maybe_step(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Entrée scheduler : charge/sauve l'état engine."""
     from exploration import engine
 
@@ -325,7 +326,7 @@ def bootstrap_auto() -> dict[str, Any]:
         from session.themes import VEILLE_ACTIVE, apply_veille_to_exploration
 
         if VEILLE_ACTIVE:
-            out["veille"] = apply_veille_to_exploration("moise")
+            out["veille"] = apply_veille_to_exploration(DEFAULT_USER_ID)
     except Exception as e:
         out["veille_error"] = str(e)[:200]
     return out

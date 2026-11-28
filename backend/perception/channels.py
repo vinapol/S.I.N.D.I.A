@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _STATE_FILE = _BACKEND / "data" / "channel_watch_state.json"
@@ -32,7 +33,7 @@ SLACK_CHANNELS = [
     for c in (os.getenv("SLACK_WATCH_CHANNELS") or "").split(",")
     if c.strip()
 ]
-CHANNELS_USER = os.getenv("CHANNEL_ALERTS_USER_ID", "moise")
+CHANNELS_USER = os.getenv("CHANNEL_ALERTS_USER_ID", DEFAULT_USER_ID)
 
 
 def _now_iso() -> str:

@@ -1,13 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { login } from "../../api/auth";
 import "./LoginScreen.css";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 
 type Props = {
   defaultUser?: string;
   onSuccess: (userId: string) => void;
 };
 
-export function LoginScreen({ defaultUser = "moise", onSuccess }: Props) {
+export function LoginScreen({ defaultUser = DEFAULT_USER_ID, onSuccess }: Props) {
   const [userId, setUserId] = useState(defaultUser);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");

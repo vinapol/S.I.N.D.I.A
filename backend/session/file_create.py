@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _EXT_LANG = {
     ".py": "python",
@@ -133,7 +134,7 @@ def _py_fallback(hint: str, message: str) -> str:
 
 
 def _llm_content(
-    message: str, path: Path, hint: str, *, user_id: str = "moise"
+    message: str, path: Path, hint: str, *, user_id: str = DEFAULT_USER_ID
 ) -> str:
     ext = path.suffix.lstrip(".").lower() or "txt"
     lang = _EXT_LANG.get("." + ext, ext)

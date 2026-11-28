@@ -7,6 +7,7 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _PENDING: dict[str, dict[str, Any]] = {}
 
@@ -153,7 +154,7 @@ def _llm_draft(
     existing: str,
     snippets: list[dict],
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
 ) -> str:
     try:
         from openai import OpenAI

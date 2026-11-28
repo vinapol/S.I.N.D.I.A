@@ -16,6 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _SAFE = re.compile(r"[^a-zA-Z0-9._\-]+")
@@ -76,7 +77,7 @@ def observe(
     """Sauve le crop + événement capteur:camera + entrée d'état."""
     if not data:
         return {"ok": False, "error": "fichier vide"}
-    uid = (user_id or "moise").strip() or "moise"
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     conf = float(confiance if confiance is not None else DEFAULT_CONFIANCE)
     conf = max(0.0, min(1.0, conf))
 
@@ -162,7 +163,7 @@ def observe(
 
 
 def list_observations(user_id: str, limit: int = 30) -> dict[str, Any]:
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     st = _load_state()
     rows = [
         o
@@ -682,7 +683,7 @@ def _propose_symbolic(
 
 
 def analyze_image(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     path: str | None = None,
     obs_id: str | None = None,
@@ -694,7 +695,7 @@ def analyze_image(
 ) -> dict[str, Any]:
     """Vision légère → labels → relation_candidates (HITL si conf basse)."""
     del _extra
-    uid = (user_id or "moise").strip() or "moise"
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     obs = get_observation(obs_id) if obs_id else None
     fname = filename or (obs or {}).get("rel") or path or media_uri or "capture.jpg"
     image, img_path = _resolve_image_bytes(obs=obs, path=path)
@@ -771,7 +772,7 @@ def upsert_track(
     objet_id: str | None = None,
     gone: bool = False,
 ) -> dict[str, Any]:
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     tid = (track_id or "").strip()
     if not tid:
         return {"ok": False, "error": "track_id requis"}
@@ -803,7 +804,7 @@ def upsert_track(
 
 
 def list_tracks(user_id: str, *, active_only: bool = True) -> dict[str, Any]:
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     st = _load_state()
     rows = [
         t
@@ -817,7 +818,7 @@ def list_tracks(user_id: str, *, active_only: bool = True) -> dict[str, Any]:
 
 def _asserted_instances(user_id: str, *, limit: int = 24) -> list[dict[str, Any]]:
     """Instances assertées (element ∈ set) + ancrage media/obs si présent."""
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     lim = max(1, int(limit))
     try:
         from graph.store import vers_neo4j
@@ -895,7 +896,7 @@ def scene_priors(
     limit: int = 24,
 ) -> dict[str, Any]:
     """Sous-ensemble de classes / instances pour borner la vision device."""
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     ctx = (contexte or "bureau").casefold()
     priors: list[str] = []
 
@@ -1029,7 +1030,7 @@ def track_needs_reanalyze(
     min_score: float = 0.55,
 ) -> dict[str, Any]:
     """True si le track est nouveau / instable / trop vieux → reclassif vision."""
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     tid = (track_id or "").strip()
     age_limit = float(
         max_age_s
@@ -1080,7 +1081,7 @@ def scene_inventory(
     limit: int = 16,
 ) -> dict[str, Any]:
     """Répond depuis le graphe + tracks actifs (pas de VLM)."""
-    uid = (user_id or "moise").strip()
+    uid = (user_id or DEFAULT_USER_ID).strip()
     q = (query or "").casefold()
     contexte = "bureau"
     if "cuisine" in q:

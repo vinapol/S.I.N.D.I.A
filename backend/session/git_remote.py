@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _SECRETS = _BACKEND / "data" / "git_tokens.json"
@@ -139,7 +140,7 @@ def clone_repo(
     *,
     clone_url: str,
     name: str | None = None,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     dest_parent: str | None = None,
     default_branch: str = "main",
     activate: bool = True,

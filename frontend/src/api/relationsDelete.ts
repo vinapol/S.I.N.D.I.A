@@ -1,7 +1,8 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export async function deleteInstance(
   element: string,
   setName: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ) {
   const q = new URLSearchParams({
     user_id: userId,

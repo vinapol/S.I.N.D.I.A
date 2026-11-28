@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,146 @@ def _save_doc(doc: dict[str, Any]) -> None:
 def _face_selector(face: str | None) -> str:
     key = (face or "top").strip().lower()
     return FACE_SEL.get(key, FACE_SEL["top"])
+
+
+def _one_face(work: Any, face_sel: str) -> Any:
+    """Une seule face plane (la plus grande) — évite BRep multi-faces après poche."""
+    vals = list(work.faces(face_sel).vals())
+    if not vals:
+        raise ValueError(f"aucune face {face_sel}")
+    if len(vals) == 1:
+        return work.newObject(vals)
+    best = max(vals, key=lambda f: float(f.Area()))
+    return work.newObject([best])
+
+
+def _friendly_brep_error(exc: BaseException, *, hint: str | None = None) -> str:
+    raw = str(exc) or exc.__class__.__name__
+    if re.search(
+        r"BRep_API|command not done|Standard_Failure|no suitable edges|"
+        r"multiple objects selected|must be planar",
+        raw,
+        flags=re.I,
+    ):
+        base = (
+            "Opération CAD impossible sur cette géométrie "
+            "(rayon/profondeur trop grand, arête trop courte, ou face invalide)."
+        )
+        return f"{base} {hint}".strip() if hint else base
+    return raw
+
+
+def _fillet_face_safe(work: Any, face: str, radius: float) -> Any:
+    """Fillet des arêtes de la face, avec réduction auto si OCC refuse le rayon."""
+    radius = abs(float(radius))
+    try:
+        fbb = work.faces(face).val().BoundingBox()
+        dims = [d for d in (fbb.xlen, fbb.ylen, fbb.zlen) if d > 1e-6]
+        sbb = work.val().BoundingBox()
+        solid_dims = [d for d in (sbb.xlen, sbb.ylen, sbb.zlen) if d > 1e-6]
+        max_r = 0.45 * min(dims + solid_dims)
+    except Exception:
+        max_r = radius
+    candidates: list[float] = []
+    for r in (radius, min(radius, max_r), max_r, radius * 0.5, 1.0, 0.5):
+        r = round(float(r), 4)
+        if r > 0.05 and r not in candidates:
+            candidates.append(r)
+    edge_sels = (None, "|Z", "|X", "|Y")
+    last: BaseException | None = None
+    face_wp = _one_face(work, face)
+    for r in candidates:
+        for sel in edge_sels:
+            try:
+                edges = face_wp.edges(sel) if sel else face_wp.edges()
+                return edges.fillet(r)
+            except Exception as exc:  # noqa: BLE001 — OCC lève divers types
+                last = exc
+                continue
+    raise ValueError(
+        _friendly_brep_error(
+            last or RuntimeError("fillet"),
+            hint=f"fillet demandé {radius:g} mm — essaie un rayon plus petit ou une autre face",
+        )
+    )
+
+
+def _face_key(face: str | None) -> str:
+    key = (face or "top").strip().lower()
+    aliases = {
+        "haut": "top",
+        "bas": "bottom",
+        "avant": "front",
+        "arriere": "back",
+        "arrière": "back",
+        ">z": "top",
+        "<z": "bottom",
+        ">y": "front",
+        "<y": "back",
+        ">x": "right",
+        "<x": "left",
+    }
+    key = aliases.get(key, key)
+    return key if key in FACE_SEL else "top"
+
+
+def _recess_entire_side(work: Any, face: str | None, depth: float) -> Any:
+    """Recule tout un côté de la bbox (y compris fillets), pas seulement le plat.
+
+    cutBlind du wire `>Z` ne touche que la face plane centrale après un fillet :
+    le rebord reste → hauteur globale inchangée. Ici on coupe une dalle qui
+    couvre toute la bounding box du côté demandé.
+    """
+    depth = abs(float(depth))
+    if depth <= 0:
+        return work
+    solid = work.val()
+    bb = solid.BoundingBox()
+    pad = 1.0
+    side = _face_key(face)
+    if side == "top":
+        cutter = cq.Solid.makeBox(
+            bb.xlen + 2 * pad,
+            bb.ylen + 2 * pad,
+            depth,
+            pnt=cq.Vector(bb.xmin - pad, bb.ymin - pad, bb.zmax - depth),
+        )
+    elif side == "bottom":
+        cutter = cq.Solid.makeBox(
+            bb.xlen + 2 * pad,
+            bb.ylen + 2 * pad,
+            depth,
+            pnt=cq.Vector(bb.xmin - pad, bb.ymin - pad, bb.zmin),
+        )
+    elif side == "front":
+        cutter = cq.Solid.makeBox(
+            bb.xlen + 2 * pad,
+            depth,
+            bb.zlen + 2 * pad,
+            pnt=cq.Vector(bb.xmin - pad, bb.ymax - depth, bb.zmin - pad),
+        )
+    elif side == "back":
+        cutter = cq.Solid.makeBox(
+            bb.xlen + 2 * pad,
+            depth,
+            bb.zlen + 2 * pad,
+            pnt=cq.Vector(bb.xmin - pad, bb.ymin, bb.zmin - pad),
+        )
+    elif side == "right":
+        cutter = cq.Solid.makeBox(
+            depth,
+            bb.ylen + 2 * pad,
+            bb.zlen + 2 * pad,
+            pnt=cq.Vector(bb.xmax - depth, bb.ymin - pad, bb.zmin - pad),
+        )
+    else:  # left
+        cutter = cq.Solid.makeBox(
+            depth,
+            bb.ylen + 2 * pad,
+            bb.zlen + 2 * pad,
+            pnt=cq.Vector(bb.xmin, bb.ymin - pad, bb.zmin - pad),
+        )
+    return work.cut(cutter)
 
 
 def _require_cq() -> dict[str, Any] | None:
@@ -194,42 +335,117 @@ def _apply_op(work: Any, op: dict[str, Any]) -> Any:
 
     if kind == "extrude":
         # Push/pull du profil de la face (Blender/FreeCAD), pas un rectangle magique.
-        dist = float(op.get("distance") or op.get("height") or 5)
+        # distance < 0 → reculer toute la face (cutBlind du contour).
+        dist = float(
+            op.get("distance")
+            if op.get("distance") is not None
+            else (op.get("height") if op.get("height") is not None else 5)
+        )
         inset = float(op.get("inset") or 0)
         sx = float(op.get("sx") or 0)
         sy = float(op.get("sy") or 0)
-        wp = work.faces(face).workplane(centerOption="CenterOfMass")
-        # Boss rect explicite seulement si sx/sy fournis
+        face_wp = _one_face(work, face)
+        wp = face_wp.workplane(centerOption="CenterOfMass")
+        # Boss / poche rect explicite seulement si sx/sy fournis
         if sx > 0 and sy > 0:
+            if dist < 0:
+                return wp.rect(sx, sy).cutBlind(-abs(dist))
             return wp.rect(sx, sy).extrude(dist)
         if inset > 0:
             try:
+                if dist < 0:
+                    return wp.offset2D(-abs(inset)).cutBlind(-abs(dist))
                 return wp.offset2D(-abs(inset)).extrude(dist)
             except Exception:
                 pass
-        # Défaut : extruder le contour de la face sélectionnée
-        try:
-            return work.faces(face).wires().toPending().extrude(dist)
-        except Exception:
+        # Défaut négatif : reculer UNIQUEMENT la zone sélectionnée (plat),
+        # hors fillet/bevel. full_side=true → coupe toute la bbox du côté.
+        if dist < 0:
+            depth = abs(dist)
+            full_side = bool(op.get("full_side") or op.get("entire_side"))
+            if full_side:
+                try:
+                    return _recess_entire_side(
+                        work, op.get("face") or face, depth
+                    )
+                except Exception as exc:
+                    raise ValueError(
+                        f"recul côté {face} impossible"
+                    ) from exc
             try:
-                return work.faces(face).extrude(dist)
-            except Exception as exc:
+                return face_wp.wires().toPending().cutBlind(-depth)
+            except Exception:
+                try:
+                    fbb = face_wp.val().BoundingBox()
+                    dims = sorted(
+                        [fbb.xlen, fbb.ylen, fbb.zlen], reverse=True
+                    )
+                    return wp.rect(
+                        max(dims[0] - 0.02, 0.5),
+                        max(dims[1] - 0.02, 0.5),
+                    ).cutBlind(-depth)
+                except Exception as exc:
+                    raise ValueError(
+                        _friendly_brep_error(
+                            exc,
+                            hint="recul zone sélectionnée impossible",
+                        )
+                    ) from exc
+        # Extrude positif : wires().extrude() est souvent Null sur faces latérales.
+        # workplane + add(wires) pousse correctement selon la normale.
+        try:
+            wires = face_wp.wires().vals()
+            if not wires:
+                raise ValueError("aucun contour sur la face")
+            return (
+                face_wp.workplane(centerOption="CenterOfMass")
+                .add(wires)
+                .toPending()
+                .extrude(dist)
+            )
+        except Exception as exc:
+            try:
+                return face_wp.wires().toPending().extrude(dist)
+            except Exception:
                 raise ValueError(
-                    f"extrude face {face} impossible — sélectionne une face plane"
+                    _friendly_brep_error(
+                        exc, hint="extrude face impossible"
+                    )
                 ) from exc
 
     if kind in ("fillet", "bevel"):
-        radius = float(op.get("radius") or op.get("r") or 1.5)
+        radius = float(
+            op.get("radius")
+            if op.get("radius") is not None
+            else (op.get("distance") if op.get("distance") is not None else 1.5)
+        )
+        radius = abs(radius)
         if radius <= 0:
             raise ValueError("radius fillet > 0 requis")
-        # Fillet des arêtes de la face sélectionnée
-        return work.faces(face).edges().fillet(radius)
+        return _fillet_face_safe(work, face, radius)
 
     if kind == "chamfer":
-        length = float(op.get("length") or op.get("radius") or 1.0)
+        length = float(
+            op.get("length")
+            if op.get("length") is not None
+            else (
+                op.get("radius")
+                if op.get("radius") is not None
+                else (op.get("distance") if op.get("distance") is not None else 1.0)
+            )
+        )
+        length = abs(length)
         if length <= 0:
             raise ValueError("length chamfer > 0 requis")
-        return work.faces(face).edges().chamfer(length)
+        try:
+            return _one_face(work, face).edges().chamfer(length)
+        except Exception as exc:
+            raise ValueError(
+                _friendly_brep_error(
+                    exc,
+                    hint=f"chanfrein {length:g} mm trop grand pour cette face",
+                )
+            ) from exc
 
     if kind in ("hole", "vissage"):
         diameter = float(op.get("diameter") or op.get("d") or 4.0)
@@ -238,7 +454,11 @@ def _apply_op(work: Any, op: dict[str, Any]) -> Any:
         y = float(op.get("y") or 0)
         cb_d = op.get("cbore_diameter") or op.get("cb_d")
         cb_depth = op.get("cbore_depth") or op.get("cb_depth")
-        wp = work.faces(face).workplane(centerOption="CenterOfMass").center(x, y)
+        wp = (
+            _one_face(work, face)
+            .workplane(centerOption="CenterOfMass")
+            .center(x, y)
+        )
         if cb_d and cb_depth:
             return wp.cboreHole(
                 diameter,
@@ -251,24 +471,31 @@ def _apply_op(work: Any, op: dict[str, Any]) -> Any:
         return wp.hole(diameter)
 
     if kind in ("pocket", "inset"):
-        depth = float(op.get("depth") or 3)
-        inset = float(op.get("inset") or 2)
+        depth = abs(float(op.get("depth") or 3))
+        inset = abs(float(op.get("inset") or 2))
         sx = float(op.get("sx") or 0)
         sy = float(op.get("sy") or 0)
-        wp = work.faces(face).workplane(centerOption="CenterOfMass")
+        face_wp = _one_face(work, face)
+        wp = face_wp.workplane(centerOption="CenterOfMass")
         if sx > 0 and sy > 0:
-            return wp.rect(sx, sy).cutBlind(-abs(depth))
+            return wp.rect(sx, sy).cutBlind(-depth)
         # inset = marge depuis les bords (offset négatif du contour face)
         try:
-            return (
-                work.faces(face)
-                .workplane(centerOption="CenterOfMass")
-                .offset2D(-abs(inset))
-                .cutBlind(-abs(depth))
-            )
+            return wp.offset2D(-inset).cutBlind(-depth)
         except Exception:
-            # Fallback rect centré
-            return wp.rect(20, 12).cutBlind(-abs(depth))
+            try:
+                fbb = face_wp.val().BoundingBox()
+                dims = sorted([fbb.xlen, fbb.ylen, fbb.zlen], reverse=True)
+                rx = max(dims[0] - 2 * inset, 1.0)
+                ry = max(dims[1] - 2 * inset, 1.0)
+                return wp.rect(rx, ry).cutBlind(-depth)
+            except Exception as exc:
+                raise ValueError(
+                    _friendly_brep_error(
+                        exc,
+                        hint="inset/poche impossible sur cette face",
+                    )
+                ) from exc
 
     # Esquisse / pad / cut / booléens : gérés dans _rebuild (état sketch)
     if kind in (
@@ -485,7 +712,11 @@ def _finish(doc: dict[str, Any], reply: str) -> dict[str, Any]:
             "step_path": doc.get("step_path"),
         }
     except Exception as e:
-        return {"ok": False, "error": str(e), "part_id": doc.get("id")}
+        return {
+            "ok": False,
+            "error": _friendly_brep_error(e),
+            "part_id": doc.get("id"),
+        }
 
 
 # --- API tools ---
@@ -717,6 +948,7 @@ def cad_atelier_op(
     cbore_depth: float | None = None,
     entities: list[dict[str, Any]] | None = None,
     tool: str | None = None,
+    full_side: float | bool | None = None,
     query: str | None = None,
 ) -> dict[str, Any]:
     """Ajoute une op (extrude, sketch/pad/cut, booléens, fillet, hole…)."""
@@ -807,11 +1039,26 @@ def cad_atelier_op(
         entry["entities"] = entities
     if tool:
         entry["tool"] = str(tool).strip().lower()
+    if full_side:
+        entry["full_side"] = True
 
-    if entry["op"] == "fillet" and "radius" not in entry:
-        entry["radius"] = 1.5
-    if entry["op"] == "chamfer" and "length" not in entry:
-        entry["length"] = 1.0
+    if entry["op"] == "fillet":
+        if "radius" not in entry and "distance" in entry:
+            entry["radius"] = abs(float(entry["distance"]))
+        entry.setdefault("radius", 1.5)
+        entry["radius"] = abs(float(entry["radius"]))
+        entry.pop("distance", None)
+        entry.pop("depth", None)
+        entry.pop("length", None)
+    if entry["op"] == "chamfer":
+        if "length" not in entry:
+            if "distance" in entry:
+                entry["length"] = abs(float(entry["distance"]))
+            elif "radius" in entry:
+                entry["length"] = abs(float(entry["radius"]))
+        entry.setdefault("length", 1.0)
+        entry["length"] = abs(float(entry["length"]))
+        entry.pop("distance", None)
     if entry["op"] == "extrude" and "distance" not in entry and "height" not in entry:
         entry["distance"] = 5.0
     if entry["op"] == "hole" and "diameter" not in entry:
@@ -819,6 +1066,8 @@ def cad_atelier_op(
     if entry["op"] == "pocket":
         entry.setdefault("depth", 3.0)
         entry.setdefault("inset", 2.0)
+        entry["depth"] = abs(float(entry["depth"]))
+        entry["inset"] = abs(float(entry["inset"]))
     if entry["op"] == "sketch" and "entities" not in entry:
         entry["entities"] = [
             {

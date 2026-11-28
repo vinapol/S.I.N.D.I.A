@@ -17,8 +17,9 @@ import {
   type FaceMatch,
 } from "./faceSignature";
 
-const WASM_BASE = `${import.meta.env.BASE_URL}mediapipe/wasm`;
-const MODEL_URL = `${import.meta.env.BASE_URL}mediapipe/face_landmarker.task`;
+/** Assets locaux (public/vision-models) — pas sous /mediapipe (collision proxy /mcp). */
+const WASM_BASE = `${import.meta.env.BASE_URL}vision-models/wasm`;
+const MODEL_URL = `${import.meta.env.BASE_URL}vision-models/face_landmarker.task`;
 
 export type FaceTrackerStatus =
   | "off"
@@ -197,7 +198,10 @@ export function useFaceTracker({ enabled, stream, videoRef, onFrame }: Opts) {
       } catch (e) {
         if (cancelled) return;
         setStatus("error");
-        setError(e instanceof Error ? e.message : String(e));
+        const { formatTrackerError } = await import(
+          "../handTracking/useHandTracker"
+        );
+        setError(formatTrackerError(e));
         stopLoop();
       }
     }

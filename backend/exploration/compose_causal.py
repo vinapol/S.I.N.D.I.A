@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 ACTIVE = os.getenv("COMPOSE_CAUSAL_ACTIVE", "1").strip().lower() not in (
     "",
@@ -328,7 +329,7 @@ def _save_recipe(
 
 
 def list_recipes(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     statut: str | None = "accepted",
     limit: int = 30,
@@ -404,7 +405,7 @@ def list_recipes(
         conn.close()
 
 
-def status(user_id: str = "moise") -> dict[str, Any]:
+def status(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     ensure_schema()
     conn = get_connection()
     try:
@@ -438,7 +439,7 @@ def status(user_id: str = "moise") -> dict[str, Any]:
     }
 
 
-def step(user_id: str = "moise") -> dict[str, Any]:
+def step(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Un essai A⊕B⇒C. À appeler depuis le scheduler (idéalement isolé)."""
     if not is_active():
         return {
@@ -568,7 +569,7 @@ def step(user_id: str = "moise") -> dict[str, Any]:
     }
 
 
-def step_isolated(user_id: str = "moise", timeout_s: float = 240.0) -> dict[str, Any]:
+def step_isolated(user_id: str = DEFAULT_USER_ID, timeout_s: float = 240.0) -> dict[str, Any]:
     """Subprocess : un crash natif ne tue pas uvicorn."""
     import subprocess
     import sys

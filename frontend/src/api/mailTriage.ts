@@ -1,4 +1,5 @@
 import { fetchJsonRetry, httpErrorMessage } from "./fetchRetry";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export type MailTriageGuess = "promo" | "utile" | "incertain";
 
@@ -19,7 +20,7 @@ export type MailTriageItem = {
 };
 
 export async function listMailTriage(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   limit = 200,
 ): Promise<{
   ok: boolean;
@@ -36,7 +37,7 @@ export async function listMailTriage(
 }
 
 export async function runMailTriage(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   force = true,
   opts?: { train?: boolean; limit?: number },
 ): Promise<{
@@ -63,7 +64,7 @@ export async function runMailTriage(
   return res.json();
 }
 
-export async function learnMailTriage(userId = "moise"): Promise<{
+export async function learnMailTriage(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   reply?: string;
   learned?: number;
@@ -80,7 +81,7 @@ export async function learnMailTriage(userId = "moise"): Promise<{
 export async function setMailTriageGuess(
   id: string,
   guess: MailTriageGuess,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await fetchJsonRetry(
     `/assist/mail/triage/${encodeURIComponent(id)}/guess`,
@@ -94,7 +95,7 @@ export async function setMailTriageGuess(
   return res.json();
 }
 
-export async function applyMailTriage(userId = "moise"): Promise<{
+export async function applyMailTriage(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   reply?: string;
   error?: string;
@@ -110,7 +111,7 @@ export async function applyMailTriage(userId = "moise"): Promise<{
   return res.json();
 }
 
-export async function rejectMailTriage(userId = "moise"): Promise<{
+export async function rejectMailTriage(userId = DEFAULT_USER_ID): Promise<{
   ok: boolean;
   reply?: string;
   error?: string;

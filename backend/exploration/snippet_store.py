@@ -11,6 +11,7 @@ Les snippets validés sont également indexés dans le RAG (Qdrant) via
 from __future__ import annotations
 
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 
 def _row_get(row: Any, key: str | int, default: Any = None) -> Any:
@@ -337,7 +338,7 @@ def find_snippets_lexical(
     return [s for _, s in scored[:limit]]
 
 
-def backfill_facts(user_id: str = "moise") -> dict[str, Any]:
+def backfill_facts(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Indexe en mémoire (faits + RAG) les snippets passed pas encore sourcés."""
     listed = list_snippets(user_id=user_id, verdict="passed", limit=200)
     if not listed.get("ok"):

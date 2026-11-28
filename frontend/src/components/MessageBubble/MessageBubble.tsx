@@ -148,13 +148,21 @@ function DocPanel({
   defaultPath?: string;
 }) {
   const isMail = lang.toLowerCase() === "mail";
-  const canWrite = !isMail && Boolean(defaultPath);
+  const isInvoice =
+    lang.toLowerCase() === "invoice" ||
+    lang.toLowerCase() === "facture" ||
+    lang.toLowerCase() === "pdf";
+  const canWrite = !isMail && !isInvoice && Boolean(defaultPath);
   const [text, setText] = useState(initial);
   const [path, setPath] = useState(defaultPath || "");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const label = docLabel(lang);
+  const invoiceTitle =
+    isInvoice
+      ? initial.match(/^title\s*:\s*(.+)$/im)?.[1]?.trim() || "Facture PDF"
+      : null;
 
   useLayoutEffect(() => {
     if (!isMail) return;
@@ -209,7 +217,7 @@ function DocPanel({
               Créer le fichier
             </button>
           ) : null}
-          {isMail && artifactId && onOpenMailWorkspace ? (
+          {(isMail || isInvoice) && artifactId && onOpenMailWorkspace ? (
             <button
               type="button"
               className="bubble-code-btn bubble-code-btn-send"
@@ -242,6 +250,10 @@ function DocPanel({
           spellCheck
           rows={1}
         />
+      ) : isInvoice ? (
+        <pre className="bubble-code-edit bubble-doc-edit bubble-doc-readonly">
+          {invoiceTitle}
+        </pre>
       ) : canWrite ? (
         <textarea
           className="bubble-code-edit bubble-doc-edit"

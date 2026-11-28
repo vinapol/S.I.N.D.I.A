@@ -14,10 +14,10 @@ from input.models import get_llm_client
 from input.ollama_chat import ollama_chat
 from input.parse_guard import correct_intent, fast_path
 from input.parse_prompt import SYSTEM_PROMPT
+from core.identity import DEFAULT_USER_ID
 
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
-DEFAULT_USER_ID = os.getenv("DEFAULT_USER_ID", "moise")
 
 # compat : d'autres modules font encore `from input.parse import get_llm_client`
 __all__ = ["parse", "get_llm_client", "SYSTEM_PROMPT"]

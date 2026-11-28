@@ -20,7 +20,7 @@ export function FactAdd({ busy, onAdd }: Props) {
       <input
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="Nouveau fait… (ex. je m’appelle Moïse)"
+        placeholder="Nouveau fait… (ex. je travaille à Paris)"
         disabled={busy}
       />
       <AccentButton type="submit" disabled={busy || !value.trim()}>

@@ -13,6 +13,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 # Évite l'import circulaire avec perception.engine (tick enregistre ces capteurs).
 SYSTEM_USER_ID = os.getenv("PERCEPTION_SYSTEM_USER_ID", "sindia-system")
@@ -113,7 +114,7 @@ def collect_sindia(
     """Méta-monde interne SINDIA (files, faits, snippets, règles)."""
     seuils = _seuils_map(seuils)
     owner = user_id if user_id != SYSTEM_USER_ID else os.getenv(
-        "CONSOLIDATION_USER_ID", "moise"
+        "CONSOLIDATION_USER_ID", DEFAULT_USER_ID
     )
     conn = get_connection()
     try:
@@ -231,7 +232,7 @@ def collect_session(
     """Activité chat récente (messages / 10 min)."""
     seuils = _seuils_map(seuils)
     owner = user_id if user_id != SYSTEM_USER_ID else os.getenv(
-        "CONSOLIDATION_USER_ID", "moise"
+        "CONSOLIDATION_USER_ID", DEFAULT_USER_ID
     )
     conn = get_connection()
     try:
@@ -384,7 +385,7 @@ def collect_agenda(
     del snapshot_fn
     seuils = _seuils_map(seuils)
     owner = user_id if user_id != SYSTEM_USER_ID else os.getenv(
-        "CONSOLIDATION_USER_ID", "moise"
+        "CONSOLIDATION_USER_ID", DEFAULT_USER_ID
     )
     today = 0.0
     soon = 0.0

@@ -47,7 +47,7 @@ function isNonModelingTalk(msg: string): boolean {
 
 /** true si le message parle clairement de CAD atelier. */
 export function looksLikeCadConsigne(msg: string): boolean {
-  return /\b(?:cube|cylindre|cylinder|sph[eè]re|c[oô]ne|tore|plaque|bo[iî]te|[eé]querre|extrude|fillet|bevel|chamfer|chanfrein|pocket|inset|trou|hole|vissage|atelier|pi[eè]ce)\b|\d+(?:[.,]\d+)?\s*mm/i.test(
+  return /\b(?:cube|cylindre|cylinder|sph[eè]re|c[oô]ne|tore|plaque|bo[iî]te|[eé]querre|extrude|recul(?:e|er)|enfonc(?:e|er)|fillet|bevel|chamfer|chanfrein|pocket|inset|trou|hole|vissage|atelier|pi[eè]ce)\b|-?\d+(?:[.,]\d+)?\s*mm/i.test(
     msg,
   );
 }
@@ -106,25 +106,32 @@ export function parseConsigneCad(msg: string): ConsigneCad | null {
     return { kind: "new", prim, params };
   }
 
+  const reculeHit = /\b(?:recul(?:e|er)|enfonc(?:e|er))\b/i.test(m);
   const opHit = m.match(
-    /\b(extrude|extrusion|bossage|fillet|bevel|arrondi|chamfer|chanfrein|pocket|inset|poche|vissage|trou|hole)\b/i,
+    /\b(extrude|extrusion|bossage|fillet|bevel|arrondi|chamfer|chanfrein|pocket|inset|poche|fraisage|vissage|trou|hole)\b/i,
   );
-  if (opHit && !isNonModelingTalk(m)) {
-    const raw = opHit[1].toLowerCase();
+  if ((opHit || reculeHit) && !isNonModelingTalk(m)) {
+    const raw = (opHit?.[1] || "extrude").toLowerCase();
     let op = "extrude";
     if (/fillet|bevel|arrondi/.test(raw)) op = "fillet";
     else if (/chamfer|chanfrein/.test(raw)) op = "chamfer";
-    else if (/pocket|inset|poche/.test(raw)) op = "pocket";
+    else if (/pocket|inset|poche|fraisage/.test(raw)) op = "pocket";
     else if (/vissage|trou|hole/.test(raw)) op = "hole";
     const params: Record<string, number | string> = {};
-    const mm = m.match(/(\d+(?:[.,]\d+)?)\s*mm/i);
+    const mm = m.match(/(-?\d+(?:[.,]\d+)?)\s*mm/i);
     if (mm) {
-      const v = num(mm[1]);
-      if (op === "fillet") params.radius = v;
-      else if (op === "chamfer") params.length = v;
+      let v = num(mm[1]);
+      if (reculeHit && op === "extrude" && v > 0) v = -Math.abs(v);
+      if (op === "fillet") params.radius = Math.abs(v);
+      else if (op === "chamfer") params.length = Math.abs(v);
       else if (op === "extrude") params.distance = v;
-      else if (op === "hole") params.diameter = v;
-      else if (op === "pocket") params.depth = v;
+      else if (op === "hole") params.diameter = Math.abs(v);
+      else if (op === "pocket") {
+        params.depth = Math.abs(v);
+        params.inset = Math.abs(v);
+      }
+    } else if (reculeHit) {
+      params.distance = -3;
     }
     const faceHit = m.match(
       /\bface\s+(top|bottom|front|back|left|right|haut|bas)\b/i,

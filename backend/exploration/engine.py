@@ -20,6 +20,7 @@ from db import get_connection
 from exploration.code_extractor import extract_code_knowledge
 from exploration import web_wander
 from memory.create_memory import create_memory
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _DATA_DIR = _BACKEND_DIR / "data"
@@ -100,7 +101,7 @@ def _file_matches_sujets(rel_path: str, abs_path: Path, sujets: list[str]) -> bo
 
 def _project_root_and_targets(
     targets: list[str] | None = None,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[Path, list[str], str | None]:
     """Racine projet actif + targets + project_id (fallback SINDIA)."""
     try:
@@ -118,7 +119,7 @@ def discover_files(
     targets: list[str] | None = None,
     sujets: list[str] | None = None,
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     root: Path | None = None,
 ) -> list[str]:
     """Liste les fichiers éligibles ; filtre optionnel par sujets désignés."""
@@ -231,10 +232,10 @@ def status() -> dict:
     state = _load_state()
     sujets = _norm_sujets(state.get("sujets"))
     root, targets, project_id = _project_root_and_targets(
-        state.get("targets"), user_id="moise"
+        state.get("targets"), user_id=DEFAULT_USER_ID
     )
     all_files = discover_files(
-        targets, sujets=sujets, user_id="moise", root=root
+        targets, sujets=sujets, user_id=DEFAULT_USER_ID, root=root
     )
     explored_set = set(state.get("explored_files", []))
     # Comptage explorés restreint au périmètre courant (sujets inclus)
@@ -287,7 +288,7 @@ def add_web_links(urls: list[str], *, start_if_idle: bool = True) -> dict:
     return st
 
 
-def step_web(user_id: str = "moise") -> dict:
+def step_web(user_id: str = DEFAULT_USER_ID) -> dict:
     """Un tour d'errance web (prochain lien pending)."""
     state = _load_state()
     sujets = _norm_sujets(state.get("sujets"))
@@ -309,7 +310,7 @@ def step_web(user_id: str = "moise") -> dict:
     return res
 
 
-def step(user_id: str = "moise") -> dict:
+def step(user_id: str = DEFAULT_USER_ID) -> dict:
     """Effectue un cycle d'exploration sur le prochain fichier non encore exploré."""
     state = _load_state()
     sujets = _norm_sujets(state.get("sujets"))
@@ -528,7 +529,7 @@ def _n2_sujets_filter(sujets: list[str]) -> list[str]:
     return kept
 
 
-def challenges_status(user_id: str = "moise") -> dict:
+def challenges_status(user_id: str = DEFAULT_USER_ID) -> dict:
     """Retourne l'état du Niveau 2 (challenges + snippets)."""
     import exploration.code_challenges as _cc
     import exploration.snippet_store as _ss
@@ -568,7 +569,7 @@ def challenges_status(user_id: str = "moise") -> dict:
     }
 
 
-def step_challenge(user_id: str = "moise", challenge_id: str | None = None) -> dict:
+def step_challenge(user_id: str = DEFAULT_USER_ID, challenge_id: str | None = None) -> dict:
     """Résout un challenge : génère, exécute, stocke en mémoire."""
     if not _level2_enabled():
         return {
@@ -739,7 +740,7 @@ def step_challenge(user_id: str = "moise", challenge_id: str | None = None) -> d
 
 
 def step_challenge_isolated(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     challenge_id: str | None = None,
     *,
     timeout_s: float = 240.0,

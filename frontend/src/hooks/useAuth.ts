@@ -6,6 +6,7 @@ import {
   type AuthUser,
 } from "../api/auth";
 import { onAuthRequired } from "../lib/httpAuth";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 type State =
   | { status: "loading" }
@@ -21,7 +22,7 @@ export function useAuth() {
       if (!st.enabled) {
         setState({
           status: "ready",
-          user: { user_id: "moise", display_name: "moise" },
+          user: { user_id: DEFAULT_USER_ID, display_name: DEFAULT_USER_ID },
           authDisabled: true,
         });
         return;
@@ -31,7 +32,7 @@ export function useAuth() {
         if (me.auth_disabled) {
           setState({
             status: "ready",
-            user: { user_id: "moise" },
+            user: { user_id: DEFAULT_USER_ID },
             authDisabled: true,
           });
           return;
@@ -46,12 +47,12 @@ export function useAuth() {
       } catch {
         setState({
           status: "login",
-          defaultUser: st.bootstrap_user || "moise",
+          defaultUser: st.bootstrap_user || DEFAULT_USER_ID,
         });
       }
     } catch {
       // Backend down / 502 — proposer login quand même (ou retry)
-      setState({ status: "login", defaultUser: "moise" });
+      setState({ status: "login", defaultUser: DEFAULT_USER_ID });
     }
   }, []);
 
@@ -61,7 +62,7 @@ export function useAuth() {
 
   useEffect(() => {
     return onAuthRequired(() => {
-      setState({ status: "login", defaultUser: "moise" });
+      setState({ status: "login", defaultUser: DEFAULT_USER_ID });
     });
   }, []);
 
@@ -74,7 +75,7 @@ export function useAuth() {
 
   const logout = useCallback(async () => {
     await apiLogout();
-    setState({ status: "login", defaultUser: "moise" });
+    setState({ status: "login", defaultUser: DEFAULT_USER_ID });
   }, []);
 
   return { state, onLoginSuccess, logout, reload: check };

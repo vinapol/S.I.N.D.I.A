@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type CodeChatTurn = {
   id: string;
   role: string;
@@ -27,7 +28,7 @@ export async function sendCodeChat(body: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      user_id: body.userId || "moise",
+      user_id: body.userId || DEFAULT_USER_ID,
       session_id: body.sessionId,
       message: body.message,
       path: body.path || null,
@@ -41,7 +42,7 @@ export async function sendCodeChat(body: {
 
 export async function loadCodeChatHistory(
   sessionId: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   limit = 200,
 ): Promise<{ ok: boolean; data?: CodeChatTurn[]; error?: string }> {
   const q = new URLSearchParams({

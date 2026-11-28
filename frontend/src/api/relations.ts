@@ -1,5 +1,6 @@
 import type { InstanceRel, SubsetRel } from "./memory";
 import type { ComposeRel, DeclRel, PairRel, SetOpRel } from "./memory";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export type RelData = {
   subsets: SubsetRel[];
@@ -10,7 +11,7 @@ export type RelData = {
   composes?: ComposeRel[];
 };
 
-export async function listRelations(userId = "moise") {
+export async function listRelations(userId = DEFAULT_USER_ID) {
   const res = await fetch(
     `/memory/relations?user_id=${encodeURIComponent(userId)}`,
   );
@@ -18,7 +19,7 @@ export async function listRelations(userId = "moise") {
   return res.json() as Promise<{ ok: boolean; data?: RelData; error?: string }>;
 }
 
-export async function createSubset(child: string, parent: string, userId = "moise") {
+export async function createSubset(child: string, parent: string, userId = DEFAULT_USER_ID) {
   const res = await fetch("/memory/relations/subset", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -28,7 +29,7 @@ export async function createSubset(child: string, parent: string, userId = "mois
   return res.json();
 }
 
-export async function deleteSubset(child: string, parent: string, userId = "moise") {
+export async function deleteSubset(child: string, parent: string, userId = DEFAULT_USER_ID) {
   const q = new URLSearchParams({ user_id: userId, child, parent });
   const res = await fetch(`/memory/relations/subset?${q}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -38,7 +39,7 @@ export async function deleteSubset(child: string, parent: string, userId = "mois
 export async function createInstance(
   element: string,
   setName: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   mediaUri?: string | null,
 ) {
   const res = await fetch("/memory/relations/instance", {

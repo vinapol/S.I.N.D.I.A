@@ -3,6 +3,7 @@ import { listCandidates, listFacts } from "../api/index";
 import { listRelations } from "../api/relations";
 import { wrapMemoryActions } from "./memoryWrap";
 import { useMemoryState } from "./useMemoryState";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export function useMemory() {
   const s = useMemoryState();
@@ -14,7 +15,7 @@ export function useMemory() {
     try {
       const offset = s.candidatesPage * s.candidatesPageSize;
       const [f, r, c] = await Promise.all([
-        listFacts("moise", {
+        listFacts(DEFAULT_USER_ID, {
           conflit: s.factsFilter.onlyConflicts ? true : undefined,
           include_expired: s.factsFilter.includeExpired || undefined,
           provenance: s.factsFilter.provenance || "all",
@@ -22,7 +23,7 @@ export function useMemory() {
           sort: s.factsFilter.sort || "recent",
         }),
         listRelations(),
-        listCandidates("moise", "pending", {
+        listCandidates(DEFAULT_USER_ID, "pending", {
           limit: s.candidatesPageSize,
           offset,
         }),
@@ -75,7 +76,7 @@ export function useMemory() {
   const refreshCandidates = useCallback(async () => {
     try {
       const offset = s.candidatesPage * s.candidatesPageSize;
-      const c = await listCandidates("moise", "pending", {
+      const c = await listCandidates(DEFAULT_USER_ID, "pending", {
         limit: s.candidatesPageSize,
         offset,
       });

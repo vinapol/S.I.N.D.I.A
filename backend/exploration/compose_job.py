@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from core.identity import DEFAULT_USER_ID
 
 
 def main() -> int:
@@ -18,7 +19,7 @@ def main() -> int:
 
     from exploration.compose_causal import step
 
-    out = step(user_id=str(req.get("user_id") or "moise"))
+    out = step(user_id=str(req.get("user_id") or DEFAULT_USER_ID))
     sys.stdout.write(json.dumps(out, ensure_ascii=False, default=str) + "\n")
     sys.stdout.flush()
     return 0 if out.get("ok") else 1

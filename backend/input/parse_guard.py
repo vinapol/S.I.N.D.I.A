@@ -956,17 +956,30 @@ _FAST_MAIL_LIST_RE = re.compile(
 )
 
 
+_INVOICE_SIREN_RE = re.compile(
+    r"(?i)\b(?:siren|siret)\s*[:=]?\s*(\d{9,14})\b|\b(\d{14})\b|\b(\d{9})\b"
+)
+_INVOICE_ADDR_RE = re.compile(
+    r"(?i)\badresse(?:\s+client)?\s*[:=]\s*(.+?)(?=\s+(?:siren|siret|prestation|objet)\b|$)"
+)
+_INVOICE_DESC_RE = re.compile(
+    r"(?i)\b(?:prestation|objet|désignation|description)\s*[:=]\s*(.+?)(?=\s+(?:siren|siret|adresse)\b|$)"
+)
+
+
 def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
-    """Extrait client / jours / description pour GENERATE_INVOICE_PDF."""
+    """Extrait client / jours / description / SIREN / adresse pour GENERATE_INVOICE_PDF."""
     out = dict(base or {})
     out.setdefault("content", msg)
     out["query"] = None
     cm = _INVOICE_CLIENT_RE.search(msg)
     if cm and not out.get("client_name"):
         name = cm.group(1).strip(" .,;:!?)")
-        # Couper avant « pour N j » / « de 3 jours »
+        # Couper avant « pour N j » / « de 3 jours » / SIREN / adresse
         name = re.split(
-            r"(?i)\s+(?:de\s+)?\d|\s+(?:jours?|jh)\b|\s+à\s+", name, maxsplit=1
+            r"(?i)\s+(?:de\s+)?\d|\s+(?:jours?|jh)\b|\s+à\s+|\s+siren\b|\s+siret\b|\s+adresse\b|\s+prestation\b",
+            name,
+            maxsplit=1,
         )[0].strip()
         if name:
             out["client_name"] = name
@@ -976,6 +989,26 @@ def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
             out["days"] = float(dm.group(1).replace(",", "."))
         except Exception:
             pass
+    if not out.get("client_siren"):
+        sm = _INVOICE_SIREN_RE.search(msg)
+        if sm:
+            digits = next((g for g in sm.groups() if g), "") or ""
+            if len(digits) >= 9:
+                out["client_siren"] = digits[:9]
+    if not out.get("client_address"):
+        am = _INVOICE_ADDR_RE.search(msg)
+        if am:
+            addr = am.group(1).strip(" .,;")
+            if addr:
+                out["client_address"] = addr
+    if not out.get("description"):
+        dm2 = _INVOICE_DESC_RE.search(msg)
+        if dm2:
+            desc = dm2.group(1).strip(" .,;")
+            if desc:
+                out["description"] = desc
+    if re.search(r"(?i)\b(?:brouillon|force|draft)\b", msg):
+        out["force"] = True
     return out
 
 
@@ -1233,6 +1266,28 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ):
         url = m_url.group(1).rstrip(").,;]")
         return "READ_PAGE", _nulled(url=url, content=msg, query=None)
+
+    # Registre factures — liste / lecture par n°
+    if re.search(
+        r"(?i)\b(?:liste|lister|montre|afficher?|voir)\s+(?:mes\s+|les\s+)?factures?\b"
+        r"|\bmes\s+factures\b"
+        r"|\bfactures?\s+enregistr",
+        msg,
+    ) and not _GENERATE_INVOICE_RE.search(msg):
+        cm = re.search(r"(?i)\b(?:client|pour)\s+([A-Za-z0-9][\w &.'-]{1,60})", msg)
+        return "LIST_INVOICES", _nulled(
+            content=msg,
+            client=cm.group(1).strip() if cm else None,
+        )
+    m_fac = re.search(r"(?i)\b(FAC-\d{6}-\w+)\b", msg)
+    if m_fac and re.search(
+        r"(?i)\b(?:facture|montre|ouvre|retrouver|référence|reference)\b", msg
+    ):
+        return "GET_INVOICE", _nulled(
+            content=msg,
+            invoice_number=m_fac.group(1).upper(),
+            query=m_fac.group(1).upper(),
+        )
 
     # Générer une facture PDF (avant lecture — « génère une facture »)
     if _GENERATE_INVOICE_RE.search(msg):

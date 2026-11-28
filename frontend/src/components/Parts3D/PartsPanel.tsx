@@ -39,6 +39,7 @@ import {
 } from "./MeshViewer";
 import type { BBoxInfo } from "./meshMath";
 import "./PartsPanel.css";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 
 type Mem = ReturnType<typeof useMemory>;
 
@@ -327,6 +328,11 @@ export function PartsPanel({ mem }: Props) {
   const viewerApiRef = useRef<MeshViewerApi | null>(null);
   const consigneRef = useRef<HTMLInputElement>(null);
   const runConsigneRef = useRef<(msg: string) => Promise<void>>(async () => {});
+  /** Face cliquée synchronisée (évite consigne / Extrude sur une face périmée). */
+  const faceRef = useRef<AtelierFace>(face);
+  const facePickRef = useRef<FacePick | null>(null);
+  faceRef.current = face;
+  facePickRef.current = facePick;
 
   useEffect(() => {
     function sync(e: Event) {
@@ -361,6 +367,8 @@ export function PartsPanel({ mem }: Props) {
   });
 
   const onFacePick = useCallback((pick: FacePick) => {
+    faceRef.current = pick.face;
+    facePickRef.current = pick;
     setFacePick(pick);
     setFace(pick.face);
     setStatusHint(
@@ -384,7 +392,31 @@ export function PartsPanel({ mem }: Props) {
     void refreshList();
   }, [refreshList]);
 
-  async function loadMeta(meta: MeshMeta) {
+  async function refreshAtelierOps(pid: string) {
+    try {
+      const part = await cadFetch(
+        `/cad/atelier/part/${encodeURIComponent(pid)}`,
+      );
+      const pops = Array.isArray(part?.part?.ops)
+        ? (part.part.ops as Array<Record<string, unknown>>)
+        : Array.isArray(part?.ops)
+          ? (part.ops as Array<Record<string, unknown>>)
+          : [];
+      if (pops.length) {
+        setOpsList(pops);
+        setOpsCount(pops.length);
+        return pops.length;
+      }
+    } catch {
+      /* liste / meta seule */
+    }
+    return 0;
+  }
+
+  async function loadMeta(
+    meta: MeshMeta,
+    opts?: { preserveOps?: boolean },
+  ) {
     setBusy(true);
     setError(null);
     try {
@@ -396,25 +428,24 @@ export function PartsPanel({ mem }: Props) {
       setActive({ meta, buffer: buf, ext: extOf(meta.path) });
       setPieceName(meta.name.replace(/\.[^.]+$/, ""));
       setDistance(null);
-      if (meta.source === "atelier" || (meta as MeshMeta & { atelier?: boolean }).atelier) {
+      const isAtelier =
+        meta.source === "atelier" ||
+        Boolean((meta as MeshMeta & { atelier?: boolean }).atelier);
+      if (isAtelier) {
         setPartId(meta.id);
-        const ops = Array.isArray((meta as MeshMeta & { ops?: unknown[] }).ops)
-          ? ((meta as MeshMeta & { ops: Array<Record<string, unknown>> }).ops)
-          : [];
-        setOpsList(ops);
-        setOpsCount(ops.length || 1);
-        if (ops.length === 0) {
-          try {
-            const part = await cadFetch(`/cad/atelier/part/${encodeURIComponent(meta.id)}`);
-            const pops = Array.isArray(part?.part?.ops)
-              ? (part.part.ops as Array<Record<string, unknown>>)
-              : Array.isArray(part?.ops)
-                ? (part.ops as Array<Record<string, unknown>>)
-                : [];
-            setOpsList(pops);
-            setOpsCount(pops.length || 1);
-          } catch {
-            /* liste seule */
+        if (!opts?.preserveOps) {
+          const ops = Array.isArray(meta.ops)
+            ? (meta.ops as Array<Record<string, unknown>>)
+            : [];
+          if (ops.length > 0) {
+            setOpsList(ops);
+            setOpsCount(ops.length);
+          }
+          // Toujours resync depuis le doc atelier (liste mesh souvent incomplète).
+          const n = await refreshAtelierOps(meta.id);
+          if (!n && ops.length === 0) {
+            setOpsList([]);
+            setOpsCount(1);
           }
         }
       } else {
@@ -497,10 +528,13 @@ export function PartsPanel({ mem }: Props) {
     }
   }
 
-  async function loadMeshFromApiMeta(mesh: MeshMeta) {
+  async function loadMeshFromApiMeta(
+    mesh: MeshMeta,
+    opts?: { preserveOps?: boolean },
+  ) {
     await refreshList();
     try {
-      await loadMeta(mesh);
+      await loadMeta(mesh, opts);
       return;
     } catch {
       /* retry via liste */
@@ -509,7 +543,15 @@ export function PartsPanel({ mem }: Props) {
       const listed = await listMeshes();
       const hit = listed.find((m) => m.id === mesh.id) || listed[0];
       if (hit) {
-        await loadMeta(hit);
+        await loadMeta(
+          {
+            ...hit,
+            ops: mesh.ops ?? hit.ops,
+            atelier: true,
+            source: hit.source || "atelier",
+          },
+          opts,
+        );
         return;
       }
     } catch (e) {
@@ -539,18 +581,30 @@ export function PartsPanel({ mem }: Props) {
     if (nextOps) {
       setOpsList(nextOps);
       setOpsCount(nextOps.length);
+    } else if (data.part?.id || data.mesh?.id) {
+      await refreshAtelierOps(String(data.part?.id || data.mesh?.id));
     }
     setStatusHint(data.reply || "Atelier OK");
     setFacePick(null);
     setFaceSelectMode(true);
     setMeasureMode(false);
-    if (data.mesh) await loadMeshFromApiMeta(data.mesh);
+    if (data.mesh) {
+      await loadMeshFromApiMeta(
+        {
+          ...data.mesh,
+          ops: nextOps ?? data.mesh.ops,
+          atelier: true,
+          source: data.mesh.source || "atelier",
+        },
+        { preserveOps: Boolean(nextOps?.length) },
+      );
+    }
     if (data.element) {
       try {
         await createInstance(
           data.element,
           data.set_name || "pieces_3d",
-          "moise",
+          DEFAULT_USER_ID,
           data.media_uri,
         );
         await mem?.refresh?.();
@@ -650,14 +704,16 @@ export function PartsPanel({ mem }: Props) {
     setBusy(true);
     setError(null);
     try {
+      const activeFace = faceRef.current;
+      const pick = facePickRef.current;
       const data = await cadFetch("/cad/atelier/op", {
         method: "POST",
         body: JSON.stringify({
           part_id: partId || active?.meta.id,
           op,
-          face,
-          ...(facePick && (op === "hole" || op === "vissage" || op === "pocket")
-            ? { x: facePick.uv.x, y: facePick.uv.y }
+          face: (extra.face as string | undefined) || activeFace,
+          ...(pick && (op === "hole" || op === "vissage" || op === "pocket")
+            ? { x: pick.uv.x, y: pick.uv.y }
             : {}),
           ...extra,
         }),
@@ -850,7 +906,7 @@ export function PartsPanel({ mem }: Props) {
       const uri = active.meta.path.startsWith("/")
         ? `file://${active.meta.path}`
         : active.meta.path;
-      await createInstance(name, "pieces_3d", "moise", uri);
+      await createInstance(name, "pieces_3d", DEFAULT_USER_ID, uri);
       const dims = bbox
         ? ` bbox=${formatMm(bbox.size.x)}×${formatMm(bbox.size.y)}×${formatMm(bbox.size.z)}`
         : "";
@@ -897,14 +953,15 @@ export function PartsPanel({ mem }: Props) {
     setConsigneReply(null);
     setError(null);
     try {
-      // LLM parseur CAD dédié (pas de fast_path regex).
+      // Face cliquée (ref sync) — pas l’état React éventuellement en retard.
+      const activeFace = faceRef.current;
       const data = await cadFetch("/cad/atelier/consigne", {
         method: "POST",
         body: JSON.stringify({
           message: msg,
-          user_id: "moise",
+          user_id: DEFAULT_USER_ID,
           part_id: partId || active?.meta.id || null,
-          face,
+          face: activeFace,
           name: pieceName || null,
         }),
       });
@@ -1171,8 +1228,12 @@ export function PartsPanel({ mem }: Props) {
           />
           <ToolBtn
             label="Undo"
-            title="Annuler la dernière opération"
-            disabled={busy || opsCount <= 1}
+            title={
+              opsList.length > 1 || opsCount > 1
+                ? "Annuler la dernière opération (ou dis « annule »)"
+                : "Rien à annuler — seulement le solide de base"
+            }
+            disabled={busy || (!partId && !active) || (opsList.length <= 1 && opsCount <= 1)}
             onClick={() => void onAtelierUndo()}
             icon={<IconUndo />}
           />
@@ -1511,18 +1572,22 @@ export function PartsPanel({ mem }: Props) {
               <ol className="p3d-ops-list">
                 {opsList.map((op, i) => {
                   const name = String(op.op || "?");
+                  const faceTag =
+                    typeof op.face === "string" && op.face
+                      ? ` · ${op.face}`
+                      : "";
                   const detail =
                     op.distance != null
-                      ? ` ${op.distance}mm`
+                      ? ` ${op.distance}mm${faceTag}`
                       : op.depth != null
-                        ? ` ${op.depth}mm`
+                        ? ` ${op.depth}mm${faceTag}`
                         : op.radius != null
-                          ? ` r=${op.radius}`
+                          ? ` r=${op.radius}${faceTag}`
                           : op.diameter != null
-                            ? ` Ø${op.diameter}`
+                            ? ` Ø${op.diameter}${faceTag}`
                             : op.sx != null
                               ? ` ${op.sx}×${op.sy ?? "?"}×${op.sz ?? "?"}`
-                              : "";
+                              : faceTag;
                   return (
                     <li key={`${name}-${i}`}>
                       <button

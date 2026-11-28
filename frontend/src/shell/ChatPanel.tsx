@@ -220,12 +220,18 @@ export function ChatPanel(p: Props) {
             aria-controls="sys-panel"
             onClick={toggleSys}
           >
-            <img
-              className="orb-face"
-              src={p.loading ? "/avatar/portrait-busy.png" : "/avatar/portrait-idle.png"}
-              alt=""
+            <svg
+              className="orb-glyph"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
               aria-hidden="true"
-            />
+            >
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
             <span className="orb-ring" aria-hidden="true" />
           </button>
           <button

@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 
 def _iso(value: Any) -> str | None:
@@ -24,7 +25,7 @@ def _select_cols() -> str:
 
 def ensure(
     session_id: str,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     title: str | None = None,
     project_id: str | None = None,
 ) -> dict[str, Any]:
@@ -74,7 +75,7 @@ def ensure(
 
 
 def create(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     title: str | None = None,
     project_id: str | None = None,
 ) -> dict[str, Any]:
@@ -107,7 +108,7 @@ def save(
     session_id: str,
     turns: list[dict[str, Any]],
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     title: str | None = None,
     project_id: str | None = None,
 ) -> None:

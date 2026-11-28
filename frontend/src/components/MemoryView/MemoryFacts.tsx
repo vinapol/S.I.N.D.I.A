@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Fact } from "../../api/memoryTypes";
 import type { useMemory } from "../../hooks/useMemory";
+import { PROJECT_PROVENANCE } from "../../lib/identity";
 import { FactAdd } from "../FactAdd/FactAdd";
 import { FactRow } from "../FactRow/FactRow";
 import "./MemoryFacts.filters.css";
@@ -9,19 +10,21 @@ type Mem = ReturnType<typeof useMemory>;
 
 type ProvOpt =
   | "all"
-  | "moise.pro"
   | "user"
   | "mail"
   | "doc"
   | "web"
   | "code"
   | "machine"
-  | "causal";
+  | "causal"
+  | string;
 type SortOpt = "recent" | "confidence";
 
 const PROVENANCE_OPTIONS: { id: ProvOpt; label: string }[] = [
   { id: "all", label: "Toutes les sources" },
-  { id: "moise.pro", label: "moise.pro" },
+  ...(PROJECT_PROVENANCE
+    ? [{ id: PROJECT_PROVENANCE, label: PROJECT_PROVENANCE }]
+    : []),
   { id: "user", label: "Moi" },
   { id: "mail", label: "Mail" },
   { id: "web", label: "Web" },
@@ -37,7 +40,7 @@ const SORT_OPTIONS: { id: SortOpt; label: string }[] = [
 ];
 
 const PROV_LABEL: Record<string, string> = {
-  "moise.pro": "moise.pro",
+  ...(PROJECT_PROVENANCE ? { [PROJECT_PROVENANCE]: PROJECT_PROVENANCE } : {}),
   user: "Moi",
   mail: "Mail",
   doc: "Docs",
@@ -50,7 +53,7 @@ const PROV_LABEL: Record<string, string> = {
 };
 
 const PROV_ORDER = [
-  "moise.pro",
+  ...(PROJECT_PROVENANCE ? [PROJECT_PROVENANCE] : []),
   "user",
   "mail",
   "doc",
@@ -183,7 +186,9 @@ export function MemoryFacts({ mem }: { mem: Mem }) {
 
       <p className="fact-count">
         {mem.facts.length} souvenir{mem.facts.length === 1 ? "" : "s"}
-        {prov === "moise.pro" ? " · moise.pro" : ""}
+        {PROJECT_PROVENANCE && prov === PROJECT_PROVENANCE
+          ? ` · ${PROJECT_PROVENANCE}`
+          : ""}
         {prov === "user" ? " · te concernant" : ""}
         {prov === "web" ? " · web" : ""}
         {qDraft.trim() ? ` · « ${qDraft.trim()} »` : ""}

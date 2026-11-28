@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type ConsolidationStatus = {
   ok: boolean;
   active: boolean;
@@ -32,7 +33,7 @@ export async function getConsolidationStatus(): Promise<ConsolidationStatus> {
 }
 
 export async function startConsolidation(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<ConsolidationStatus> {
   const res = await fetch("/memory/consolidation/start", {
     method: "POST",
@@ -48,7 +49,7 @@ export async function stopConsolidation(): Promise<ConsolidationStatus> {
 }
 
 export async function stepConsolidation(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<Record<string, unknown>> {
   const res = await fetch(
     `/memory/consolidation/step?user_id=${encodeURIComponent(userId)}`,
@@ -58,7 +59,7 @@ export async function stepConsolidation(
 }
 
 export async function listConsolidationProposals(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ ok: boolean; proposals: ConsolidationProposal[] }> {
   const res = await fetch(
     `/memory/consolidation/proposals?user_id=${encodeURIComponent(userId)}&statut=pending`,
@@ -68,7 +69,7 @@ export async function listConsolidationProposals(
 
 export async function acceptConsolidationProposal(
   id: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<Record<string, unknown>> {
   const res = await fetch(
     `/memory/consolidation/proposals/${encodeURIComponent(id)}/accept?user_id=${encodeURIComponent(userId)}`,
@@ -79,7 +80,7 @@ export async function acceptConsolidationProposal(
 
 export async function rejectConsolidationProposal(
   id: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<Record<string, unknown>> {
   const res = await fetch(
     `/memory/consolidation/proposals/${encodeURIComponent(id)}/reject?user_id=${encodeURIComponent(userId)}`,

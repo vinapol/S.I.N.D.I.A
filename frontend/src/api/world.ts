@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type WorldState = {
   ok: boolean;
   user_id: string;
@@ -33,7 +34,7 @@ export type WorldState = {
   };
 };
 
-export async function getWorldState(userId = "moise"): Promise<WorldState> {
+export async function getWorldState(userId = DEFAULT_USER_ID): Promise<WorldState> {
   const res = await fetch(
     `/world/state?user_id=${encodeURIComponent(userId)}`,
   );

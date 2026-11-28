@@ -8,6 +8,7 @@ from db import get_connection
 from memory.conflicts import filter_winners
 from memory.events import journal_events
 from memory.qdrant_store import search_facts
+from core.identity import DEFAULT_USER_ID
 
 
 def _evenements_rescents(user_id: str, limit: int = 20) -> list[dict]:
@@ -168,7 +169,7 @@ def _rerank(rows: list[dict], query: str) -> list[dict]:
         try:
             from session.projects import get_active_project
 
-            proj = get_active_project(str(row.get("user_id") or "moise"))
+            proj = get_active_project(str(row.get("user_id") or DEFAULT_USER_ID))
             if proj and f"project:{proj['id']}" in tags:
                 score += 0.35
         except Exception:

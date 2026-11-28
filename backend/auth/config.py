@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 load_dotenv(_BACKEND / ".env", override=True)
@@ -25,7 +26,7 @@ COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip().lower() in (
 )
 COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower() or "lax"
 TOKEN_TTL_S = int(os.getenv("AUTH_TOKEN_TTL_S", str(60 * 60 * 24 * 14)))  # 14 j
-BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or "moise").strip() or "moise"
+BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
 BOOTSTRAP_PASSWORD = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
 
 _SECRET_FILE = Path(

@@ -60,6 +60,8 @@ const SELECT_COLOR = 0xff8c42;
 const HOVER_COLOR = 0xffc078;
 const BASE_COLOR = 0x7fb4ff;
 const NORMAL_DOT = 0.9;
+/** Tolérance plan (mm) — évite de prendre la face opposée parallèle. */
+const PLANE_TOL = 0.15;
 const CLICK_PX = 5;
 
 /**
@@ -161,12 +163,13 @@ function collectMeshes(root: THREE.Object3D): THREE.Mesh[] {
   return out;
 }
 
-/** Indices de faces coplanaires (même normale) à partir d'un triangle cliqué. */
+/** Indices de triangles du même plan (normale + distance), pas juste parallèle. */
 function gatherCoplanarFaces(
   geometry: THREE.BufferGeometry,
   seedFace: number,
   worldNormal: THREE.Vector3,
-  meshMatrix: THREE.Matrix3,
+  matrixWorld: THREE.Matrix4,
+  seedPointWorld: THREE.Vector3,
 ): number[] {
   const idx = geometry.index;
   const pos = geometry.getAttribute("position");
@@ -177,6 +180,8 @@ function gatherCoplanarFaces(
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const n = new THREE.Vector3();
+  const mid = new THREE.Vector3();
+  const nRef = worldNormal.clone().normalize();
   const selected: number[] = [];
 
   for (let f = 0; f < faceCount; f++) {
@@ -192,12 +197,18 @@ function gatherCoplanarFaces(
       i1 = f * 3 + 1;
       i2 = f * 3 + 2;
     }
-    a.fromBufferAttribute(pos, i0);
-    b.fromBufferAttribute(pos, i1);
-    c.fromBufferAttribute(pos, i2);
+    a.fromBufferAttribute(pos, i0).applyMatrix4(matrixWorld);
+    b.fromBufferAttribute(pos, i1).applyMatrix4(matrixWorld);
+    c.fromBufferAttribute(pos, i2).applyMatrix4(matrixWorld);
     n.subVectors(b, a).cross(c.clone().sub(a)).normalize();
-    n.applyMatrix3(meshMatrix).normalize();
-    if (n.dot(worldNormal) >= NORMAL_DOT) selected.push(f);
+    // Repli si aire nulle
+    if (n.lengthSq() < 1e-12) {
+      n.copy(nRef);
+    }
+    if (n.dot(nRef) < NORMAL_DOT) continue;
+    mid.copy(a).add(b).add(c).multiplyScalar(1 / 3);
+    const dist = Math.abs(mid.clone().sub(seedPointWorld).dot(nRef));
+    if (dist <= PLANE_TOL) selected.push(f);
   }
   if (!selected.includes(seedFace)) selected.push(seedFace);
   return selected;
@@ -618,11 +629,13 @@ export function MeshViewer({
         .clone()
         .applyMatrix3(nMat)
         .normalize();
+      mesh.updateMatrixWorld(true);
       const faces = gatherCoplanarFaces(
         mesh.geometry,
         hit.faceIndex!,
         worldN,
-        nMat,
+        mesh.matrixWorld,
+        hit.point,
       );
       setOverlay("hover", mesh, faces, HOVER_COLOR, 0.35);
     }
@@ -664,11 +677,13 @@ export function MeshViewer({
         .clone()
         .applyMatrix3(nMat)
         .normalize();
+      mesh.updateMatrixWorld(true);
       const faces = gatherCoplanarFaces(
         mesh.geometry,
         hit.faceIndex!,
         worldN,
-        nMat,
+        mesh.matrixWorld,
+        hit.point,
       );
       setOverlay("select", mesh, faces, SELECT_COLOR, 0.55);
       clearOverlay("hover");

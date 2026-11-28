@@ -10,7 +10,10 @@ type Props = {
 };
 
 async function loadPdfBytes(fileSrc: string): Promise<Uint8Array> {
-  const res = await fetch(fileSrc);
+  const res = await fetch(fileSrc, { credentials: "include" });
+  if (res.status === 401) {
+    throw new Error("non authentifié — reconnecte-toi");
+  }
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }

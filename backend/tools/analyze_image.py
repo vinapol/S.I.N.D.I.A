@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 
 def analyze_image(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     path: str | None = None,
     obs_id: str | None = None,
     media_uri: str | None = None,

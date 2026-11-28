@@ -1,4 +1,5 @@
 import { fetchJsonRetry, httpErrorMessage } from "./fetchRetry";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export type ChatResponse = {
   ok: boolean;
@@ -28,7 +29,7 @@ export async function sendChat(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message,
-        user_id: opts.userId ?? "moise",
+        user_id: opts.userId ?? DEFAULT_USER_ID,
         session_id: opts.sessionId,
         voice: opts.voice ?? false,
         project_id: opts.projectId || null,

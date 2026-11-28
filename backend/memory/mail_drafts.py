@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _DIR = Path(__file__).resolve().parent.parent / "data" / "mail_drafts"
 
 
 def _path(user_id: str) -> Path:
-    safe = "".join(c for c in (user_id or "moise") if c.isalnum() or c in "-_")[:40]
+    safe = "".join(c for c in (user_id or DEFAULT_USER_ID) if c.isalnum() or c in "-_")[:40]
     return _DIR / f"{safe}.json"
 
 

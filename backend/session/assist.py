@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from memory.mail_drafts import clear_draft, get_draft, save_draft
+from core.identity import DEFAULT_USER_ID, OWNER_DISPLAY_NAME
 
 _MAIL_TO_RE = re.compile(
     r"(?i)(?:mail|e-?mail|courriel|message)\s+"
@@ -24,20 +25,18 @@ _META_RE = re.compile(
     r")\b"
 )
 
-_MAIL_COMPOSE_SYSTEM = """
-Tu rédiges un brouillon d'e-mail professionnel en français pour Moïse Techer
-(intégrateur / sites web — WordPress et sites personnalisés).
+_MAIL_COMPOSE_SYSTEM = f"""
+Tu rédiges un brouillon d'e-mail professionnel en français pour {OWNER_DISPLAY_NAME}
+(prestations / services — détail fourni par le contexte mémoire).
 Réponds UNIQUEMENT avec un JSON valide, sans markdown :
-{"subject":"…","body":"…"}
+{{"subject":"…","body":"…"}}
 Règles :
-- body : commence par « Bonjour, », termine par « Bien cordialement,\\nMoïse »
+- body : commence par « Bonjour, », termine par « Bien cordialement,\\n{OWNER_DISPLAY_NAME} »
 - 4 à 8 phrases utiles ; ne recopie JAMAIS la demande utilisateur telle quelle
 - si prospection / relance : ton clair, valeur courte, call-to-action léger
 - subject : 3 à 8 mots, professionnel, pas une question, JAMAIS d'adresse e-mail
-- N'invente JAMAIS de métier (meubles, teck, etc.) à partir du local-part
-  de l'adresse destinataire
-- Si la demande parle de site / web / WordPress : utilise UNIQUEMENT les
-  offres du contexte mémoire (tarifs, WordPress, site personnalisé sur devis)
+- N'invente JAMAIS de métier à partir du local-part de l'adresse destinataire
+- Si la demande parle d'une offre : utilise UNIQUEMENT le contexte mémoire
 - Interdit d'inventer un autre business que celui du contexte / de la demande
 """
 
@@ -115,7 +114,7 @@ def parse_mail_request(message: str) -> dict[str, str]:
     return {"to": to, "subject": subject, "hint": hint}
 
 
-def _offer_memory_context(user_id: str = "moise") -> str:
+def _offer_memory_context(user_id: str = DEFAULT_USER_ID) -> str:
     """Faits offres (moise.pro / site) pour ancrer la rédaction."""
     try:
         from memory.recall_memory import recall_memory
@@ -221,7 +220,7 @@ def compose_mail_llm(
     goal: str,
     to: str = "",
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     hint: str = "",
 ) -> tuple[str, str]:
     """Rédige objet + corps via LLM (repli déterministe si échec)."""
@@ -291,7 +290,7 @@ def _format_draft_reply(to: str, subject: str, body: str, *, need_to: bool) -> s
 
 def build_mail_draft(
     message: str,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     project_id: str | None = None,
 ) -> dict[str, Any]:
@@ -426,7 +425,7 @@ def parse_draft_panel(text: str) -> dict[str, str]:
 
 
 def confirm_mail_send(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     message: str | None = None,
     *,
     to: str | None = None,

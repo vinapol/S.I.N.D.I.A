@@ -14,10 +14,11 @@ import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 ACTIVE = os.getenv("BRIEFING_ACTIVE", "1") not in ("", "0", "false", "False")
 TTS_ON = os.getenv("BRIEFING_TTS", "1") not in ("", "0", "false", "False")
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 
 _STATE_PATH = Path(
     os.getenv("BRIEFING_STATE")

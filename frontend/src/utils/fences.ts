@@ -60,6 +60,9 @@ const DOC_LABELS: Record<string, string> = {
   markdown: "markdown",
   plain: "texte",
   output: "sortie",
+  invoice: "facture",
+  facture: "facture",
+  pdf: "pdf",
 };
 
 export type ArtifactKind = "code" | "mail" | "texte" | "document";
@@ -203,6 +206,23 @@ export function splitCodeFences(raw: string): FencePart[] {
   return parts.length > 0 ? parts : [{ kind: "text", text: raw }];
 }
 
+/** Extrait media:/title: d’un bloc ```invoice. */
+export function parseInvoiceFence(body: string): {
+  title?: string;
+  media?: string;
+  client?: string;
+} {
+  const title = body.match(/^title\s*:\s*(.+)$/im)?.[1]?.trim();
+  const media = body.match(/^media\s*:\s*(\S+)/im)?.[1]?.trim();
+  const client = body.match(/^client\s*:\s*(.+)$/im)?.[1]?.trim();
+  return { title, media, client };
+}
+
+export function isInvoiceLang(lang: string): boolean {
+  const l = lang.toLowerCase();
+  return l === "invoice" || l === "facture" || l === "pdf";
+}
+
 function artifactKind(lang: string): ArtifactKind {
   const l = lang.toLowerCase();
   if (l === "mail") return "mail";
@@ -222,6 +242,7 @@ function artifactShort(kind: ArtifactKind, lang: string): string {
   }
   if (kind === "mail") return "MAIL";
   if (kind === "texte") return "TXT";
+  if (isInvoiceLang(lang)) return "FAC";
   return "DOC";
 }
 
@@ -230,6 +251,10 @@ function artifactTitle(kind: ArtifactKind, lang: string, body: string, index: nu
   if (kind === "mail") {
     const sujet = body.match(/^(?:Objet|Subject)\s*:\s*(.+)$/im);
     return sujet?.[1]?.trim() || first || `Brouillon mail ${index + 1}`;
+  }
+  if (isInvoiceLang(lang)) {
+    const inv = parseInvoiceFence(body);
+    return inv.title || first || `Facture ${index + 1}`;
   }
   if (kind === "code") {
     const path = body.match(/Fichier suggéré\s*:\s*`([^`]+)`/i);

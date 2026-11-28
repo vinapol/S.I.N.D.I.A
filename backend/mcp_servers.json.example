@@ -1,5 +1,5 @@
 {
-  "_doc": "Copier vers mcp_servers.json (non versionné). stdio: commande locale. HTTP: url + headers avec ${ENV_VAR}.",
+  "_doc": "Copier vers mcp_servers.json (non versionné). Exemple stdio local uniquement — pas de serveurs distants branchés dans le dépôt.",
   "défaut_timeout_s": 60,
   "serveurs": {
     "fichiers": {
@@ -9,20 +9,6 @@
         "@modelcontextprotocol/server-filesystem",
         "/ABS/PATH/TO/sindia"
       ]
-    },
-    "github": {
-      "url": "https://api.githubcopilot.com/mcp/",
-      "headers": {
-        "Authorization": "Bearer ${GITHUB_MCP_PAT}"
-      },
-      "timeout": 90
-    },
-    "texer": {
-      "url": "https://api.plateform.zot-si.fr/mcp",
-      "headers": {
-        "Authorization": "Bearer ${TEXER_MCP_TOKEN}"
-      },
-      "timeout": 90
     }
   }
 }

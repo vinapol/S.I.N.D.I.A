@@ -12,6 +12,7 @@ from typing import Any
 from db import get_connection
 from memory.consolidation import group_exact_duplicates, pick_dedup_keepers
 from memory.manage import delete_fact_row
+from core.identity import DEFAULT_USER_ID
 
 SITE_OFFRE_SOURCE = "web:https://vinapol.github.io/site-offre/"
 EXPLORATION_L2_SOURCE = "exploration:level2"
@@ -148,7 +149,7 @@ def _apply_fact_deletes(user_id: str, ids: list[str]) -> dict[str, Any]:
 
 
 def preview(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     kinds: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
@@ -171,7 +172,7 @@ def preview(
 
 
 def run(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     dry_run: bool = True,
     kinds: frozenset[str] | set[str] | None = None,

@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 // Phase 3 — Perception : journal (mesures + anomalies + jobs) et jobs capteurs.
 
 export type PerceptionMesure = {
@@ -25,7 +26,7 @@ export type PerceptionJournal = {
 };
 
 export async function getPerceptionJournal(
-  userId = "moise", limit = 50,
+  userId = DEFAULT_USER_ID, limit = 50,
 ): Promise<PerceptionJournal> {
   const res = await fetch(
     `/perception?user_id=${encodeURIComponent(userId)}&limit=${limit}`,
@@ -36,7 +37,7 @@ export async function getPerceptionJournal(
   return data.data as PerceptionJournal;
 }
 
-export async function runPerceptionNow(userId = "moise") {
+export async function runPerceptionNow(userId = DEFAULT_USER_ID) {
   const res = await fetch("/perception/run", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -49,7 +50,7 @@ export async function runPerceptionNow(userId = "moise") {
 export async function upsertMachineJob(
   intervalle_s: number,
   seuils: Record<string, number>,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ) {
   const res = await fetch("/perception", {
     method: "POST",
@@ -62,7 +63,7 @@ export async function upsertMachineJob(
   return res.json();
 }
 
-export async function deletePerceptionJob(jobId: string, userId = "moise") {
+export async function deletePerceptionJob(jobId: string, userId = DEFAULT_USER_ID) {
   const q = `user_id=${encodeURIComponent(userId)}`;
   const res = await fetch(
     `/perception/${encodeURIComponent(jobId)}?${q}`, { method: "DELETE" },

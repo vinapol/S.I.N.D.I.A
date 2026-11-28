@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from db import get_connection
 from memory.qdrant_store import upsert_fact
+from core.identity import DEFAULT_USER_ID
 
 
 def main() -> None:
@@ -25,7 +26,7 @@ def main() -> None:
             upsert_fact(
                 fact_id=row["id"],
                 content=row["content"],
-                user_id=row["user_id"] or "moise",
+                user_id=row["user_id"] or DEFAULT_USER_ID,
                 tags=list(row["tags"] or []),
             )
             ok += 1

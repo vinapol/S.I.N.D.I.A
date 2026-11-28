@@ -1,25 +1,43 @@
-"""Générer une facture PDF (prestations FR) — checklist graphe + ReportLab.
+"""Générer une facture PDF finale archivée (prestations FR) — ReportLab + SIRENE.
 
-Pas encore Factur-X XML / PDP : PDF A4 avec mentions B2B utiles.
-TJM par défaut : MOISE_TJM / SLACK_CODEUR_TJM (200).
+PDF original inaltérable (écriture unique + empreinte SHA-256).
+TJM par défaut : MOISE_TJM / SLACK_CODEUR_TJM.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-from datetime import date, datetime, timedelta
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from dotenv import load_dotenv
+from core.identity import DEFAULT_USER_ID
+
 _BACKEND = Path(__file__).resolve().parent.parent
+load_dotenv(_BACKEND / ".env", override=False)
+
 MEDIA_ROOT = Path(os.getenv("MEDIA_PATH", str(_BACKEND / "data" / "media")))
 if not MEDIA_ROOT.is_absolute():
     MEDIA_ROOT = (_BACKEND / MEDIA_ROOT).resolve()
 
+_SIREN_RE = re.compile(r"\b(\d{9})\b")
+_SIRET_RE = re.compile(r"\b(\d{14})\b")
+_CP_RE = re.compile(r"\b\d{5}\b")
+
 _DEFAULT_TJM = float(os.getenv("MOISE_TJM") or os.getenv("SLACK_CODEUR_TJM") or "200")
+_DEFAULT_SERVICE = (
+    os.getenv("INVOICE_DEFAULT_SERVICE")
+    or "Prestation de services informatiques : développement / intégration web, "
+    "automatisations et pilotage de projet"
+).strip()
 _FRANCHISE_MARKERS = frozenset(
     {
         "franchise",
@@ -31,6 +49,18 @@ _FRANCHISE_MARKERS = frozenset(
     }
 )
 _MENTION_293B = "TVA non applicable, art. 293 B du CGI"
+_PENALTY_LEGAL = (
+    "Escompte pour paiement anticipé : néant.<br/>"
+    "Pénalités de retard : taux d'intérêt égal au taux directeur de la Banque "
+    "centrale européenne applicable à son opération de refinancement la plus "
+    "récente, majoré de 10 points de pourcentage (art. L441-10 du Code de "
+    "commerce), exigibles le jour suivant la date de règlement figurant sur "
+    "la facture, sans qu'un rappel soit nécessaire.<br/>"
+    "Indemnité forfaitaire pour frais de recouvrement : 40 € "
+    "(art. D441-5 du Code de commerce)."
+)
+
+_entreprise_cache: dict[str, dict[str, str] | None] = {}
 
 
 def _is_franchise(tva_raw: str) -> bool:
@@ -43,17 +73,104 @@ def _is_franchise(tva_raw: str) -> bool:
 
 
 def _issuer_defaults() -> dict[str, str]:
+    """Émetteur uniquement via .env — pas de nom/email personnel en dur."""
     return {
-        "name": (os.getenv("INVOICE_ISSUER_NAME") or "Moïse Vinapol (EI)").strip(),
-        "address": (
-            os.getenv("INVOICE_ISSUER_ADDRESS") or "Paris, France"
-        ).strip(),
+        "name": (os.getenv("INVOICE_ISSUER_NAME") or "").strip(),
+        "address": (os.getenv("INVOICE_ISSUER_ADDRESS") or "").strip(),
         "siren": (os.getenv("INVOICE_ISSUER_SIREN") or "").strip(),
         "siret": (os.getenv("INVOICE_ISSUER_SIRET") or "").strip(),
         "tva": (os.getenv("INVOICE_ISSUER_TVA") or "").strip(),
-        "email": (os.getenv("INVOICE_ISSUER_EMAIL") or "techermoisearhel@gmail.com").strip(),
-        "forme": (os.getenv("INVOICE_ISSUER_FORME") or "Entrepreneur individuel").strip(),
+        "email": (os.getenv("INVOICE_ISSUER_EMAIL") or "").strip(),
+        "forme": (os.getenv("INVOICE_ISSUER_FORME") or "").strip(),
     }
+
+
+def _siren_luhn_ok(siren: str) -> bool:
+    s = re.sub(r"\D", "", siren or "")
+    if len(s) != 9:
+        return False
+    total = 0
+    for i, ch in enumerate(reversed(s)):
+        n = int(ch)
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _tva_intracom_fr(siren: str) -> str | None:
+    s = re.sub(r"\D", "", siren or "")
+    if not _siren_luhn_ok(s):
+        return None
+    key = (12 + 3 * (int(s) % 97)) % 97
+    return f"FR{key:02d}{s}"
+
+
+def _address_complete(addr: str | None) -> bool:
+    a = (addr or "").strip()
+    if len(a) < 12:
+        return False
+    if not _CP_RE.search(a):
+        return False
+    # Rue / n° : au moins un chiffre hors CP, ou un mot-type voie
+    sans_cp = _CP_RE.sub("", a)
+    if re.search(r"\d", sans_cp):
+        return True
+    return bool(
+        re.search(
+            r"(?i)\b(?:rue|av(?:enue)?|bd|boulevard|impasse|chemin|place|all[eé]e|route)\b",
+            a,
+        )
+    )
+
+
+def _description_detailed(desc: str | None) -> bool:
+    d = (desc or "").strip()
+    if len(d) < 40:
+        return False
+    # Trop générique : « Prestation — 4 jour(s)-homme »
+    if re.fullmatch(
+        r"(?i)prestation(?:\s+de\s+services?)?\s*[—\-–:]\s*\d+[^\w].*\bjour.*",
+        d,
+    ):
+        return False
+    return True
+
+
+def _lookup_entreprise(siren: str) -> dict[str, str] | None:
+    """Annuaire Recherche Entreprises (SIRENE) — adresse / SIRET / nom."""
+    s = re.sub(r"\D", "", siren or "")
+    if not _siren_luhn_ok(s):
+        return None
+    if s in _entreprise_cache:
+        return _entreprise_cache[s]
+    url = (
+        "https://recherche-entreprises.api.gouv.fr/search?"
+        + urllib.parse.urlencode({"q": s, "page": 1, "per_page": 1})
+    )
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "SINDIA-invoice/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        row = (data.get("results") or [None])[0]
+        if not row:
+            _entreprise_cache[s] = None
+            return None
+        siege = row.get("siege") or {}
+        addr = (siege.get("adresse") or "").strip()
+        out = {
+            "name": (row.get("nom_complet") or row.get("nom_raison_sociale") or "").strip(),
+            "address": addr,
+            "siret": (siege.get("siret") or "").strip(),
+            "siren": s,
+        }
+        _entreprise_cache[s] = out
+        return out
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+        _entreprise_cache[s] = None
+        return None
 
 
 def _parse_lines(raw: Any, *, default_tva: float = 20.0) -> list[dict[str, Any]]:
@@ -66,7 +183,6 @@ def _parse_lines(raw: Any, *, default_tva: float = 20.0) -> list[dict[str, Any]]
         try:
             raw = json.loads(raw)
         except Exception:
-            # "3j dev web" → une ligne
             return [
                 {
                     "description": raw,
@@ -92,7 +208,11 @@ def _parse_lines(raw: Any, *, default_tva: float = 20.0) -> list[dict[str, Any]]
         if not isinstance(item, dict):
             continue
         if "tva_rate" in item or "tva" in item:
-            tr = float(item.get("tva_rate") if item.get("tva_rate") is not None else item.get("tva"))
+            tr = float(
+                item.get("tva_rate")
+                if item.get("tva_rate") is not None
+                else item.get("tva")
+            )
         else:
             tr = default_tva
         out.append(
@@ -120,33 +240,202 @@ def _euro(n: float) -> str:
     return f"{n:,.2f} €".replace(",", " ").replace(".", ",")
 
 
-def _invoice_number(explicit: str | None) -> str:
+def _invoice_number(
+    user_id: str,
+    explicit: str | None,
+    *,
+    when: date | None = None,
+) -> str:
+    """N° séquentiel FAC-YYYYMM-NNNN (registre) ; explicite si fourni."""
     if explicit and str(explicit).strip():
         return str(explicit).strip()
-    today = date.today()
-    return f"FAC-{today.strftime('%Y%m')}-{uuid4().hex[:6].upper()}"
+    try:
+        from memory.invoices import allocate_invoice_number
+
+        return allocate_invoice_number(user_id, when=when)
+    except Exception:
+        # Repli hors DB : horodatage + suffixe court (tests / CI)
+        d = when or date.today()
+        return f"FAC-{d.strftime('%Y%m')}-{uuid4().hex[:4].upper()}"
 
 
-def _checklist_warnings(issuer: dict[str, str], client_siren: str) -> list[str]:
+def _penalty_clause_html() -> str:
+    custom = (os.getenv("INVOICE_PENALTY_CLAUSE") or "").strip()
+    if custom:
+        return custom.replace("\n", "<br/>")
+    return _PENALTY_LEGAL
+
+
+def _checklist_warnings(
+    issuer: dict[str, str],
+    *,
+    client_siren: str,
+    client_address: str,
+    description: str,
+    issuer_siren_ok: bool,
+    client_siren_ok: bool,
+) -> list[str]:
     w: list[str] = []
     if not issuer.get("siren") and not issuer.get("siret"):
-        w.append("SIREN/SIRET émetteur manquant (INVOICE_ISSUER_SIREN)")
+        w.append("SIREN/SIRET émetteur manquant (INVOICE_ISSUER_SIREN dans .env)")
+    elif issuer.get("siren") and not issuer_siren_ok:
+        w.append(f"SIREN émetteur invalide (clé de contrôle) : {issuer.get('siren')}")
+    if not _address_complete(issuer.get("address")):
+        w.append(
+            "Adresse postale émetteur incomplète "
+            "(INVOICE_ISSUER_ADDRESS : rue, CP, ville)"
+        )
     tva = issuer.get("tva") or ""
     if not tva:
         w.append("N° TVA émetteur manquant (ou INVOICE_ISSUER_TVA=FRANCHISE_293B)")
     if not (client_siren or "").strip():
-        w.append("SIREN client manquant (mention e-invoicing)")
+        w.append(
+            "SIREN du client manquant — indique-le (9 chiffres) "
+            "ex. « facture pour ACME SIREN 123456789 »"
+        )
+    elif not client_siren_ok:
+        w.append(f"SIREN client invalide (clé de contrôle) : {client_siren}")
+    if not _address_complete(client_address):
+        w.append(
+            "Adresse postale du client manquante "
+            "(ex. « adresse client : 10 rue X, 75015 Paris »)"
+        )
+    if not _description_detailed(description):
+        w.append(
+            "Désignation de prestation trop vague — précise l'objet "
+            "(ex. « prestation : dev React + API, sprint mars »)"
+        )
     return w
 
 
 def _blocking_gaps(warnings: list[str]) -> list[str]:
-    """Mentions e-invoicing / identité bloquantes sans `force=True`."""
-    keys = ("SIREN/SIRET émetteur", "SIREN client")
+    keys = (
+        "SIREN/SIRET émetteur",
+        "SIREN émetteur invalide",
+        "SIREN du client",
+        "SIREN client invalide",
+        "Adresse postale émetteur",
+        "Adresse postale du client",
+        "Désignation de prestation",
+    )
     return [w for w in warnings if any(k in w for k in keys)]
 
 
+def _siren_from_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    siret = _SIRET_RE.search(text)
+    if siret:
+        return siret.group(1)[:9]
+    m = _SIREN_RE.search(text)
+    return m.group(1) if m else None
+
+
+def _lookup_client_siren(user_id: str, client_name: str) -> str | None:
+    """Cherche un SIREN lié au client dans les faits mémoire."""
+    name = (client_name or "").strip()
+    if not name or name.lower() in {"client", "le client"}:
+        return None
+    try:
+        from db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT content FROM facts
+                WHERE user_id = %s
+                  AND content ILIKE %s
+                  AND content ~ '[0-9]{9}'
+                ORDER BY created_at DESC NULLS LAST
+                LIMIT 20
+                """,
+                (user_id, f"%{name}%"),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            content = (
+                str(row["content"] or "")
+                if hasattr(row, "keys")
+                else str(row[0] if row else "")
+            )
+            hit = _siren_from_text(content)
+            issuer = (_issuer_defaults().get("siren") or "").strip()
+            if hit and hit != issuer and _siren_luhn_ok(hit):
+                return hit
+    except Exception:
+        return None
+    return None
+
+
+def _lookup_client_address(user_id: str, client_name: str) -> str | None:
+    name = (client_name or "").strip()
+    if not name or name.lower() in {"client", "le client"}:
+        return None
+    try:
+        from db import get_connection
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT content FROM facts
+                WHERE user_id = %s
+                  AND content ILIKE %s
+                  AND content ~ '[0-9]{5}'
+                ORDER BY created_at DESC NULLS LAST
+                LIMIT 20
+                """,
+                (user_id, f"%{name}%"),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            content = (
+                str(row["content"] or "")
+                if hasattr(row, "keys")
+                else str(row[0] if row else "")
+            )
+            m = re.search(
+                r"(?i)adresse(?:\s+(?:postale|client|si[eè]ge))?\s*[:=]\s*(.+)",
+                content,
+            )
+            cand = (m.group(1).strip() if m else content.strip())
+            if _address_complete(cand):
+                return cand.split("\n")[0].strip()[:200]
+    except Exception:
+        return None
+    return None
+
+
+def _archive_write(path: Path, pdf_bytes: bytes) -> dict[str, str]:
+    """Écrit un PDF final une seule fois + empreinte SHA-256 (inaltérable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        raise FileExistsError(f"facture déjà archivée : {path.name}")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(pdf_bytes)
+    digest = hashlib.sha256(pdf_bytes).hexdigest()
+    meta = {
+        "sha256": digest,
+        "bytes": str(len(pdf_bytes)),
+        "archived_at": date.today().isoformat(),
+        "status": "original_archive",
+    }
+    meta_path = path.with_suffix(path.suffix + ".sha256.json")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    try:
+        path.chmod(0o444)
+        meta_path.chmod(0o444)
+    except OSError:
+        pass
+    return meta
+
+
 def generate_invoice_pdf(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     client_name: str | None = None,
     client_address: str | None = None,
@@ -164,33 +453,102 @@ def generate_invoice_pdf(
     force: bool = False,
     **_extra,
 ) -> dict[str, Any]:
-    """Crée une facture PDF sous MEDIA_PATH/invoices/{user}/…"""
-    del _extra
-    uid = (user_id or "moise").strip() or "moise"
+    """Crée une facture PDF finale sous MEDIA_PATH/invoices/{user}/archive/…"""
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     issuer = _issuer_defaults()
     client = (client_name or "Client").strip() or "Client"
     c_addr = (client_address or "").strip()
     c_siren = (client_siren or "").strip()
     c_tva = (client_tva or "").strip()
+    desc_in = (description or "").strip()
+
+    blob = " ".join(
+        str(x)
+        for x in (
+            client_siren,
+            client_address,
+            description,
+            _extra.get("content"),
+            _extra.get("query"),
+            _extra.get("text"),
+            notes,
+            client,
+        )
+        if x
+    )
+    if not c_siren:
+        c_siren = (_siren_from_text(blob) or "").strip()
+    if not c_siren:
+        c_siren = (_lookup_client_siren(uid, client) or "").strip()
+
+    # Enrichissement SIRENE (émetteur + client)
+    if issuer.get("siren") and (
+        not _address_complete(issuer.get("address")) or not issuer.get("siret")
+    ):
+        ent_i = _lookup_entreprise(issuer["siren"])
+        if ent_i:
+            if not _address_complete(issuer.get("address")) and ent_i.get("address"):
+                issuer["address"] = ent_i["address"]
+            if not issuer.get("siret") and ent_i.get("siret"):
+                issuer["siret"] = ent_i["siret"]
+
+    if c_siren:
+        ent_c = _lookup_entreprise(c_siren)
+        if ent_c:
+            if not c_addr and ent_c.get("address"):
+                c_addr = ent_c["address"]
+            if client.lower() in {"client", "le client"} and ent_c.get("name"):
+                client = ent_c["name"]
+            if not c_tva:
+                # Assujetti probable → TVA intracom calculée (affichage)
+                c_tva = _tva_intracom_fr(c_siren) or ""
+
+    if not c_addr:
+        c_addr = (_lookup_client_address(uid, client) or "").strip()
+
+    # Adresse client dans le message
+    if not c_addr:
+        am = re.search(
+            r"(?i)adresse(?:\s+client)?\s*[:=]\s*(.+?)(?:\s+siren\b|\s+siret\b|$)",
+            blob,
+        )
+        if am and _address_complete(am.group(1)):
+            c_addr = am.group(1).strip(" .,;")
+
+    force_flag = bool(force) or bool(
+        re.search(r"(?i)\b(?:force|brouillon|draft)\b", blob)
+    )
+
     franchise = _is_franchise(issuer.get("tva") or "")
-    warnings = _checklist_warnings(issuer, c_siren)
-    gaps = _blocking_gaps(warnings)
-    if gaps and not force:
-        return {
-            "ok": False,
-            "blocked": True,
-            "error": "Checklist facture incomplète — renseigne SIREN ou force=true",
-            "warnings": warnings,
-            "blocking": gaps,
-            "hint": "INVOICE_ISSUER_SIREN + client_siren, ou force=true pour brouillon",
-        }
+    issuer_ok = _siren_luhn_ok(issuer.get("siren") or "") if issuer.get("siren") else False
+    client_ok = _siren_luhn_ok(c_siren) if c_siren else False
 
     default_rate = 0.0 if franchise else 20.0
     rate = float(tva_rate if tva_rate is not None else default_rate)
     parsed = _parse_lines(lines, default_tva=rate)
     if not parsed:
         qty = float(days if days is not None else 1.0)
-        desc = (description or f"Prestation — {qty:g} jour(s)-homme").strip()
+        if desc_in:
+            desc = desc_in
+            if days is not None and not re.search(r"(?i)\bjour", desc):
+                desc = f"{desc} — {qty:g} jour(s)-homme"
+        else:
+            # Extraire une nature depuis le message hors gabarit jours/SIREN
+            nature = ""
+            nm = re.search(
+                r"(?i)(?:prestation|objet|désignation|description)\s*[:=]\s*(.+)",
+                blob,
+            )
+            if nm:
+                nature = nm.group(1).strip()
+                nature = re.split(
+                    r"(?i)\s+(?:siren|siret|adresse)\b", nature, maxsplit=1
+                )[0].strip(" .,;")
+            if not nature or len(nature) < 12:
+                nature = _DEFAULT_SERVICE
+            desc = (
+                f"{nature} — {qty:g} jour(s)-homme à {_euro(_DEFAULT_TJM)} HT / jour"
+            )
         parsed = [
             {
                 "description": desc,
@@ -199,29 +557,93 @@ def generate_invoice_pdf(
                 "tva_rate": rate,
             }
         ]
-    # Franchise : forcer 0 % sauf taux explicitement passé en arg outil
+
+    line_desc = " | ".join(str(ln["description"]) for ln in parsed)
+
+    warnings = _checklist_warnings(
+        issuer,
+        client_siren=c_siren,
+        client_address=c_addr,
+        description=line_desc,
+        issuer_siren_ok=issuer_ok or not bool(issuer.get("siren")),
+        client_siren_ok=client_ok or not bool(c_siren),
+    )
+    # Si SIREN présent mais invalide, forcer le flag ok à False dans checklist
+    if issuer.get("siren") and not issuer_ok:
+        pass  # déjà dans warnings
+    if c_siren and not client_ok:
+        pass
+
+    gaps = _blocking_gaps(warnings)
+    if gaps and not force_flag:
+        hint_parts = []
+        if any("Adresse postale émetteur" in g for g in gaps):
+            hint_parts.append("renseigne INVOICE_ISSUER_ADDRESS dans .env")
+        if any("Adresse postale du client" in g for g in gaps):
+            hint_parts.append("ajoute l'adresse client ou un SIREN reconnu SIRENE")
+        if any("Désignation" in g for g in gaps):
+            hint_parts.append("détaille la prestation (prestation: …)")
+        if any("SIREN" in g for g in gaps):
+            hint_parts.append("vérifie les SIREN (9 chiffres, clé valide)")
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": "Checklist facture incomplète — mentions obligatoires manquantes.",
+            "warnings": warnings,
+            "blocking": gaps,
+            "hint": " ; ".join(hint_parts)
+            or "Complète les mentions ou dis « brouillon ».",
+            "issuer_siren": issuer.get("siren") or None,
+        }
+
     if franchise and tva_rate is None:
         for ln in parsed:
             ln["tva_rate"] = 0.0
 
     try:
-        issued = (
-            date.fromisoformat(issue_date)
-            if issue_date
-            else date.today()
-        )
+        issued = date.fromisoformat(issue_date) if issue_date else date.today()
     except Exception:
         issued = date.today()
     try:
-        serviced = (
-            date.fromisoformat(service_date) if service_date else issued
-        )
+        serviced = date.fromisoformat(service_date) if service_date else issued
     except Exception:
         serviced = issued
     due = issued + timedelta(days=max(0, int(due_days if due_days is not None else 30)))
-    number = _invoice_number(invoice_number)
 
-    # Totaux
+    # N° déjà référencé dans le registre → bloquer (sauf force → nouveau n°)
+    if invoice_number and str(invoice_number).strip() and not force_flag:
+        try:
+            from memory.invoices import number_exists
+
+            if number_exists(uid, str(invoice_number).strip()):
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "error": (
+                        f"N° {str(invoice_number).strip()} déjà enregistré "
+                        "dans le registre."
+                    ),
+                    "invoice_number": str(invoice_number).strip(),
+                    "hint": "Consulte-le (`montre facture FAC-…`) ou génère sans n° forcé.",
+                }
+        except Exception:
+            pass
+
+    number = _invoice_number(
+        uid,
+        None if force_flag and invoice_number else invoice_number,
+        when=issued,
+    )
+    # force + n° déjà pris → allouer un nouveau
+    if force_flag and invoice_number:
+        try:
+            from memory.invoices import number_exists
+
+            if number_exists(uid, str(invoice_number).strip()):
+                number = _invoice_number(uid, None, when=issued)
+        except Exception:
+            pass
+
     rows_calc: list[dict[str, Any]] = []
     total_ht = 0.0
     total_tva = 0.0
@@ -236,7 +658,6 @@ def generate_invoice_pdf(
         rows_calc.append({**ln, "ht": ht, "tva": tva})
     total_ttc = total_ht + total_tva
 
-    # PDF
     try:
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4
@@ -256,19 +677,33 @@ def generate_invoice_pdf(
             "hint": "pip install reportlab",
         }
 
-    out_dir = MEDIA_ROOT / "invoices" / uid
+    out_dir = MEDIA_ROOT / "invoices" / uid / "archive"
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_num = re.sub(r"[^A-Za-z0-9._\-]+", "_", number)[:80]
     path = out_dir / f"{safe_num}.pdf"
-    rel = f"invoices/{uid}/{path.name}"
+    rel = f"invoices/{uid}/archive/{path.name}"
     media_uri = f"/media/{rel}"
+
+    if path.exists() and not force_flag:
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": f"Facture {number} déjà archivée (inaltérable).",
+            "media_uri": media_uri,
+            "path": str(path),
+            "hint": "Utilise un autre n° ou consulte l'archive existante.",
+        }
+    if path.exists() and force_flag:
+        # Jamais écraser : nouveau n° séquentiel
+        number = _invoice_number(uid, None, when=issued)
+        safe_num = re.sub(r"[^A-Za-z0-9._\-]+", "_", number)[:80]
+        path = out_dir / f"{safe_num}.pdf"
+        rel = f"invoices/{uid}/archive/{path.name}"
+        media_uri = f"/media/{rel}"
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
-        "InvTitle",
-        parent=styles["Heading1"],
-        fontSize=18,
-        spaceAfter=8,
+        "InvTitle", parent=styles["Heading1"], fontSize=18, spaceAfter=4
     )
     h_style = ParagraphStyle(
         "InvH",
@@ -277,12 +712,7 @@ def generate_invoice_pdf(
         spaceBefore=10,
         spaceAfter=4,
     )
-    body = ParagraphStyle(
-        "InvBody",
-        parent=styles["Normal"],
-        fontSize=9,
-        leading=12,
-    )
+    body = ParagraphStyle("InvBody", parent=styles["Normal"], fontSize=9, leading=12)
     small = ParagraphStyle(
         "InvSmall",
         parent=styles["Normal"],
@@ -291,8 +721,12 @@ def generate_invoice_pdf(
         textColor=colors.HexColor("#444444"),
     )
 
+    # Build en mémoire puis archive atomique
+    import io
+
+    buf = io.BytesIO()
     doc = SimpleDocTemplate(
-        str(path),
+        buf,
         pagesize=A4,
         leftMargin=18 * mm,
         rightMargin=18 * mm,
@@ -306,7 +740,8 @@ def generate_invoice_pdf(
         Paragraph(
             f"Date d'émission : {issued.isoformat()}<br/>"
             f"Date de prestation : {serviced.isoformat()}<br/>"
-            f"Échéance : {due.isoformat()}<br/>"
+            f"Échéance de paiement : {due.isoformat()} "
+            f"({int(due_days if due_days is not None else 30)} jours)<br/>"
             f"Catégorie d'opération : <b>prestation de services</b>",
             body,
         )
@@ -324,9 +759,11 @@ def generate_invoice_pdf(
     if franchise:
         issuer_txt += f"{_MENTION_293B}<br/>"
     elif issuer.get("tva"):
-        issuer_txt += f"N° TVA : {issuer['tva']}<br/>"
+        issuer_txt += f"N° TVA intracommunautaire : {issuer['tva']}<br/>"
     else:
-        issuer_txt += "TVA : (à compléter / franchise en base)<br/>"
+        computed = _tva_intracom_fr(issuer.get("siren") or "")
+        if computed:
+            issuer_txt += f"N° TVA intracommunautaire : {computed}<br/>"
     if issuer.get("email"):
         issuer_txt += f"{issuer['email']}<br/>"
 
@@ -336,7 +773,7 @@ def generate_invoice_pdf(
     if c_siren:
         client_txt += f"SIREN : {c_siren}<br/>"
     if c_tva:
-        client_txt += f"TVA : {c_tva}<br/>"
+        client_txt += f"N° TVA intracommunautaire : {c_tva}<br/>"
 
     parties = Table(
         [[Paragraph(issuer_txt, body), Paragraph(client_txt, body)]],
@@ -356,11 +793,9 @@ def generate_invoice_pdf(
         )
     )
     story.append(parties)
-    story.append(Paragraph("Prestations", h_style))
+    story.append(Paragraph("Désignation des prestations", h_style))
 
-    table_data = [
-        ["Désignation", "Qté", "PU HT", "TVA %", "Total HT"]
-    ]
+    table_data = [["Désignation", "Qté", "PU HT", "TVA %", "Total HT"]]
     for ln in rows_calc:
         table_data.append(
             [
@@ -398,48 +833,114 @@ def generate_invoice_pdf(
         totals_html += f"<br/><i>{_MENTION_293B}</i>"
     story.append(Paragraph(totals_html, body))
     story.append(Paragraph("Conditions de paiement", h_style))
-    story.append(
-        Paragraph(
-            "Escompte pour paiement anticipé : néant.<br/>"
-            "En cas de retard de paiement, des pénalités au taux légal seront "
-            "exigibles sans rappel, ainsi qu'une indemnité forfaitaire de 40 € "
-            "pour frais de recouvrement (art. L441-10 et D441-5 Code de commerce).",
-            small,
-        )
-    )
+    story.append(Paragraph(_penalty_clause_html(), small))
     if notes:
         story.append(Paragraph("Notes", h_style))
         story.append(Paragraph(str(notes), small))
-    if warnings:
-        story.append(Paragraph("À compléter", h_style))
+    if warnings and force_flag:
+        story.append(Paragraph("Mentions à vérifier (émission forcée)", h_style))
         story.append(
-            Paragraph(
-                "<br/>".join(f"• {w}" for w in warnings),
-                small,
-            )
+            Paragraph("<br/>".join(f"• {w}" for w in warnings), small)
         )
-    story.append(Spacer(1, 12))
-    story.append(
-        Paragraph(
-            "Document généré par S.I.N.D.I.A. — PDF de travail. "
-            "Factur-X / dépôt PDP : prochaine étape.",
-            small,
-        )
-    )
 
     doc.build(story)
+    pdf_bytes = buf.getvalue()
+    try:
+        meta = _archive_write(path, pdf_bytes)
+    except FileExistsError as exc:
+        return {
+            "ok": False,
+            "blocked": True,
+            "error": str(exc),
+            "media_uri": media_uri,
+            "path": str(path),
+        }
 
-    # Ancrage léger mémoire (best-effort)
+    document_id: str | None = None
+    try:
+        from memory.documents import save_document
+
+        saved = save_document(
+            uid,
+            path.name,
+            pdf_bytes,
+            mime_type="application/pdf",
+            title=f"Facture {number} — {client}",
+        )
+        if saved.get("ok") and isinstance(saved.get("data"), dict):
+            document_id = str(saved["data"].get("id") or "") or None
+    except Exception:
+        document_id = None
+
+    invoice_id: str | None = None
+    try:
+        from memory.invoices import register_invoice
+
+        reg = register_invoice(
+            uid,
+            {
+                "invoice_number": number,
+                "client_name": client,
+                "client_siren": c_siren or None,
+                "client_tva": c_tva or None,
+                "client_address": c_addr or None,
+                "issuer_name": issuer.get("name"),
+                "issuer_siren": issuer.get("siren") or None,
+                "issuer_siret": issuer.get("siret") or None,
+                "issuer_address": issuer.get("address") or None,
+                "issue_date": issued.isoformat(),
+                "service_date": serviced.isoformat(),
+                "due_date": due.isoformat(),
+                "total_ht": round(total_ht, 2),
+                "total_tva": round(total_tva, 2),
+                "total_ttc": round(total_ttc, 2),
+                "description": line_desc,
+                "lines": [
+                    {
+                        "description": ln["description"],
+                        "quantity": ln["quantity"],
+                        "unit_price_ht": ln["unit_price_ht"],
+                        "tva_rate": ln["tva_rate"],
+                        "ht": round(ln["ht"], 2),
+                    }
+                    for ln in rows_calc
+                ],
+                "media_uri": media_uri,
+                "document_id": document_id,
+                "sha256": meta.get("sha256"),
+                "status": "archived",
+                "franchise_293b": franchise,
+                "meta": {
+                    "categorie_operation": "prestation_services",
+                    "warnings": warnings,
+                },
+            },
+        )
+        if reg.get("ok"):
+            invoice_id = reg.get("invoice_id")
+    except Exception:
+        invoice_id = None
+
     try:
         from memory.create_memory import create_memory
 
         create_memory(
-            f"Facture {number} émise pour {client} — {_euro(total_ttc)} TTC "
-            f"(media:{media_uri})",
-            tags=["facture", "invoice", f"media:{media_uri}", number],
+            f"Facture {number} archivée pour {client} — {_euro(total_ttc)} TTC "
+            f"(media:{media_uri} sha256:{meta.get('sha256', '')[:16]}…"
+            + (f" id:{invoice_id}" if invoice_id else "")
+            + (f" doc:{document_id}" if document_id else "")
+            + ")",
+            tags=[
+                "facture",
+                "invoice",
+                "archive",
+                f"media:{media_uri}",
+                f"ref:{number}",
+                number,
+            ],
             user_id=uid,
             source="invoice:generate",
-            confiance=0.9,
+            confiance=0.95,
         )
     except Exception:
         pass
@@ -447,9 +948,21 @@ def generate_invoice_pdf(
     return {
         "ok": True,
         "invoice_number": number,
+        "invoice_id": invoice_id,
         "path": str(path),
         "media_uri": media_uri,
+        "document_id": document_id,
+        "sha256": meta.get("sha256"),
+        "archived": True,
+        "immutable": True,
+        "registered": bool(invoice_id),
         "client": client,
+        "client_address": c_addr,
+        "client_siren": c_siren,
+        "client_tva": c_tva or None,
+        "issuer_address": issuer.get("address"),
+        "issuer_siren": issuer.get("siren"),
+        "issuer_siret": issuer.get("siret") or None,
         "total_ht": round(total_ht, 2),
         "total_tva": round(total_tva, 2),
         "total_ttc": round(total_ttc, 2),
@@ -460,4 +973,5 @@ def generate_invoice_pdf(
         "due_date": due.isoformat(),
         "categorie_operation": "prestation_services",
         "format": "pdf",
+        "status": "archived",
     }

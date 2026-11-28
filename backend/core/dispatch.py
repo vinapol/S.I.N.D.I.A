@@ -17,6 +17,7 @@ from input.narrate import _plage, narrate
 from memory.recall_memory import recall_memory
 from tools.inference_tools import derive_graph
 from tools.registry import get_tool, is_enabled
+from core.identity import DEFAULT_USER_ID
 
 # AUTO_INFER=1 : le moteur tourne sans qu'on lui demande — dérivations après
 # chaque assertion/fill_relations, et graphe dérivé injecté dans le chitchat.
@@ -131,7 +132,7 @@ def _already_known(task: str, args: dict) -> bool | None:
     element, target = _symbols_of(task, args)
     if not element or not target:
         return None
-    d = derive_graph(args.get("user_id", "moise"), cap=None, new_only=False)
+    d = derive_graph(args.get("user_id", DEFAULT_USER_ID), cap=None, new_only=False)
     if not d.get("ok"):
         return None
     if task == "assert_instance":
@@ -178,7 +179,7 @@ def _chain_auto_remember_pages(result: dict, args: dict) -> dict:
     fn = get_tool("create_memory")
     if fn is None:
         return result
-    sargs = {"user_id": args.get("user_id", "moise"), **(step.get("args") or {})}
+    sargs = {"user_id": args.get("user_id", DEFAULT_USER_ID), **(step.get("args") or {})}
     try:
         res = fn(**prepare_args("create_memory", sargs))
     except Exception as e:
@@ -229,7 +230,7 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
         fn = get_tool(step["task"])
         if fn is None:
             break
-        sargs = {"user_id": args.get("user_id", "moise"), **(step.get("args") or {})}
+        sargs = {"user_id": args.get("user_id", DEFAULT_USER_ID), **(step.get("args") or {})}
         res = fn(**prepare_args(step["task"], sargs))
         seen.add((step["task"], json.dumps(step.get("args") or {}, sort_keys=True)))
 
@@ -309,7 +310,7 @@ def _attach_derived(result: dict, args: dict) -> None:
     Seules les déductions touchant aux symboles de l'assertion sont renvoyées
     (rejet du bruit d'anciennes données), bornées par un cap anti-flood.
     """
-    user_id = args.get("user_id", "moise")
+    user_id = args.get("user_id", DEFAULT_USER_ID)
     focus = _focus_symbols(args)
     d = derive_graph(user_id, cap=500, new_only=False)
     if not d.get("ok"):
@@ -410,7 +411,7 @@ def _run_triggered_tools(result: dict, args: dict, user_message: str) -> dict:
     """
     if not result.get("ok"):
         return result
-    user_id = args.get("user_id", "moise")
+    user_id = args.get("user_id", DEFAULT_USER_ID)
     tools = _triggered_of_message(user_id, user_message, args)
     if not tools:
         return result
@@ -474,7 +475,7 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
             from world.tool_request import note_missing_tool
 
             req = note_missing_tool(
-                str(args.get("user_id") or "moise"),
+                str(args.get("user_id") or DEFAULT_USER_ID),
                 task,
                 message=user_message or "",
             )
@@ -535,7 +536,7 @@ def _run_tool(task: str, args: dict, user_message: str) -> dict:
             wdata = wide.get("data") or []
             wide["data"] = wdata if broad else _relevant_rows(wdata, query)
             result = wide
-        _inject_graph_facts(result, query, call_args.get("user_id", "moise"))
+        _inject_graph_facts(result, query, call_args.get("user_id", DEFAULT_USER_ID))
 
     if _AUTO_INFER and task != "suggest_tools":
         result = _run_triggered_tools(result, call_args, user_message)
@@ -553,7 +554,7 @@ def dispatch(
     message: str,
     history: list[dict[str, Any]] | None = None,
 ) -> dict:
-    user_id = payload.get("user_id", "moise")
+    user_id = payload.get("user_id", DEFAULT_USER_ID)
 
     # Création réelle de fichier (écrit sur disque, pas seulement un fence)
     if intent == "CREATE_FILE" and message:

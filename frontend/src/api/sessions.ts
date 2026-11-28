@@ -1,3 +1,4 @@
+import { DEFAULT_USER_ID } from "../lib/identity";
 export type SessionSummary = {
   id: string;
   title: string;
@@ -22,7 +23,7 @@ type OkList = {
 type OkOne = { ok: boolean; data?: SessionDetail; error?: string };
 
 export async function listSessions(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   opts?: { projectId?: string | null },
 ): Promise<OkList> {
   const q = new URLSearchParams({ user_id: userId });
@@ -44,7 +45,7 @@ export async function getSession(sessionId: string): Promise<OkOne> {
 }
 
 export async function createSession(
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   title?: string,
   projectId?: string | null,
 ): Promise<OkOne> {

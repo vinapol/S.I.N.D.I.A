@@ -14,6 +14,7 @@ from json import dumps
 
 from db import get_connection
 from memory.events import create_event
+from core.identity import DEFAULT_USER_ID
 
 # Seuils déclaratifs par défaut (surchargeables par job via JSONB)
 SEUILS_DEFAUT = {"ram_pct": 90.0, "disk_pct": 95.0, "swap_pct": 90.0, "cpu_pct": 95.0}
@@ -380,7 +381,7 @@ def _job_iso(row: dict | None) -> dict | None:
 
 
 def bootstrap_software_sensors(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     intervalle_s: int = 120,
     include_meteo: bool | None = None,
 ) -> dict:

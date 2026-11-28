@@ -12,8 +12,9 @@ from typing import Any
 
 from causality.engine import upsert_regle
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 
 # Clés stables — re-seed = no-op si déjà présentes
 MANUAL_RULES: list[dict[str, Any]] = [

@@ -8,6 +8,7 @@ import { useDocs } from "./useDocs";
 import { useLibrary } from "./useLibrary";
 import { useMemory } from "./useMemory";
 import { useProjects } from "./useProjects";
+import { DEFAULT_USER_ID } from "../lib/identity";
 
 export function useAppController() {
   const projects = useProjects();
@@ -61,7 +62,7 @@ export function useAppController() {
       await lib.refresh();
       const listed = await (
         await import("../api/sessions")
-      ).listSessions("moise", { projectId: cur });
+      ).listSessions(DEFAULT_USER_ID, { projectId: cur });
       const nextId = listed.data?.[0]?.id;
       if (nextId) {
         if (nextId !== sess.sessionId) sess.adopt(nextId);
@@ -86,5 +87,6 @@ export function useAppController() {
     mem,
     actions,
     projects,
+    refresh: lib.refresh,
   };
 }

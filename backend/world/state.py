@@ -10,9 +10,10 @@ import os
 from typing import Any
 
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 SYSTEM_USER = os.getenv("PERCEPTION_SYSTEM_USER_ID", "sindia-system")
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 
 
 def provenance_of(source: str | None, tags: list | None = None) -> str:

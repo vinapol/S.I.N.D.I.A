@@ -20,6 +20,7 @@ from typing import Any
 from core.relations_store import norm_symbol
 from db import get_connection
 from memory.relations_candidates import extract_candidates
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 _DATA_DIR = _BACKEND_DIR / "data"
@@ -32,7 +33,7 @@ ERODE_FLOOR = float(os.getenv("CONSOLIDATION_ERODE_FLOOR", "0.10"))
 ERODE_DAYS = int(os.getenv("CONSOLIDATION_ERODE_DAYS", "7"))
 # Cadence idle par défaut (15 min) — évite de concurrencer le chat
 INTERVAL_S = int(os.getenv("CONSOLIDATION_INTERVAL_S", "900"))
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 AUTO_START = os.getenv("CONSOLIDATION_AUTO_START", "0").strip().lower() in {
     "1",
     "true",
@@ -463,7 +464,7 @@ def stop() -> dict[str, Any]:
 
 
 def list_proposals(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     statut: str = "pending",
     limit: int = 50,
 ) -> dict[str, Any]:

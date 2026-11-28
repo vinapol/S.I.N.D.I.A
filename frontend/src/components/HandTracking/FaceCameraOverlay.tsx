@@ -221,7 +221,7 @@ export function FaceCameraOverlay({
 
   const onEnroll = async () => {
     if (!frame.signature || enrollBusy) return;
-    const name = enrollName.trim() || "Moïse";
+    const name = enrollName.trim() || "utilisateur";
     setEnrollBusy(true);
     setEnrollHint(null);
     try {

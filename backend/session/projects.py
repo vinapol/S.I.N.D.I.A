@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 
 _SELECT_COLS = """
@@ -170,7 +171,7 @@ def _row(r: Any) -> dict[str, Any]:
     }
 
 
-def context_for_chat(user_id: str = "moise", project_id: str | None = None) -> str:
+def context_for_chat(user_id: str = DEFAULT_USER_ID, project_id: str | None = None) -> str:
     """Bloc texte injecté dans le chat si session liée à un projet."""
     proj = None
     if project_id:
@@ -194,7 +195,7 @@ def context_for_chat(user_id: str = "moise", project_id: str | None = None) -> s
     return "\n".join(bits)
 
 
-def list_projects(user_id: str = "moise") -> dict[str, Any]:
+def list_projects(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     from db import get_connection
 
     conn = get_connection()
@@ -237,7 +238,7 @@ def get_project(user_id: str, project_id: str) -> dict[str, Any] | None:
         conn.close()
 
 
-def get_active_project(user_id: str = "moise") -> dict[str, Any] | None:
+def get_active_project(user_id: str = DEFAULT_USER_ID) -> dict[str, Any] | None:
     out = list_projects(user_id)
     for p in out.get("projects") or []:
         if p.get("active"):
@@ -377,7 +378,7 @@ def activate_project(user_id: str, project_id: str) -> dict[str, Any]:
         conn.close()
 
 
-def clear_active_project(user_id: str = "moise") -> dict[str, Any]:
+def clear_active_project(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Désélectionne tout projet → scope historique de base."""
     from db import get_connection
 
@@ -481,7 +482,7 @@ def delete_project(user_id: str, project_id: str) -> dict[str, Any]:
         conn.close()
 
 
-def default_sindia_project(user_id: str = "moise") -> dict[str, Any]:
+def default_sindia_project(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Enregistre le repo SINDIA s'il n'existe pas encore."""
     backend = Path(__file__).resolve().parent.parent
     root = backend.parent  # sindia/
@@ -503,7 +504,7 @@ def default_sindia_project(user_id: str = "moise") -> dict[str, Any]:
 
 
 def exploration_targets_for_user(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[str | None, list[str], Path | None]:
     """Retourne (project_id, targets relatifs, root Path) pour N1."""
     proj = get_active_project(user_id)

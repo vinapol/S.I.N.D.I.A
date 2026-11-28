@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from tools.web_read import read_page
+from core.identity import DEFAULT_USER_ID
 
 MAX_FOLLOW = int(os.getenv("WEB_WANDER_FOLLOW", "3"))
 MAX_FAITS = int(os.getenv("WEB_WANDER_MAX_FAITS", "40"))
@@ -170,7 +171,7 @@ def _is_veille_sujets(sujets: list[str] | None) -> bool:
 def step_web(
     state: dict,
     *,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     sujets: list[str] | None = None,
     read_fn=None,
     ingest_fn=None,

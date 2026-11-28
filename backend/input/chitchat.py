@@ -8,6 +8,7 @@ from typing import Any
 
 from input.ollama_chat import ollama_chat
 from input.persona import CHITCHAT_PROMPT
+from core.identity import DEFAULT_USER_ID
 
 # Fenêtre courte dans le prompt — l'historique UI/SQL n'est pas tronqué ici.
 _PROMPT_WINDOW = int(os.getenv("CHAT_PROMPT_WINDOW", "8"))
@@ -109,7 +110,7 @@ def _build_messages(
 
 def chitchat(
     message: str,
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     history: list[dict[str, Any]] | None = None,
     memory_facts: list[dict[str, Any]] | None = None,
 ) -> dict:

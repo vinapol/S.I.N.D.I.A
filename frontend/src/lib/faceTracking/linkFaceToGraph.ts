@@ -2,6 +2,7 @@
 
 import { createFact } from "../../api/memory";
 import { createInstance, createSubset } from "../../api/relations";
+import { DEFAULT_USER_ID } from "../identity";
 import {
   enrollFace,
   type FaceLandmark,
@@ -80,7 +81,7 @@ export async function captureFaceCrop(
 async function uploadFaceObserve(
   blob: Blob,
   name: string,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
 ): Promise<{ media_uri?: string; obs_id?: string }> {
   const fd = new FormData();
   fd.append("file", blob, `visage_${slugName(name)}.jpg`);
@@ -123,7 +124,7 @@ export async function enrollFaceAndLinkGraph(opts: {
   landmarks: FaceLandmark[] | null;
   userId?: string;
 }): Promise<LinkFaceResult> {
-  const userId = opts.userId || "moise";
+  const userId = opts.userId || DEFAULT_USER_ID;
   const display = opts.name.trim().slice(0, 48) || "inconnu";
   const element = slugName(display);
 
@@ -189,7 +190,7 @@ export async function assertFaceSeen(opts: {
   landmarks?: FaceLandmark[] | null;
   userId?: string;
 }): Promise<void> {
-  const userId = opts.userId || "moise";
+  const userId = opts.userId || DEFAULT_USER_ID;
   const element = opts.profile.element || slugName(opts.profile.name);
   let mediaUri = opts.profile.media_uri;
   if (opts.video && opts.landmarks?.length) {

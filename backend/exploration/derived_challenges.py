@@ -8,12 +8,13 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _BENCH_FILE = _BACKEND / "data" / "code_bench.json"
 
 
-def derive_from_project(user_id: str = "moise", *, limit: int = 5) -> dict[str, Any]:
+def derive_from_project(user_id: str = DEFAULT_USER_ID, *, limit: int = 5) -> dict[str, Any]:
     """Crée des challenges sandbox à partir de signatures vues en faits code du projet."""
     from db import get_connection
     from session.projects import get_active_project
@@ -97,7 +98,7 @@ def derive_from_project(user_id: str = "moise", *, limit: int = 5) -> dict[str, 
     return {"ok": True, "created": created, "project_id": proj["id"]}
 
 
-def run_bench(user_id: str = "moise") -> dict[str, Any]:
+def run_bench(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Agrège taux passed par langage/sujet (snapshots nightly)."""
     from db import get_connection
 

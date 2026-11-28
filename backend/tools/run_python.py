@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from exploration.code_runner import _ALLOWED_IMPORTS_BASE, _check_imports
+from core.identity import DEFAULT_USER_ID
 
 _MAX_CHARS = int(os.getenv("PYTHON_EXEC_MAX_CHARS") or "8000")
 _TIMEOUT = float(os.getenv("PYTHON_EXEC_TIMEOUT_S") or "5")
@@ -114,7 +115,7 @@ def _load_script(user_id: str, path: str) -> tuple[str | None, str | None, str |
 
 
 def run_python(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     code: str | None = None,
     path: str | None = None,
@@ -125,7 +126,7 @@ def run_python(
 ) -> dict[str, Any]:
     """Exécute un snippet ou un fichier .py sandboxé. Retourne stdout / stderr."""
     del _extra
-    uid = (user_id or "moise").strip() or "moise"
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     src = (code or "").strip()
     used_path: str | None = (path or "").strip() or None
 

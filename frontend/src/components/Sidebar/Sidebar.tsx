@@ -5,6 +5,7 @@ import { SidebarHead } from "./SidebarHead";
 import { ToolsPanel } from "../ToolsPanel/ToolsPanel";
 import { McpPanel } from "../McpPanel/McpPanel";
 import { SysPanel } from "../SysPanel/SysPanel";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 import "./Sidebar.css";
 
 export function Sidebar(p: SidebarProps) {
@@ -22,7 +23,7 @@ export function Sidebar(p: SidebarProps) {
       </div>
       <div className="side-foot">
         <p className="side-user" title={p.sessionId}>
-          Moïse · {p.sessionId.slice(0, 8)}
+          {DEFAULT_USER_ID} · {p.sessionId.slice(0, 8)}
         </p>
       </div>
     </aside>

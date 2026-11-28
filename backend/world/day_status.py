@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 
-def format_day_status(user_id: str = "moise") -> str:
-    uid = (user_id or "moise").strip() or "moise"
+def format_day_status(user_id: str = DEFAULT_USER_ID) -> str:
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     lines: list[str] = []
 
     # Objectifs quotidiens (pack)

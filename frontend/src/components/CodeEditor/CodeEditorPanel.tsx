@@ -22,6 +22,7 @@ import { setLlmMode } from "../../api/llmRuntime";
 import type { useProjects } from "../../hooks/useProjects";
 import { PythonConsolePanel } from "../PythonConsole/PythonConsolePanel";
 import "./CodeEditorPanel.css";
+import { DEFAULT_USER_ID } from "../../lib/identity";
 
 type ProjectsHook = ReturnType<typeof useProjects>;
 
@@ -58,7 +59,7 @@ function langFromPath(path: string): string {
 
 export function CodeEditorPanel({
   projects,
-  userId = "moise",
+  userId = DEFAULT_USER_ID,
   autoFocusChat = false,
   showConsole = false,
 }: Props) {

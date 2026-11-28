@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
@@ -27,9 +28,9 @@ from tools.inference_tools import (
     assert_subset,
 )
 
-USER = "moise"
-ME = "moise"
-ORG = "techer_digital"
+USER = DEFAULT_USER_ID
+ME = DEFAULT_USER_ID
+ORG = "demo_org"
 
 SUBSETS: list[tuple[str, str]] = [
     # documents
@@ -167,7 +168,7 @@ DECLS = (
     ("tva_intracom_de", "partie_facture", "identifiant"),
 )
 
-# Paires concrètes profil Moïse / Techer (génération)
+# Paires concrètes profil démo (génération)
 PAIRS = [
     ("travaille_pour", ME, ORG),
     ("tjm_de", ME, "200"),
@@ -223,10 +224,10 @@ FACTS = [
         ["facture", "mentions", "paiement"],
     ),
     (
-        "Moïse facture typiquement des prestations de services (dev web, gestion de "
-        "projet, missions freelance) en jours-homme, TJM 200 € HT, pour ou via "
-        "Techer Digital. Catégorie d'opération : prestation_services.",
-        ["facture", "profil", "moise", "techer"],
+        "Profil démo facturation : prestations de services (dev web, gestion de "
+        "projet, missions freelance) en jours-homme, TJM configurable via env "
+        "(MOISE_TJM / SLACK_CODEUR_TJM). Catégorie : prestation_services.",
+        ["facture", "profil", DEFAULT_USER_ID, "exemple"],
     ),
     (
         "Parcours Sindia facture : photo/PDF → observation ou read_pdf_invoice → "

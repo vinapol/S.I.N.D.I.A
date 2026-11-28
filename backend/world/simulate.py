@@ -13,6 +13,7 @@ from typing import Any
 
 from causality.engine import PREDICTION_MIN_CONFIANCE, declenchee
 from db import get_connection
+from core.identity import DEFAULT_USER_ID
 
 DEFAULT_HORIZON_S = int(os.getenv("SIMULATE_HORIZON_S", "3600"))
 
@@ -160,7 +161,7 @@ def _graph_hints(user_id: str, metrique: str) -> list[str]:
 
 
 def simulate(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     hypothesis: dict[str, Any] | None = None,
     text: str | None = None,

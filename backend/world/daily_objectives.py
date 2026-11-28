@@ -12,6 +12,7 @@ import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from core.identity import DEFAULT_USER_ID
 
 ACTIVE = os.getenv("DAILY_OBJECTIVES_ACTIVE", "1") not in ("", "0", "false", "False")
 VEILLE_ACTIVE = os.getenv("VEILLE_MARCHE_ACTIVE", "1") not in (
@@ -20,7 +21,7 @@ VEILLE_ACTIVE = os.getenv("VEILLE_MARCHE_ACTIVE", "1") not in (
     "false",
     "False",
 )
-DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", "moise")
+DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 
 _STATE_PATH = Path(
     os.getenv("DAILY_OBJECTIVES_STATE")

@@ -1,7 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { listInvoices } from "../api/invoices";
 import type { useAppController } from "../hooks/useAppController";
 import {
   extractArtifactsFromMessages,
+  isInvoiceLang,
+  parseInvoiceFence,
   type WorkspaceArtifact,
 } from "../utils/fences";
 import { ChatPanel } from "./ChatPanel";
@@ -18,10 +21,41 @@ type Ctrl = ReturnType<typeof useAppController>;
 
 type ArtBucket = {
   inbox: WorkspaceArtifact[];
-  hidden: Set<string>;
+  /** Ids masqués (persistés) — les artefacts chat sont recalculés à chaque message. */
+  hidden: string[];
 };
 
 const BASE_KEY = "__base__";
+const ART_STORE_KEY = "sindia.workspace.artifacts.v1";
+
+function loadArtByScope(): Record<string, ArtBucket> {
+  try {
+    const raw = sessionStorage.getItem(ART_STORE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<
+      string,
+      { inbox?: WorkspaceArtifact[]; hidden?: string[] }
+    >;
+    const out: Record<string, ArtBucket> = {};
+    for (const [k, v] of Object.entries(parsed || {})) {
+      out[k] = {
+        inbox: Array.isArray(v?.inbox) ? v.inbox : [],
+        hidden: Array.isArray(v?.hidden) ? v.hidden.map(String) : [],
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveArtByScope(state: Record<string, ArtBucket>) {
+  try {
+    sessionStorage.setItem(ART_STORE_KEY, JSON.stringify(state));
+  } catch {
+    /* quota / private mode */
+  }
+}
 
 export function SindiaApp({
   a,
@@ -30,60 +64,153 @@ export function SindiaApp({
   a: Ctrl;
   onLogout?: () => void;
 }) {
-  const [artByScope, setArtByScope] = useState<Record<string, ArtBucket>>({});
+  const [artByScope, setArtByScope] = useState<Record<string, ArtBucket>>(loadArtByScope);
   const [focusArtId, setFocusArtId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const [focusSuiviTriNonce, setFocusSuiviTriNonce] = useState(0);
   const [codePageOpen, setCodePageOpen] = useState(false);
   const [partsPageOpen, setPartsPageOpen] = useState(false);
+  /** null = pas encore chargé ; Set des n° encore au registre. */
+  const [liveInvoiceNums, setLiveInvoiceNums] = useState<Set<string> | null>(
+    null,
+  );
   const prevMsgLen = useRef(a.messages.length);
 
   const scopeKey = a.projects.activeId || BASE_KEY;
   const bucket = artByScope[scopeKey] || {
-    inbox: [],
-    hidden: new Set<string>(),
+    inbox: [] as WorkspaceArtifact[],
+    hidden: [] as string[],
   };
+  const hiddenSet = useMemo(() => new Set(bucket.hidden), [bucket.hidden]);
+
+  function invoiceRef(art: WorkspaceArtifact): string | null {
+    const fence = parseInvoiceFence(art.body);
+    const fromFence =
+      art.body.match(/^number\s*:\s*(\S+)/im)?.[1]?.trim() ||
+      fence.title?.match(/\b(FAC-\d{6}-[A-Za-z0-9]+)\b/i)?.[1] ||
+      art.title.match(/\b(FAC-\d{6}-[A-Za-z0-9]+)\b/i)?.[1] ||
+      art.body.match(/\b(FAC-\d{6}-[A-Za-z0-9]+)\b/i)?.[1];
+    return fromFence ? fromFence.toUpperCase() : null;
+  }
+
+  function isLiveInvoice(art: WorkspaceArtifact): boolean {
+    if (!isInvoiceLang(art.lang)) return true;
+    // En attendant le registre : ne pas afficher d'anciennes factures fantômes
+    if (liveInvoiceNums === null) return false;
+    const num = invoiceRef(art);
+    if (!num) return false;
+    return liveInvoiceNums.has(num);
+  }
 
   const artifacts = useMemo(() => {
     const fromChat = extractArtifactsFromMessages(a.messages);
     const chatIds = new Set(fromChat.map((x) => x.id));
     return [
-      ...bucket.inbox.filter((x) => !chatIds.has(x.id)),
-      ...fromChat,
-    ].filter((x) => !bucket.hidden.has(x.id));
-  }, [a.messages, bucket]);
+      ...bucket.inbox.filter((x) => !chatIds.has(x.id) && !hiddenSet.has(x.id)),
+      ...fromChat.filter((x) => !hiddenSet.has(x.id)),
+    ].filter(isLiveInvoice);
+    // isLiveInvoice depends on liveInvoiceNums
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [a.messages, bucket.inbox, hiddenSet, liveInvoiceNums]);
+
+  // Sync registre factures → masque les artefacts chat orphelins (après purge)
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await listInvoices();
+        if (cancelled) return;
+        const nums = new Set(
+          (res.data || [])
+            .map((x) => String(x.invoice_number || "").toUpperCase())
+            .filter(Boolean),
+        );
+        setLiveInvoiceNums(nums);
+
+        const orphans = extractArtifactsFromMessages(a.messages).filter(
+          (art) => {
+            if (!isInvoiceLang(art.lang)) return false;
+            const num = invoiceRef(art);
+            return !num || !nums.has(num);
+          },
+        );
+        if (orphans.length === 0) return;
+        const orphanIds = orphans.map((o) => o.id);
+        patchScope((b) => ({
+          ...b,
+          hidden: [...new Set([...b.hidden, ...orphanIds])],
+          inbox: b.inbox.filter((x) => !orphanIds.includes(x.id)),
+        }));
+        if (focusArtId && orphanIds.includes(focusArtId)) {
+          setFocusArtId(null);
+        }
+      } catch {
+        if (!cancelled) setLiveInvoiceNums(new Set());
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [a.messages.length, a.sessionId]);
 
   function patchScope(mut: (b: ArtBucket) => ArtBucket) {
     setArtByScope((prev) => {
       const cur = prev[scopeKey] || {
         inbox: [] as WorkspaceArtifact[],
-        hidden: new Set<string>(),
+        hidden: [] as string[],
       };
-      return { ...prev, [scopeKey]: mut(cur) };
+      const next = { ...prev, [scopeKey]: mut(cur) };
+      saveArtByScope(next);
+      return next;
     });
   }
 
   function addArtifact(art: WorkspaceArtifact) {
-    patchScope((b) => {
-      const hidden = new Set(b.hidden);
-      hidden.delete(art.id);
-      return {
-        hidden,
-        inbox: [art, ...b.inbox.filter((x) => x.id !== art.id)],
-      };
-    });
+    patchScope((b) => ({
+      hidden: b.hidden.filter((x) => x !== art.id),
+      inbox: [art, ...b.inbox.filter((x) => x.id !== art.id)],
+    }));
   }
 
   function removeArtifact(id: string) {
-    patchScope((b) => {
-      const hidden = new Set(b.hidden);
-      hidden.add(id);
-      return {
-        hidden,
-        inbox: b.inbox.filter((x) => x.id !== id),
-      };
-    });
-    if (focusArtId === id) setFocusArtId(null);
+    const art =
+      artifacts.find((x) => x.id === id) ||
+      bucket.inbox.find((x) => x.id === id) ||
+      null;
+    // Masquer aussi les autres fences même media (re-extract chat)
+    const media = art?.body?.match(/^media\s*:\s*(\S+)/im)?.[1]?.trim();
+    const docId = art?.body?.match(/^document_id\s*:\s*(\S+)/im)?.[1]?.trim();
+    const extraIds =
+      media
+        ? extractArtifactsFromMessages(a.messages)
+            .filter(
+              (x) =>
+                x.id !== id &&
+                (x.body.includes(`media: ${media}`) ||
+                  x.body.includes(`media:${media}`)),
+            )
+            .map((x) => x.id)
+        : [];
+    patchScope((b) => ({
+      hidden: [...new Set([...b.hidden, id, ...extraIds])],
+      inbox: b.inbox.filter((x) => x.id !== id && !extraIds.includes(x.id)),
+    }));
+    if (focusArtId === id || (focusArtId && extraIds.includes(focusArtId))) {
+      setFocusArtId(null);
+    }
+    // Document indexé = copie séparée : le retirer aussi
+    if (docId) {
+      void (async () => {
+        try {
+          const { deleteDocument } = await import("../api/documents");
+          await deleteDocument(docId);
+          await a.refresh();
+        } catch {
+          /* ignore */
+        }
+      })();
+    }
   }
 
   function askSindia(prompt: string) {
@@ -120,9 +247,23 @@ export function SindiaApp({
       setFocusSuiviTriNonce((n) => n + 1);
       return;
     }
-    const mail = extractArtifactsFromMessages([last]).find(
-      (x) => x.kind === "mail",
+    const arts = extractArtifactsFromMessages([last]);
+    const mail = arts.find((x) => x.kind === "mail");
+    const inv = arts.find(
+      (x) => x.lang === "invoice" || x.lang === "facture",
     );
+    if (inv) {
+      const num = invoiceRef(inv);
+      if (num) {
+        setLiveInvoiceNums((prev) => {
+          const next = new Set(prev || []);
+          next.add(num);
+          return next;
+        });
+      }
+      openMailWorkspace(inv.id);
+      return;
+    }
     if (mail) openMailWorkspace(mail.id);
   }, [a.messages, a.chat.loading]);
 

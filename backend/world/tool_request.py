@@ -15,6 +15,7 @@ from typing import Any
 
 from db import get_connection
 from core.relations_store import add_tool_trigger, bump_tool_trigger, norm_symbol
+from core.identity import DEFAULT_USER_ID
 
 _BACKEND = Path(__file__).resolve().parent.parent
 _SINDIA_ROOT = _BACKEND.parent
@@ -374,7 +375,7 @@ def propose_request(
 
 
 def list_requests(
-    user_id: str = "moise",
+    user_id: str = DEFAULT_USER_ID,
     *,
     statut: str = "pending",
     limit: int = 30,

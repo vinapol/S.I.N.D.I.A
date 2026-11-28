@@ -31,8 +31,11 @@ import type { ChannelAlert } from "../api/perception";
 import type { WorkspaceArtifact } from "../utils/fences";
 import {
   artifactFromChannelAlert,
+  isInvoiceLang,
+  parseInvoiceFence,
   replyPromptForArtifact,
 } from "../utils/fences";
+import { PdfCanvas } from "../components/DocPreview/PdfCanvas";
 import {
   buildRelationItems,
   type RelationListItem,
@@ -198,6 +201,10 @@ function ArtifactViewer({
     el.style.height = `${Math.max(el.scrollHeight, 160)}px`;
   }, [isOutboundMail, text]);
 
+  const invoiceMeta = isInvoiceLang(art.lang)
+    ? parseInvoiceFence(art.body)
+    : null;
+  const invoiceMedia = invoiceMeta?.media || null;
   const badge =
     art.source === "alert-mail" || art.lang === "mail-in"
       ? "Mail reçu"
@@ -205,11 +212,13 @@ function ArtifactViewer({
         ? "Brouillon"
         : art.source === "alert-slack"
           ? "Slack"
-          : art.kind === "code"
-            ? "Code"
-            : art.kind === "texte"
-              ? "Texte"
-              : "Document";
+          : invoiceMedia
+            ? "Facture"
+            : art.kind === "code"
+              ? "Code"
+              : art.kind === "texte"
+                ? "Texte"
+                : "Document";
 
   async function onCopy() {
     try {
@@ -314,6 +323,15 @@ function ArtifactViewer({
           rows={8}
           readOnly={sent}
         />
+      ) : invoiceMedia ? (
+        <div className="ws-invoice-preview">
+          <div className="ws-invoice-meta">
+            <a href={invoiceMedia} target="_blank" rel="noreferrer">
+              Ouvrir le PDF
+            </a>
+          </div>
+          <PdfCanvas fileSrc={invoiceMedia} title={art.title} />
+        </div>
       ) : (
         <pre className="bubble-code-edit bubble-doc-readonly">{art.body}</pre>
       )}
@@ -453,7 +471,7 @@ function ProjectsPage({ projects }: { projects: ProjectsHook }) {
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="moise.pro, Client X…"
+                placeholder="projet.demo, Client X…"
                 required
               />
             </label>
@@ -640,12 +658,31 @@ export function WorkspacePanel(p: Props) {
     const art =
       p.artifacts.find((a) => a.id === p.focusArtifactId) ||
       (pinnedArt && pinnedArt.id === p.focusArtifactId ? pinnedArt : null);
-    if (!art) return;
+    if (!art) {
+      // Artefact masqué / supprimé : ne pas le ressusciter
+      if (selectedArtId === p.focusArtifactId) setSelectedArtId(null);
+      if (pinnedArt?.id === p.focusArtifactId) setPinnedArt(null);
+      return;
+    }
     setSelectedArtId(art.id);
     setArtFilter(art.kind === "mail" ? "mail" : "all");
     setArtListExpanded(false);
     setWsView("workspace");
-  }, [p.focusNonce, p.focusArtifactId, p.artifacts, pinnedArt]);
+  }, [p.focusNonce, p.focusArtifactId, p.artifacts, pinnedArt, selectedArtId]);
+
+  // Si l’artefact sélectionné disparaît de la liste (suppression), vider la sélection
+  useEffect(() => {
+    if (!selectedArtId) return;
+    const stillThere =
+      p.artifacts.some((a) => a.id === selectedArtId) ||
+      pinnedArt?.id === selectedArtId;
+    if (!stillThere) {
+      setSelectedArtId(null);
+      if (pinnedArt && !p.artifacts.some((a) => a.id === pinnedArt.id)) {
+        setPinnedArt(null);
+      }
+    }
+  }, [p.artifacts, selectedArtId, pinnedArt]);
 
   useEffect(() => {
     if (!p.focusSuiviTriNonce) return;
@@ -792,7 +829,11 @@ export function WorkspacePanel(p: Props) {
                 ? "Mail"
                 : selectedArt.kind === "code"
                   ? "Code"
-                  : "Texte"
+                  : isInvoiceLang(selectedArt.lang)
+                    ? "Facture"
+                    : selectedArt.kind === "document"
+                      ? "Document"
+                      : "Texte"
               : null;
 
   return (
