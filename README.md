@@ -77,9 +77,9 @@ make help           # liste des cibles
 | Neo4j | `7474` / `7687` |
 | Redis | `6380` |
 
-Profil mémoire optionnel :
+Seed graphe / mémoire (optionnel, ontologie générique) :
 
 ```bash
-cd backend && PYTHONPATH=. python scripts/seed_moise_graph.py
-# → seed_profile.local.py si présent, sinon exemple public
+cd backend && PYTHONPATH=. python scripts/seed_graph.py
+# si seed_profile.local.py existe → profil local ; sinon démo publique
 ```
