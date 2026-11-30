@@ -137,7 +137,15 @@ def mcp_save(
         _write_config(cfg)
     except Exception as e:
         return {"ok": False, "error": f"sauvegarde impossible : {e}"}
-    return {"ok": True, "server": name}
+    # Cartographie auto → graphe d'outils + triggers lecture
+    catalog_out: dict | None = None
+    try:
+        from world.mcp_catalog import index_mcp_server
+
+        catalog_out = index_mcp_server(name)
+    except Exception as e:
+        catalog_out = {"ok": False, "error": str(e)}
+    return {"ok": True, "server": name, "catalog": catalog_out}
 
 
 def mcp_delete(name: str) -> dict:
@@ -155,6 +163,18 @@ def mcp_delete(name: str) -> dict:
     return {"ok": True, "server": name}
 
 
+def _fmt_exc(exc: BaseException) -> str:
+    """Aplatit ExceptionGroup / TaskGroup pour un message actionnable."""
+    if isinstance(exc, BaseExceptionGroup):
+        parts = [_fmt_exc(e) for e in exc.exceptions]
+        return "; ".join(p for p in parts if p) or str(exc)
+    cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+    msg = str(exc).strip() or type(exc).__name__
+    if cause and cause is not exc:
+        return f"{msg} ({_fmt_exc(cause)})"
+    return msg
+
+
 def mcp_probe(name: str) -> dict:
     """Se connecte à un serveur et retourne ses outils (ou l'erreur)."""
     scfg = (load_config().get("serveurs") or {}).get(name)
@@ -170,7 +190,7 @@ def mcp_probe(name: str) -> dict:
             "tools": asyncio.run(_async_list_tools(spec, timeout)),
         }
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": _fmt_exc(e)}
 
 
 def _server_params(name: str, cfg: dict) -> tuple:
@@ -258,18 +278,18 @@ async def _open_session(spec: tuple):
 
         url = payload["url"] if isinstance(payload, dict) else str(payload)
         headers = payload.get("headers") if isinstance(payload, dict) else None
-        http_client = None
-        if headers:
-            import httpx2
+        # Client dédié : headers d'auth + trust_env=False pour ignorer un
+        # HTTP(S)_PROXY local qui sinon bloque (ProxyError 403) des MCP distants.
+        # Timeout outil géré par asyncio.wait_for autour de initialize/call_tool.
+        import httpx
 
-            http_client = httpx2.AsyncClient(headers=headers)
+        http_client = httpx.AsyncClient(headers=headers or None, trust_env=False)
         try:
             async with streamable_http_client(url, http_client=http_client) as streams:
                 async with ClientSession(*streams) as session:
                     yield session
         finally:
-            if http_client is not None:
-                await http_client.aclose()
+            await http_client.aclose()
     else:
         from mcp.client.stdio import stdio_client
 
@@ -297,7 +317,7 @@ def mcp_list(user_id: str) -> dict:
             tools = asyncio.run(_async_list_tools(spec, timeout))
             data.append({"server": name, "tools_count": len(tools), "tools": tools})
         except Exception as e:
-            erreurs[name] = str(e)
+            erreurs[name] = _fmt_exc(e)
     return {"ok": bool(data), "user_id": user_id, "count": len(data), "data": data, "errors": erreurs}
 
 
@@ -314,7 +334,7 @@ def mcp_call(user_id: str, server: str, tool: str, arguments: dict | None = None
     try:
         res = asyncio.run(_async_call_tool(spec, tool, arguments or {}, timeout))
     except Exception as e:
-        return {"ok": False, "error": f"MCP {server}.{tool} : {e}"}
+        return {"ok": False, "error": f"MCP {server}.{tool} : {_fmt_exc(e)}"}
     if res.get("mcp_is_error"):
         return {"ok": False, "error": res.get("text") or "erreur renvoyée par le serveur MCP"}
     return {

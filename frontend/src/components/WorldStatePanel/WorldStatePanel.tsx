@@ -1,6 +1,23 @@
 import { useEffect, useState } from "react";
-import { getWorldState, type WorldState } from "../../api/world";
+import {
+  getWorldState,
+  WORLD_PANEL_SLOT_IDS,
+  type WorldState,
+} from "../../api/world";
 import "./WorldStatePanel.css";
+
+function fmtSlot(value: number | null | undefined, unit?: string): string {
+  if (value === null || value === undefined) return "—";
+  const u = unit || "";
+  if (u === "bool") return value >= 0.5 ? "oui" : "non";
+  if (Number.isInteger(value)) return `${value}${u ? ` ${u}` : ""}`;
+  return `${Number(value).toFixed(1)}${u ? ` ${u}` : ""}`;
+}
+
+function shortLabel(id: string): string {
+  const tail = id.includes(".") ? id.split(".").slice(1).join(".") : id;
+  return tail.replace(/_/g, " ");
+}
 
 export function WorldStatePanel() {
   const [st, setSt] = useState<WorldState | null>(null);
@@ -35,6 +52,10 @@ export function WorldStatePanel() {
   const snippets = st.code?.snippets_passed?.length ?? 0;
   const prov = st.memoire?.par_provenance || {};
   const g = st.graphe || {};
+  const digital = st.state;
+  const keySlots = digital
+    ? WORLD_PANEL_SLOT_IDS.map((id) => digital.slots?.[id]).filter(Boolean)
+    : [];
 
   return (
     <div className="ws-panel">
@@ -58,24 +79,53 @@ export function WorldStatePanel() {
           </span>
         </div>
       </div>
-      {Object.keys(prov).length > 0 ? (
-        <p className="ws-prov">
-          Provenances récentes :{" "}
-          {Object.entries(prov)
-            .map(([k, n]) => `${k}×${n}`)
-            .join(" · ")}
-        </p>
-      ) : null}
-      {(st.machine?.mesures || []).slice(0, 4).length > 0 ? (
-        <ul className="ws-mesures">
-          {(st.machine?.mesures || []).slice(0, 4).map((m) => (
-            <li key={m.metrique} className={m.anomalie ? "hot" : undefined}>
-              {m.metrique}={m.valeur}
-              {m.unite ? ` ${m.unite}` : ""}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {digital ? (
+        <div className="ws-digital">
+          <p className="ws-prov">
+            DigitalState v{digital.schema_version} ·{" "}
+            {digital.summary?.n_observed ?? 0}/{digital.summary?.n_slots ?? 0}{" "}
+            observés
+            {digital.summary?.n_anomalies
+              ? ` · ${digital.summary.n_anomalies} anom.`
+              : ""}
+          </p>
+          <ul className="ws-slots">
+            {keySlots.map((s) => (
+              <li
+                key={s!.id}
+                className={s!.anomalie ? "hot" : undefined}
+                title={s!.source || s!.id}
+              >
+                <span className="ws-slot-id">{shortLabel(s!.id)}</span>
+                <span className="ws-slot-val">
+                  {fmtSlot(s!.value, s!.unit)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <>
+          {Object.keys(prov).length > 0 ? (
+            <p className="ws-prov">
+              Provenances récentes :{" "}
+              {Object.entries(prov)
+                .map(([k, n]) => `${k}×${n}`)
+                .join(" · ")}
+            </p>
+          ) : null}
+          {(st.machine?.mesures || []).slice(0, 4).length > 0 ? (
+            <ul className="ws-mesures">
+              {(st.machine?.mesures || []).slice(0, 4).map((m) => (
+                <li key={m.metrique} className={m.anomalie ? "hot" : undefined}>
+                  {m.metrique}={m.valeur}
+                  {m.unite ? ` ${m.unite}` : ""}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

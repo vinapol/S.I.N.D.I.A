@@ -16,6 +16,8 @@ INTENTS = frozenset(
         "TRANCHER",
         "JOURNAL_CAUSAL",
         "SIMULATE",
+        "WORLD_STATUS",
+        "MY_TICKETS",
         "EXPLORE_SUJETS",
         "EXPLORE_WEB",
         "PLANIFY",
@@ -208,11 +210,12 @@ ROUTE = {
     "TRANCHER": "resolve_conflict",
     "JOURNAL_CAUSAL": "journal_causal",
     "SIMULATE": "world_simulate",
+    "WORLD_STATUS": None,  # traité dans dispatch (world.world_status)
+    "MY_TICKETS": None,  # traité dans dispatch (world.texer_tasks)
     "EXPLORE_SUJETS": None,  # traité dans dispatch (set_sujets + start)
     "EXPLORE_WEB": None,  # traité dans dispatch (add_web_links)
     "PLANIFY": None,
-    "DAY_STATUS": None,
-    "DAY_STATUS": None,  # traité dans dispatch (world.plan)
+    "DAY_STATUS": None,  # traité dans dispatch (world.day_status)
     "DRAFT_MAIL": None,
     "CONFIRM_MAIL": None,
     "MAIL_FOLLOW": None,

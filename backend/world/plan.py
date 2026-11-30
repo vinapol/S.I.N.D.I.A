@@ -931,6 +931,24 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
         except Exception:
             pass
 
+    # P2 — opérateurs d'état HITL dérivés des steps (file séparée, pas d'auto-apply)
+    state_ops: dict | None = None
+    if accept:
+        try:
+            from world.ops import propose_ops_for_plan
+
+            state_ops = propose_ops_for_plan(
+                user_id,
+                {
+                    "id": plan_id,
+                    "steps": steps,
+                    "goal": row.get("goal"),
+                    "scenario": row.get("scenario"),
+                },
+            )
+        except Exception as exc:
+            state_ops = {"ok": False, "error": str(exc)}
+
     return {
         "ok": True if not executed or executed.get("ok") else False,
         "data": {
@@ -940,6 +958,7 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
             "scenario": row["scenario"],
             "steps": steps,
             "execution": executed,
+            "state_ops": state_ops,
         },
         **(
             {"error": executed.get("error"), "hint": executed.get("hint")}

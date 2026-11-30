@@ -75,7 +75,23 @@ def test_eligible_context_for_code_query(monkeypatch):
     assert any(l.get("provenance") == "code" for l in lines)
 
 
-def test_get_world_state_shape():
+def test_get_world_state_shape(monkeypatch):
+    monkeypatch.setattr(
+        ws,
+        "build_legacy_world_state",
+        lambda _uid=None: {
+            "ok": True,
+            "user_id": "moise",
+            "machine": {"mesures": [], "anomalies": [], "causal": {}},
+            "memoire": {"faits_recents": [], "par_provenance": {}},
+            "code": {"snippets_passed": [], "exploration": {}},
+            "mail": {},
+            "graphe": {"backend": "neo4j", "subsets": 0, "instances": 0, "pairs": 0},
+        },
+    )
     st = ws.get_world_state("moise")
     assert st["ok"] is True
     assert "machine" in st and "memoire" in st and "code" in st and "graphe" in st
+    assert "legacy" in st
+    assert "state" in st  # DigitalState ou null selon DIGITAL_STATE_V1
+    assert "digital_state_v1" in st

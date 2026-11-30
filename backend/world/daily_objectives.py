@@ -159,6 +159,20 @@ def ensure_daily_objectives(
             "open": count_open_plans(uid),
         }
 
+    # Contrefactuel : « si mails utiles = 0 » avant de seed le pack (lecture seule)
+    counterfactual: dict[str, Any] | None = None
+    try:
+        from world.simulate import simulate_digital
+
+        counterfactual = simulate_digital(
+            uid,
+            overrides={"mail.utile_pending": 0.0},
+            run_event_rules=True,
+            run_causal=False,
+        )
+    except Exception as exc:
+        counterfactual = {"ok": False, "error": str(exc)}
+
     from tools.notify import ensure_world_plan
 
     goals = pack_goals_for(day)
@@ -224,4 +238,14 @@ def ensure_daily_objectives(
         "veille_seeded": veille_seeded,
         "open": open_n,
         "briefing": briefing,
+        "counterfactual": {
+            "ok": bool((counterfactual or {}).get("ok")),
+            "overrides": {"mail.utile_pending": 0.0},
+            "n_event_rules": int(
+                ((counterfactual or {}).get("event_rules") or {}).get("n_fired")
+                or 0
+            ),
+            "timeline_n": len((counterfactual or {}).get("timeline") or []),
+            "error": (counterfactual or {}).get("error"),
+        },
     }

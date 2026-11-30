@@ -13,6 +13,7 @@ import { MessageBubble } from "../components/MessageBubble/MessageBubble";
 import { AttachChip } from "../components/AttachChip/AttachChip";
 import { useWakeWord } from "../hooks/useWakeWord";
 import { formatDateFr } from "../lib/dates";
+import { AvatarViewport } from "../components/AvatarViewport/AvatarViewport";
 import { ConvPopover } from "./ConvPopover";
 import { SysPopover } from "./SysPopover";
 
@@ -210,107 +211,115 @@ export function ChatPanel(p: Props) {
   return (
     <section className="panel chat" aria-label="Chat">
       <div className="chat-stage">
-        <div className="float-controls">
-          <button
-            type="button"
-            className={`fab orb od-touch${p.loading ? " busy" : ""}`}
-            data-busy={p.loading ? "true" : "false"}
-            aria-label="Ouvrir le menu Systèmes"
-            aria-expanded={sysOpen}
-            aria-controls="sys-panel"
-            onClick={toggleSys}
-          >
-            <svg
-              className="orb-glyph"
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              aria-hidden="true"
-            >
-              <path d="M4 7h16M4 12h16M4 17h16" />
-            </svg>
-            <span className="orb-ring" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="fab od-touch"
-            aria-label="Ouvrir les conversations"
-            aria-expanded={convOpen}
-            aria-controls="conv-panel"
-            onClick={toggleConv}
-          >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              aria-hidden="true"
-            >
-              <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V6.5Z" />
-            </svg>
-          </button>
+        <div className="chat-avatar-screen" aria-label="Avatar SINDIA">
+          <div className="chat-avatar-box">
+            <AvatarViewport busy={p.loading} />
+          </div>
         </div>
 
-        <div
-          className={`chat-heading-float${headerSolid ? " is-solid" : ""}`}
-        >
-          <h1>{threadTitle}</h1>
-          <p>{threadMeta}</p>
-        </div>
+        <div className="chat-bubbles">
+          <div className="float-controls">
+            <button
+              type="button"
+              className={`fab orb od-touch${p.loading ? " busy" : ""}`}
+              data-busy={p.loading ? "true" : "false"}
+              aria-label="Ouvrir le menu Systèmes"
+              aria-expanded={sysOpen}
+              aria-controls="sys-panel"
+              onClick={toggleSys}
+            >
+              <svg
+                className="orb-glyph"
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                aria-hidden="true"
+              >
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+              <span className="orb-ring" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="fab od-touch"
+              aria-label="Ouvrir les conversations"
+              aria-expanded={convOpen}
+              aria-controls="conv-panel"
+              onClick={toggleConv}
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                aria-hidden="true"
+              >
+                <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v7A2.5 2.5 0 0 1 16.5 16H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V6.5Z" />
+              </svg>
+            </button>
+          </div>
 
-        {anyOverlay ? (
-          <div className="scrim" onClick={closeOverlays} aria-hidden="true" />
-        ) : null}
-
-        <SysPopover
-          open={sysOpen}
-          onClose={() => setSysOpen(false)}
-          onLogout={p.onLogout}
-        />
-        <ConvPopover
-          open={convOpen}
-          sessions={p.sessions}
-          sessionId={p.sessionId}
-          onSelect={p.onSelectSession}
-          onNew={() => void p.onNewChat()}
-          onDelete={p.onDeleteSession}
-          onRename={p.onRenameSession}
-          onClose={() => setConvOpen(false)}
-        />
-
-        <div className="thread">
           <div
-            className="messages no-scrollbar"
-            aria-live="polite"
-            ref={messagesRef}
+            className={`chat-heading-float${headerSolid ? " is-solid" : ""}`}
           >
-            {p.messages.map((msg) => (
-              <div key={msg.id} className="bubble-wrap">
-                <span className={`role-label ${msg.role}`}>
-                  {msg.role === "user" ? "Vous" : "S.I.N.D.I.A."}
-                </span>
-                <MessageBubble
-                  msg={msg}
-                  onOpenMailWorkspace={p.onOpenMailWorkspace}
-                  projectRoot={p.projectRoot}
-                />
-              </div>
-            ))}
-            {p.loading ? (
-              <div className="bubble-wrap" aria-busy="true">
-                <span className="role-label assistant">S.I.N.D.I.A.</span>
-                <MessageBubble
-                  msg={{ id: "pending", role: "assistant", text: "" }}
-                  pending
-                />
-              </div>
-            ) : null}
-            <div ref={bottomRef} />
+            <h1>{threadTitle}</h1>
+            <p>{threadMeta}</p>
+          </div>
+
+          {anyOverlay ? (
+            <div className="scrim" onClick={closeOverlays} aria-hidden="true" />
+          ) : null}
+
+          <SysPopover
+            open={sysOpen}
+            onClose={() => setSysOpen(false)}
+            onLogout={p.onLogout}
+          />
+          <ConvPopover
+            open={convOpen}
+            sessions={p.sessions}
+            sessionId={p.sessionId}
+            onSelect={p.onSelectSession}
+            onNew={() => void p.onNewChat()}
+            onDelete={p.onDeleteSession}
+            onRename={p.onRenameSession}
+            onClose={() => setConvOpen(false)}
+          />
+
+          <div className="thread">
+            <div
+              className="messages no-scrollbar"
+              aria-live="polite"
+              ref={messagesRef}
+            >
+              {p.messages.map((msg) => (
+                <div key={msg.id} className="bubble-wrap">
+                  <span className={`role-label ${msg.role}`}>
+                    {msg.role === "user" ? "Vous" : "S.I.N.D.I.A."}
+                  </span>
+                  <MessageBubble
+                    msg={msg}
+                    onOpenMailWorkspace={p.onOpenMailWorkspace}
+                    projectRoot={p.projectRoot}
+                  />
+                </div>
+              ))}
+              {p.loading ? (
+                <div className="bubble-wrap" aria-busy="true">
+                  <span className="role-label assistant">S.I.N.D.I.A.</span>
+                  <MessageBubble
+                    msg={{ id: "pending", role: "assistant", text: "" }}
+                    pending
+                  />
+                </div>
+              ) : null}
+              <div ref={bottomRef} />
+            </div>
           </div>
         </div>
       </div>

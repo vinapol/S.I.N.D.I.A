@@ -525,3 +525,20 @@ CREATE INDEX IF NOT EXISTS invoices_user_client_idx
     ON invoices (user_id, client_name);
 CREATE INDEX IF NOT EXISTS invoices_user_number_idx
     ON invoices (user_id, invoice_number);
+
+-- Migration 0027 — P1 DigitalState snapshots (audit TTL)
+CREATE TABLE IF NOT EXISTS digital_state_snapshots (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL,
+    schema_version INT NOT NULL DEFAULT 1,
+    t TIMESTAMPTZ NOT NULL,
+    summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+    slot_vector JSONB NOT NULL DEFAULT '[]'::jsonb,
+    state JSONB NOT NULL,
+    source TEXT NOT NULL DEFAULT 'perception:tick',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS digital_state_snapshots_user_t_idx
+    ON digital_state_snapshots (user_id, t DESC);
+CREATE INDEX IF NOT EXISTS digital_state_snapshots_created_idx
+    ON digital_state_snapshots (created_at);

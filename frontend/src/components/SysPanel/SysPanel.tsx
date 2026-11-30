@@ -23,7 +23,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "machine", label: "Machine" },
   { id: "mails", label: "Mails" },
   { id: "monde", label: "Monde" },
-  { id: "errance", label: "Errance" },
+  { id: "errance", label: "Exploration" },
   { id: "causal", label: "Causal" },
 ];
 

@@ -307,6 +307,140 @@ def _regle_touche(regle: dict, anomalies: list[dict]) -> bool:
     return any(a.get("metrique") == regle.get("metrique") for a in anomalies)
 
 
+def simulate_digital(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    overrides: dict[str, float] | None = None,
+    text: str | None = None,
+    base_state: dict[str, Any] | None = None,
+    run_event_rules: bool = True,
+    run_causal: bool = True,
+    horizon_s: int | None = None,
+) -> dict[str, Any]:
+    """P4 — contrefactuel multi-slots sur DigitalState (zéro WRITE).
+
+    `overrides` : {slot_id: valeur} à injecter. Si `text` fourni sans overrides,
+    parse une hypothèse métrique legacy et la mappe vers un slot.
+    """
+    from copy import deepcopy
+
+    from world.digital_state import build_digital_state, slot_vector
+    from world.ops import apply_op, make_op
+
+    overrides = dict(overrides or {})
+    if not overrides and text:
+        hyp = parse_hypothesis(text)
+        if hyp.get("error"):
+            return {"ok": False, "error": hyp["error"], "persisted": False}
+        # Map métrique capteur → slot si possible
+        metric = str(hyp["metrique"])
+        slot_map = {
+            "cpu_pct": "machine.cpu_pct",
+            "ram_pct": "machine.ram_pct",
+            "disk_pct": "machine.disk_pct",
+            "latence_ms": "network.latence_ms",
+            "nuit": "time.nuit",
+            "weekend": "time.weekend",
+            "candidates_pending": "sindia.candidates_pending",
+        }
+        sid = slot_map.get(metric, metric if "." in metric else f"machine.{metric}")
+        overrides[sid] = float(hyp["valeur"])
+
+    if not overrides:
+        return {"ok": False, "error": "aucun override de slot", "persisted": False}
+
+    base = base_state or build_digital_state(user_id)
+    counterfactual = deepcopy(base)
+    applied = []
+    for sid, val in sorted(overrides.items()):
+        op = make_op(kind="set", slot_id=sid, value=float(val), source="simulate:digital")
+        apply_op(counterfactual, op, inplace=True)
+        applied.append({"slot_id": sid, "value": float(val)})
+
+    timeline: list[dict[str, Any]] = [
+        {
+            "t": 0,
+            "kind": "contrefactuel",
+            "label": "Overrides : "
+            + ", ".join(f"{a['slot_id']}={a['value']}" for a in applied),
+            "overrides": applied,
+        }
+    ]
+
+    event_out: dict[str, Any] | None = None
+    if run_event_rules:
+        try:
+            from world.event_rules import evaluate_state
+
+            event_out = evaluate_state(
+                counterfactual,
+                user_id=user_id,
+                propose_ops=False,
+                emit_events=False,
+                emit_notify=False,
+                create_plans=False,
+            )
+            for f in event_out.get("fired") or []:
+                if f.get("skipped"):
+                    continue
+                timeline.append(
+                    {
+                        "t": 0,
+                        "kind": "event_rule",
+                        "label": f.get("label") or f.get("rule_id"),
+                        "slot_id": f.get("slot_id"),
+                        "value": f.get("value"),
+                    }
+                )
+        except Exception as exc:
+            event_out = {"ok": False, "error": str(exc)}
+
+    causal_out: dict[str, Any] | None = None
+    if run_causal and len(overrides) == 1:
+        # Réutilise le simulateur métrique legacy pour 1 slot machine.*
+        only_sid, only_val = next(iter(overrides.items()))
+        metric = only_sid.split(".")[-1] if "." in only_sid else only_sid
+        if only_sid.startswith("machine.") or metric in {
+            "cpu_pct",
+            "ram_pct",
+            "disk_pct",
+            "latence_ms",
+        }:
+            causal_out = simulate(
+                user_id,
+                hypothesis={
+                    "metrique": metric if metric.endswith("_pct") or metric.endswith("_ms") else only_sid,
+                    "valeur": only_val,
+                    "op": ">",
+                    "raw": text or f"slot {only_sid}={only_val}",
+                },
+                horizon_s=horizon_s,
+            )
+            for e in (causal_out.get("timeline") or [])[1:]:
+                timeline.append(dict(e))
+
+    return {
+        "ok": True,
+        "persisted": False,
+        "mode": "digital_multi_slot",
+        "user_id": user_id,
+        "overrides": applied,
+        "baseline_vector": slot_vector(base),
+        "counterfactual_vector": slot_vector(counterfactual),
+        "counterfactual_summary": counterfactual.get("summary"),
+        "timeline": timeline,
+        "event_rules": event_out,
+        "causal": causal_out,
+        "declenchements": len(
+            [
+                e
+                for e in timeline
+                if e.get("kind") in {"event_rule", "predire", "tool", "evenement"}
+            ]
+        ),
+    }
+
+
 def format_simulation_reply(result: dict) -> str:
     """Narration déterministe pour le chat."""
     if not result.get("ok"):

@@ -1728,6 +1728,17 @@ def mcp_server_tools(name: str):
     return result
 
 
+@app.post("/mcp/servers/{name}/index")
+def mcp_server_index(name: str, user_id: str = DEFAULT_USER_ID):
+    """Probe + cartographie graphe d'outils / triggers lecture."""
+    from world.mcp_catalog import index_mcp_server
+
+    result = index_mcp_server(name, user_id=user_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail=result.get("error", "index MCP impossible"))
+    return result
+
+
 @app.get("/system")
 def system_status():
     result = system_snapshot()
@@ -2661,12 +2672,122 @@ def world_simulate_api(body: WorldSimulateBody):
     return out
 
 
+class WorldSimulateDigitalBody(BaseModel):
+    user_id: str = Field(default=DEFAULT_USER_ID)
+    overrides: dict[str, float] | None = None
+    text: str | None = None
+    horizon_s: int | None = Field(default=None, ge=0)
+    run_causal: bool = True
+
+
+@app.post("/world/simulate/digital")
+def world_simulate_digital_api(body: WorldSimulateDigitalBody):
+    """P4 — contrefactuel multi-slots sur DigitalState (zéro WRITE)."""
+    from world.simulate import simulate_digital
+
+    return simulate_digital(
+        body.user_id,
+        overrides=body.overrides,
+        text=body.text,
+        horizon_s=body.horizon_s,
+        run_causal=body.run_causal,
+    )
+
+
+@app.post("/world/predict")
+def world_predict_api(user_id: str = DEFAULT_USER_ID, horizon_s: int = 300):
+    """P6 — prédire s_t+Δ (opt-in WORLD_PREDICT_ACTIVE)."""
+    from world.predict import predict_state
+
+    return predict_state(user_id=user_id, horizon_s=horizon_s)
+
+
+@app.post("/world/predict/calibrate")
+def world_predict_calibrate_api(user_id: str = DEFAULT_USER_ID):
+    """P6 — calibre la confiance vs état observé actuel."""
+    from world.predict import calibrate_against
+    from world.state import get_world_state
+
+    st = get_world_state(user_id)
+    observed = st.get("state")
+    if not observed:
+        return {"ok": False, "error": "pas de DigitalState observé"}
+    return calibrate_against(observed)
+
+
 @app.get("/world/state")
 def world_state_api(user_id: str = DEFAULT_USER_ID):
-    """Phase 14 — snapshot unifié machine / mémoire / code / graphe."""
+    """État monde : legacy (facettes) + DigitalState v1 (`state` slots) si flag ON."""
     from world.state import get_world_state
 
     return get_world_state(user_id)
+
+
+@app.get("/world/state/continuous")
+def world_state_continuous_api(user_id: str = DEFAULT_USER_ID):
+    """P1 — dernier s_t projeté post-tick (cache processus), ou null."""
+    from world.continuous import get_cached_state, continuous_enabled
+
+    cached = get_cached_state(user_id)
+    return {
+        "ok": True,
+        "enabled": continuous_enabled(),
+        "state": cached,
+    }
+
+
+@app.get("/world/state/snapshots")
+def world_state_snapshots_api(user_id: str = DEFAULT_USER_ID, limit: int = 20):
+    """P1 — snapshots d'audit DigitalState (si table + flag)."""
+    from world.continuous import list_snapshots
+
+    return list_snapshots(user_id, limit=limit)
+
+
+class WorldOpBody(BaseModel):
+    user_id: str = Field(default=DEFAULT_USER_ID)
+    kind: str = "set"
+    slot_id: str
+    value: float | None = None
+    delta: float | None = None
+    reason: str = ""
+
+
+@app.get("/world/ops")
+def world_ops_list(user_id: str = DEFAULT_USER_ID):
+    """P2 — opérateurs d'état HITL en attente."""
+    from world.ops import list_pending_ops
+
+    return list_pending_ops(user_id)
+
+
+@app.post("/world/ops")
+def world_ops_propose(body: WorldOpBody):
+    """P2 — propose un opérateur sur s_t (pending HITL)."""
+    from world.ops import propose_op
+
+    return propose_op(
+        body.user_id,
+        kind=body.kind,
+        slot_id=body.slot_id,
+        value=body.value,
+        delta=body.delta,
+        reason=body.reason,
+    )
+
+
+@app.post("/world/ops/{op_id}/accept")
+def world_ops_accept(op_id: str, user_id: str = DEFAULT_USER_ID):
+    from world.ops import decide_op
+
+    return decide_op(user_id, op_id, accept=True)
+
+
+@app.post("/world/ops/{op_id}/reject")
+def world_ops_reject(op_id: str, user_id: str = DEFAULT_USER_ID):
+    from world.ops import decide_op
+
+    return decide_op(user_id, op_id, accept=False)
 
 
 class WorldPlanBody(BaseModel):

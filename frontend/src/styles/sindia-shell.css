@@ -811,15 +811,83 @@ button.viewer-expand {
 .chat-stage {
   position: relative;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  flex: 1;
+  display: grid;
+  grid-template-rows: minmax(180px, 0.46fr) minmax(0, 0.54fr);
+  gap: 0;
 }
 
+.chat-avatar-screen {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--stroke);
+  background: transparent;
+}
+
+.chat-avatar-screen .chat-avatar-box {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 16px;
+  background: #c8c8ce;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.28),
+    0 0 0 1px rgba(233, 30, 140, 0.12);
+  overflow: hidden;
+}
+
+.chat-avatar {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 1;
+}
+
+.chat-avatar canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.chat-bubbles {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 10, 14, 0.55);
+}
+
+.chat-bubbles .float-controls,
+.chat-bubbles .chat-heading-float,
+.chat-bubbles .scrim,
+.chat-bubbles .popover {
+  z-index: 12;
+}
+
+.chat .chat-bubbles .messages {
+  /* place pour la barre menu + titre au-dessus */
+  padding-top: 58px;
+}
+
+@media (max-width: 720px) {
+  .chat-stage {
+    grid-template-rows: minmax(140px, 0.38fr) minmax(0, 0.62fr);
+  }
+}
+
+/* Menu / titre / popovers dans la zone messages */
 .float-controls {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  right: 16px;
+  top: 8px;
+  left: 10px;
+  right: 10px;
   z-index: 12;
   display: flex;
   align-items: flex-start;
@@ -892,7 +960,7 @@ button.viewer-expand {
 
 .chat-heading-float {
   position: absolute;
-  top: 14px;
+  top: 8px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 10;
@@ -901,8 +969,9 @@ button.viewer-expand {
   max-width: min(420px, calc(100% - 140px));
   padding: 8px 14px;
   border-radius: 14px;
-  border: 1px solid transparent;
-  background: transparent;
+  border: 1px solid var(--stroke-strong);
+  background: #14161c;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   transition: background 160ms var(--ease), border-color 160ms var(--ease),
     box-shadow 160ms var(--ease);
 }
@@ -913,6 +982,7 @@ button.viewer-expand {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
+.chat-heading-float h1,
 .chat-heading-float.is-solid h1 {
   text-shadow: none;
 }
@@ -957,7 +1027,7 @@ button.viewer-expand {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 76px 22px 18px;
+  padding: 14px 22px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1155,17 +1225,17 @@ button.viewer-expand {
 }
 
 .sys-panel {
-  top: 72px;
-  left: 16px;
-  width: min(340px, calc(100% - 32px));
-  max-height: min(420px, calc(100% - 96px));
+  top: 60px;
+  left: 10px;
+  width: min(340px, calc(100% - 20px));
+  max-height: min(420px, calc(100% - 72px));
 }
 
 .conv-panel {
-  top: 72px;
-  right: 16px;
-  width: min(300px, calc(100% - 32px));
-  max-height: min(460px, calc(100% - 96px));
+  top: 60px;
+  right: 10px;
+  width: min(300px, calc(100% - 20px));
+  max-height: min(460px, calc(100% - 72px));
 }
 
 .sys-tabs {
@@ -1391,7 +1461,7 @@ html, body, #root {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 80px 22px 18px;
+  padding: 14px 22px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -347,8 +347,8 @@ const NAV: {
   { id: "relation", label: "Relation", icon: "rel" },
   { id: "document", label: "Document", icon: "doc" },
   { id: "workspace", label: "Workspace", icon: "ws" },
-  { id: "projet", label: "Projet", icon: "projet" },
   { id: "suivi", label: "Suivi", icon: "suivi" },
+  { id: "projet", label: "Projet", icon: "projet" },
 ];
 
 function ProjectsPage({ projects }: { projects: ProjectsHook }) {

@@ -1,4 +1,4 @@
-// Voix (Piper TTS côté backend) — interrupteur persisté + lecture audio.
+// Voix (Piper TTS côté backend) — interrupteur persisté + lecture audio + niveau pour lip-sync.
 
 const VOICE_KEY = "sindia_voice";
 
@@ -23,12 +23,220 @@ export function setVoiceOn(on: boolean) {
   }
 }
 
-export function playUrl(url: string) {
+type SpeechTap = {
+  audio: HTMLAudioElement;
+  ctx: AudioContext;
+  analyser: AnalyserNode;
+  data: Uint8Array;
+};
+
+let tap: SpeechTap | null = null;
+let speaking = false;
+/** Fin de la simu mâchoire (sans audio). */
+let simUntil = 0;
+let simTimer: ReturnType<typeof setTimeout> | null = null;
+/** Niveau lissé 0..1 pour mouth_open. */
+let speechLevel = 0;
+
+function emitEnd() {
   try {
-    void new Audio(url).play().catch(() => {});
+    window.dispatchEvent(new CustomEvent("sindia-speak-end"));
   } catch {
-    // lecture impossible (autoplay bloqué…) : silencieux
+    /* ignore */
   }
+}
+
+function emitStart() {
+  try {
+    window.dispatchEvent(new CustomEvent("sindia-speak-start"));
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearSim() {
+  if (simTimer) {
+    clearTimeout(simTimer);
+    simTimer = null;
+  }
+  simUntil = 0;
+}
+
+function clearTap() {
+  speaking = false;
+  speechLevel = 0;
+  clearSim();
+  if (tap) {
+    try {
+      tap.audio.pause();
+      tap.audio.removeAttribute("src");
+      tap.audio.load();
+    } catch {
+      /* ignore */
+    }
+    void tap.ctx.close().catch(() => {});
+    tap = null;
+  }
+  emitEnd();
+}
+
+/** True si un TTS / simu est en cours. */
+export function isSpeaking(): boolean {
+  return speaking || performance.now() < simUntil;
+}
+
+/**
+ * Amplitude vocale 0..1 (lissée) — pour morph `mouth_open`.
+ * À appeler chaque frame depuis l’avatar.
+ */
+export function getSpeechLevel(): number {
+  const now = performance.now();
+
+  // Simulation (réponse texte sans audio)
+  if (now < simUntil) {
+    const t = now / 1000;
+    const raw =
+      0.22 +
+      0.55 *
+        Math.abs(Math.sin(t * 12.5)) *
+        (0.45 + 0.55 * Math.abs(Math.sin(t * 19.3)));
+    speechLevel = speechLevel * 0.35 + raw * 0.65;
+    return speechLevel;
+  }
+
+  if (!tap || !speaking) {
+    speechLevel *= 0.82;
+    if (speechLevel < 0.02) speechLevel = 0;
+    return speechLevel;
+  }
+
+  const { analyser, data } = tap;
+  analyser.getByteTimeDomainData(data);
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) {
+    const v = (data[i]! - 128) / 128;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / data.length);
+  const raw = Math.min(1, Math.max(0, (rms - 0.015) * 10));
+  speechLevel = speechLevel * 0.5 + raw * 0.5;
+  return speechLevel;
+}
+
+/**
+ * Fait bouger la mâchoire sans audio (durée ≈ longueur du texte).
+ */
+export function simulateSpeech(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  if (tap) {
+    try {
+      tap.audio.pause();
+    } catch {
+      /* ignore */
+    }
+    void tap.ctx.close().catch(() => {});
+    tap = null;
+  }
+  clearSim();
+  speaking = false;
+  const ms = Math.min(14000, Math.max(1400, trimmed.length * 58));
+  simUntil = performance.now() + ms;
+  speechLevel = 0.2;
+  emitStart();
+  simTimer = setTimeout(() => {
+    simTimer = null;
+    simUntil = 0;
+    speechLevel = 0;
+    emitEnd();
+  }, ms + 40);
+}
+
+export function playUrl(url: string) {
+  void playUrlWithLipSync(url);
+}
+
+/** Lecture TTS avec analyseur → lip-sync. */
+export async function playUrlWithLipSync(url: string): Promise<void> {
+  clearTap();
+  const audio = new Audio(url);
+  // Même origine : pas besoin de CORS ; anonymous peut casser sans headers
+  try {
+    audio.crossOrigin = "use-credentials";
+  } catch {
+    /* ignore */
+  }
+
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext })
+      .webkitAudioContext;
+  let ctx: AudioContext;
+  try {
+    ctx = new Ctx();
+  } catch {
+    // Fallback : play + simu
+    try {
+      await audio.play();
+      simulateSpeech("………");
+      await new Promise<void>((r) => {
+        audio.onended = () => r();
+        audio.onerror = () => r();
+      });
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+
+  if (ctx.state === "suspended") {
+    try {
+      await ctx.resume();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let analyser: AnalyserNode;
+  let data: Uint8Array;
+  try {
+    const source = ctx.createMediaElementSource(audio);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.6;
+    source.connect(analyser);
+    analyser.connect(ctx.destination);
+    data = new Uint8Array(analyser.fftSize);
+  } catch {
+    // createMediaElementSource déjà lié ailleurs, etc.
+    void ctx.close().catch(() => {});
+    try {
+      await audio.play();
+      simulateSpeech("………");
+      await new Promise<void>((r) => {
+        audio.onended = () => r();
+        audio.onerror = () => r();
+      });
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+
+  tap = { audio, ctx, analyser, data };
+  speaking = true;
+  speechLevel = 0;
+  emitStart();
+
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTap();
+      resolve();
+    };
+    audio.onended = done;
+    audio.onerror = done;
+    void audio.play().catch(done);
+  });
 }
 
 /** Bip d'attention (Web Audio) avant une annonce externe. */
@@ -77,16 +285,9 @@ export async function speakText(text: string): Promise<void> {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (data?.ok && data.audio_url) {
-    await new Promise<void>((resolve) => {
-      try {
-        const audio = new Audio(data.audio_url);
-        audio.onended = () => resolve();
-        audio.onerror = () => resolve();
-        void audio.play().catch(() => resolve());
-      } catch {
-        resolve();
-      }
-    });
+    await playUrlWithLipSync(String(data.audio_url));
+  } else {
+    simulateSpeech(trimmed);
   }
 }
 

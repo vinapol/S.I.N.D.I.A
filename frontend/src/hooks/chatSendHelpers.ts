@@ -1,5 +1,9 @@
 import { formatAssistant, sendChat, uploadDocument } from "../api/index";
-import { isVoiceOn, playUrl } from "../api/voice";
+import {
+  isVoiceOn,
+  playUrlWithLipSync,
+  simulateSpeech,
+} from "../api/voice";
 import type { Msg } from "../types/chat";
 
 export function push(
@@ -42,7 +46,13 @@ export async function uploadThenChat(
     title ? `à propos du document « ${title} » : ${text}` : text,
     { sessionId, voice, projectId },
   );
-  push(setMessages, "assistant", formatAssistant(data), data.intent);
-  if (voice && data.audio_url) playUrl(data.audio_url);
+  const reply = formatAssistant(data);
+  push(setMessages, "assistant", reply, data.intent);
+  // Lip-sync : audio TTS si dispo, sinon mâchoire simulée sur le texte
+  if (voice && data.audio_url) {
+    void playUrlWithLipSync(String(data.audio_url));
+  } else {
+    simulateSpeech(reply);
+  }
   await onDone?.();
 }

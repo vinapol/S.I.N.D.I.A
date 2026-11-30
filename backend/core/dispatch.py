@@ -11,7 +11,7 @@ from core.plan_next import plan_next
 from core.replies import prepare_args
 from core.relations_store import get_graph, get_tool_triggers, norm_symbol
 from core.route_task import route_task
-from core.tool_triggers import AUTO_SAFE_TOOLS, auto_args_for, deduce_tools
+from core.tool_triggers import AUTO_SAFE_TOOLS, auto_args_for, deduce_tools, is_auto_safe_tool
 from input.chitchat import chitchat
 from input.narrate import _plage, narrate
 from memory.recall_memory import recall_memory
@@ -422,6 +422,52 @@ def _run_triggered_tools(result: dict, args: dict, user_message: str) -> dict:
     for tool in tools:
         if tool in already_run:
             continue
+        # MCP lecture (`mcp.server.tool`) ou outils natifs AUTO_SAFE
+        if tool.startswith("mcp."):
+            if not is_auto_safe_tool(tool):
+                if tool not in available_not_run:
+                    available_not_run.append(tool)
+                continue
+            t_args = auto_args_for(tool, user_message)
+            if t_args is None:
+                if tool not in available_not_run:
+                    available_not_run.append(tool)
+                continue
+            try:
+                from tools.mcp_client import mcp_call
+
+                res = mcp_call(
+                    str(user_id),
+                    str(t_args.get("server") or ""),
+                    str(t_args.get("tool") or ""),
+                    t_args.get("arguments")
+                    if isinstance(t_args.get("arguments"), dict)
+                    else {},
+                )
+            except Exception:
+                if tool not in available_not_run:
+                    available_not_run.append(tool)
+                continue
+            ok = bool(isinstance(res, dict) and res.get("ok"))
+            result.setdefault("chain", []).append(
+                {"tool": tool, "ok": ok, "triggered": True}
+            )
+            if ok and res.get("result"):
+                text = str(res.get("result") or "")
+                result.setdefault("triggered_data", []).append(
+                    {"mcp": tool, "text": text[:400]}
+                )
+            executed.append(tool)
+            try:
+                from world.tool_learn import learn_from_dispatch
+
+                learn_from_dispatch(
+                    str(user_id), tool=tool, ok=ok, message=user_message or ""
+                )
+            except Exception:
+                pass
+            continue
+
         if tool not in AUTO_SAFE_TOOLS or not is_enabled(tool):
             if tool not in available_not_run:
                 available_not_run.append(tool)
@@ -844,6 +890,26 @@ def dispatch(
         return {
             "ok": True,
             "reply": format_day_status(user_id),
+            "deterministic": True,
+        }
+
+    # État du monde numérique (DigitalState s_t)
+    if intent == "WORLD_STATUS":
+        from world.world_status import format_world_status
+
+        return {
+            "ok": True,
+            "reply": format_world_status(user_id),
+            "deterministic": True,
+        }
+
+    # Tickets Texer assignés (MCP list_tasks)
+    if intent == "MY_TICKETS":
+        from world.texer_tasks import format_my_texer_tasks
+
+        return {
+            "ok": True,
+            "reply": format_my_texer_tasks(user_id),
             "deterministic": True,
         }
 

@@ -280,7 +280,8 @@ def _capteurs_registry() -> dict:
     }
 
 
-_CAPTEURS = None  # rempli au premier tick
+# Dict mutable dès l'import (tests monkeypatch.setitem) ; rempli au 1er tick.
+_CAPTEURS: dict = {}
 
 
 def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
@@ -301,7 +302,7 @@ def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
         conn.close()
 
     global _CAPTEURS
-    if _CAPTEURS is None:
+    if not _CAPTEURS:
         _CAPTEURS = _capteurs_registry()
 
     for job in jobs or []:
@@ -332,7 +333,24 @@ def tick(now: datetime | None = None, snapshot_fn=None) -> list[dict]:
             res["apprentissage"] = _causalite_apprendre(
                 job["user_id"], {**SEUILS_DEFAUT, **(job.get("seuils") or {})}
             )
-        rapport.append({"job": str(job["id"]), "capteur": job["capteur"], "run": True, **res})
+        rapport.append(
+            {
+                "job": str(job["id"]),
+                "capteur": job["capteur"],
+                "user_id": job["user_id"],
+                "run": True,
+                **res,
+            }
+        )
+
+    # P1 — world model : projecteurs post-tick → s_t continue (+ snapshots TTL opt.)
+    # Résultat gardé hors du rapport jobs (non-régression tests Phase 4/7).
+    try:
+        from world.continuous import after_perception_tick
+
+        tick._last_continuous = after_perception_tick(rapport)  # type: ignore[attr-defined]
+    except Exception as e:
+        tick._last_continuous = {"ok": False, "error": str(e)}  # type: ignore[attr-defined]
     return rapport
 
 

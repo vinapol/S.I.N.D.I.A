@@ -84,7 +84,7 @@ MANUAL_RULES: list[dict[str, Any]] = [
         "seuil": 0.0,
         "periodes": 1,
         "action_kind": "evenement",
-        "evenement": "[manual:agenda_jour] Agenda du jour : événements prévus",
+        "evenement": "[manual:agenda_jour_event] Agenda du jour : événements prévus",
         "anti_spam_s": 21600,
         "confiance": 0.8,
     },
@@ -135,16 +135,20 @@ def _find_existing(conn, user_id: str, rule: dict[str, Any]) -> str | None:
             if (args or {}).get("manual_key") == key:
                 return str(r["id"] if isinstance(r, dict) else r[0])
         return None
-    # evenement
+    # evenement — marqueur [manual:<key>] ; fallback métrique (évite re-seed spam)
     marker = f"[manual:{key}]"
     row = conn.execute(
         """
         SELECT id::text AS id FROM causal_rules
         WHERE user_id = %s AND active AND action_kind = 'evenement'
-          AND evenement LIKE %s
+          AND (
+            evenement LIKE %s
+            OR (metrique = %s AND evenement LIKE '[manual:%%')
+          )
+        ORDER BY created_at ASC
         LIMIT 1
         """,
-        (user_id, f"{marker}%"),
+        (user_id, f"{marker}%", rule["metrique"]),
     ).fetchone()
     if not row:
         return None

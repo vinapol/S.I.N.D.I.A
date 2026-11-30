@@ -106,8 +106,43 @@ def deduce_tools(
     return out
 
 
+def is_auto_safe_tool(tool_name: str) -> bool:
+    """True si tool natif safe ou MCP lecture indexé (`mcp.<server>.<tool>`)."""
+    if tool_name in AUTO_SAFE_TOOLS:
+        return True
+    if tool_name.startswith("mcp."):
+        try:
+            from world.mcp_catalog import is_mcp_read_safe
+
+            return is_mcp_read_safe(tool_name)
+        except Exception:
+            return False
+    return False
+
+
 def auto_args_for(tool_name: str, message: str) -> dict | None:
     """Args prêts pour l'auto-exécution, ou None si le tool n'est pas auto."""
+    if tool_name.startswith("mcp."):
+        try:
+            from world.mcp_catalog import (
+                default_mcp_arguments,
+                is_mcp_read_safe,
+                parse_mcp_tool_id,
+            )
+
+            if not is_mcp_read_safe(tool_name):
+                return None
+            parsed = parse_mcp_tool_id(tool_name)
+            if not parsed:
+                return None
+            server, tool = parsed
+            return {
+                "server": server,
+                "tool": tool,
+                "arguments": default_mcp_arguments(server, tool, message),
+            }
+        except Exception:
+            return None
     if tool_name not in AUTO_SAFE_TOOLS:
         return None
     base = dict(_AUTO_ARGS.get(tool_name, {}))

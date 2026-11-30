@@ -33,6 +33,14 @@ def test_ensure_idempotent(monkeypatch, tmp_path):
         "world.briefing.announce_daily_pack",
         lambda *a, **k: {"ok": True, "skipped": True},
     )
+    monkeypatch.setattr(
+        "world.simulate.simulate_digital",
+        lambda *a, **k: {
+            "ok": True,
+            "timeline": [{"t": 0, "kind": "contrefactuel"}],
+            "event_rules": {"n_fired": 0},
+        },
+    )
 
     calls = []
 
@@ -46,6 +54,7 @@ def test_ensure_idempotent(monkeypatch, tmp_path):
     out1 = daily.ensure_daily_objectives("moise")
     assert out1["ok"] is True
     assert out1.get("deduplique") is not True
+    assert out1.get("counterfactual", {}).get("ok") is True
     n = len(calls)
 
     out2 = daily.ensure_daily_objectives("moise")
@@ -69,6 +78,10 @@ def test_ensure_seeds_veille(monkeypatch, tmp_path):
         "world.briefing.announce_daily_pack",
         lambda *a, **k: {"ok": True},
     )
+    monkeypatch.setattr(
+        "world.simulate.simulate_digital",
+        lambda *a, **k: {"ok": True, "timeline": [], "event_rules": {"n_fired": 0}},
+    )
     monkeypatch.setattr(daily, "count_open_plans", lambda *a, **k: 2)
 
     called = {}
@@ -84,6 +97,40 @@ def test_ensure_seeds_veille(monkeypatch, tmp_path):
     assert out["veille_seeded"] is True
     assert called["uid"] == "moise"
     assert daily.VEILLE_REVIEW_GOAL in out["goals"]
+
+
+def test_ensure_runs_counterfactual_before_plans(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "ACTIVE", True)
+    monkeypatch.setattr(daily, "VEILLE_ACTIVE", False)
+    monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily_cf.json")
+    monkeypatch.setattr(
+        "world.briefing.announce_daily_pack",
+        lambda *a, **k: {"ok": True},
+    )
+    monkeypatch.setattr(daily, "count_open_plans", lambda *a, **k: 0)
+    order: list[str] = []
+
+    def fake_sim(uid, **kw):
+        order.append("sim")
+        assert kw.get("overrides") == {"mail.utile_pending": 0.0}
+        return {
+            "ok": True,
+            "timeline": [{"kind": "contrefactuel"}],
+            "event_rules": {"n_fired": 1},
+        }
+
+    def fake_plan(uid, goal="", **kw):
+        order.append("plan")
+        return {"ok": True, "data": {"id": "p"}}
+
+    monkeypatch.setattr("world.simulate.simulate_digital", fake_sim)
+    monkeypatch.setattr("tools.notify.ensure_world_plan", fake_plan)
+
+    out = daily.ensure_daily_objectives("moise")
+    assert out["counterfactual"]["ok"] is True
+    assert out["counterfactual"]["n_event_rules"] == 1
+    assert order[0] == "sim"
+    assert "plan" in order
 
 
 def test_tool_in_auto_safe():

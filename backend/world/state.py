@@ -214,8 +214,8 @@ def _causal_brief(user_id: str) -> dict[str, Any]:
         return {"active_rules": 0, "sample": []}
 
 
-def get_world_state(user_id: str | None = None) -> dict[str, Any]:
-    """Snapshot lecture seule : machine + mémoire + code + graphe."""
+def build_legacy_world_state(user_id: str | None = None) -> dict[str, Any]:
+    """Snapshot Phase 14 (facettes) — lecture seule, sans DigitalState."""
     uid = user_id or DEFAULT_USER
     machine_mesures = _latest_mesures(SYSTEM_USER)
     facts = _facts_sample(uid)
@@ -248,6 +248,39 @@ def get_world_state(user_id: str | None = None) -> dict[str, Any]:
         "mail": mail_brief,
         "graphe": _graph_counts(uid),
     }
+
+
+def get_world_state(user_id: str | None = None) -> dict[str, Any]:
+    """État monde unifié : legacy (facettes) + DigitalState v1 si flag ON.
+
+    Shape stable pour le chat / recall :
+    - clés top-level Phase 14 (`machine`, `memoire`, `code`, `mail`, `graphe`)
+    - `legacy` : même payload facettes (contrat explicite)
+    - `state` : s_t versionné (`schema_version` + slots) ou null si flag OFF
+
+    Aucun WRITE snapshot. Feature flag : DIGITAL_STATE_V1 (défaut ON).
+    """
+    from world.digital_state import build_digital_state, digital_state_enabled
+
+    legacy = build_legacy_world_state(user_id)
+    out = dict(legacy)
+    out["legacy"] = {
+        "machine": legacy.get("machine"),
+        "memoire": legacy.get("memoire"),
+        "code": legacy.get("code"),
+        "mail": legacy.get("mail"),
+        "graphe": legacy.get("graphe"),
+    }
+    if digital_state_enabled():
+        out["state"] = build_digital_state(
+            legacy.get("user_id"),
+            legacy=legacy,
+        )
+        out["digital_state_v1"] = True
+    else:
+        out["state"] = None
+        out["digital_state_v1"] = False
+    return out
 
 
 def context_lines_for_recall(user_id: str, query: str | None) -> list[dict]:

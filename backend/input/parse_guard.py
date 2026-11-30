@@ -26,6 +26,26 @@ _LIST_DAY_STATUS_RE = re.compile(
     r"|\bo[uù]\s+en\s+(?:sont|est)\b.{0,40}\b(?:plans?\s*hitl|objectifs?|checklist)\b"
     r"|\b(?:mes\s+)?plans?\s*hitl\b"
 )
+_WORLD_STATUS_RE = re.compile(
+    r"(?i)"
+    r"(?:\bo[uù]\s+en\s+est\s+le\s+monde\b)"
+    r"|(?:\b[eé]tat\s+du\s+monde\b)"
+    r"|(?:\bmonde\s+num[eé]rique\b)"
+    r"|(?:\bstatus\s+monde\b)"
+    r"|(?:\b(?:montre|affiche|donne)\b.{0,24}\b(?:[eé]tat\s+(?:du\s+)?monde|slots?\s+monde)\b)"
+    r"|(?:\bdigital\s*state\b)"
+)
+_MY_TICKETS_RE = re.compile(
+    r"(?i)"
+    r"(?:\b(?:mes|mon)\s+tickets?\b)"
+    r"|(?:\btickets?\s+qui\s+me\s+(?:sont|est)\s+attribu[eé]s?\b)"
+    r"|(?:\btickets?\s+(?:qui\s+)?m['’](?:ont|a)\s+[eé]t[eé]\s+attribu[eé]s?\b)"
+    r"|(?:\bt[aâ]ches?\s+qui\s+me\s+(?:sont|est)\s+attribu[eé]e?s?\b)"
+    r"|(?:\b(?:liste|lister|montre|affiche|donne)\b.{0,40}\b"
+    r"(?:mes\s+)?(?:tickets?|t[aâ]ches?)\b.{0,40}\b"
+    r"(?:attribu|assign|texer)\b)"
+    r"|(?:\b(?:tickets?|t[aâ]ches?)\b.{0,24}\b(?:texer|assign[eé]e?s?)\b)"
+)
 _REMEMBER_RE = re.compile(
     r"(?i)^\s*(note\s+que|note\s*:|enregistre\s+que|retiens\s+que|"
     r"souviens[- ]toi\s+que|mémorise\s+que)\b"
@@ -442,9 +462,21 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
                         out["content"] = None
 
     # Rename / attach / objet mail — avant REMEMBER qui volerait le message
+    # État du monde numérique mal classé → WORLD_STATUS
+    if _WORLD_STATUS_RE.search(msg) and intent not in {"WORLD_STATUS", "SIMULATE"}:
+        return "WORLD_STATUS", _nulled(content=msg, text=msg, query=None)
+
+    # Tickets Texer assignés mal classés → MY_TICKETS
+    if _MY_TICKETS_RE.search(msg) and intent not in {"MY_TICKETS", "MCP_CALL", "MCP_LIST"}:
+        return "MY_TICKETS", _nulled(content=msg, text=msg, query=None)
+
+    # Objectifs / plans HITL mal classés → DAY_STATUS
+    if _LIST_DAY_STATUS_RE.search(msg) and intent not in {"DAY_STATUS", "PLANIFY"}:
+        return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
+
     # Salutation / « prévu aujourd'hui » mal classés (QUANT_QUERY etc.) → CHITCHAT
     if (
-        intent not in {"CHITCHAT", "LIST_AGENDA"}
+        intent not in {"CHITCHAT", "LIST_AGENDA", "DAY_STATUS", "WORLD_STATUS"}
         and (_GREETING_RE.match(msg) or _DAY_PLAN_RE.search(msg))
         and not re.search(r"(?i)\bagenda\b|\brdv\b", msg)
     ):
@@ -1036,6 +1068,14 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     # Liste objectifs + plans HITL (déterministe, pas d'intent inventé par le LLM)
     if _LIST_DAY_STATUS_RE.search(msg):
         return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
+
+    # État du monde numérique (DigitalState s_t)
+    if _WORLD_STATUS_RE.search(msg):
+        return "WORLD_STATUS", _nulled(content=msg, text=msg, query=None)
+
+    # Tickets Texer assignés
+    if _MY_TICKETS_RE.search(msg):
+        return "MY_TICKETS", _nulled(content=msg, text=msg, query=None)
 
     # Salutations / « qu'as-tu prévu aujourd'hui ? » → CHITCHAT (évite timeout CPU)
     # « programme / objectifs aujourd'hui » sans « liste » → aussi DAY_STATUS

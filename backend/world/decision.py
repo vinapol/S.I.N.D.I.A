@@ -181,6 +181,35 @@ def collect_legal_moves(user_id: str | None = None) -> list[dict[str, Any]]:
     except Exception:
         pass
 
+    # 4) Opérateurs d'état DigitalState en attente HITL (P2)
+    try:
+        from world.ops import list_pending_ops, ops_enabled
+
+        if ops_enabled():
+            pending = list_pending_ops(uid)
+            for entry in pending.get("data") or []:
+                op = entry.get("op") or {}
+                sid = str(op.get("slot_id") or "")
+                score = 0.5
+                moves.append(
+                    {
+                        "kind": "state_op",
+                        "id": op.get("op_id"),
+                        "title": (
+                            f"Op {op.get('kind')} → {sid}"
+                            + (f" ({op.get('reason')})" if op.get("reason") else "")
+                        )[:120],
+                        "score": score,
+                        "eu": score * 30.0,
+                        "ref": op.get("op_id"),
+                        "payload": entry,
+                        "action": "review_state_op",
+                        "goal": op.get("reason") or sid,
+                    }
+                )
+    except Exception:
+        pass
+
     moves.sort(key=lambda m: float(m.get("score") or 0), reverse=True)
     return moves
 

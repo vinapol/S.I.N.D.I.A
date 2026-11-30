@@ -62,6 +62,10 @@ def test_daily_pack_calls_briefing(monkeypatch, tmp_path):
         "tools.notify.ensure_world_plan",
         lambda *a, **k: {"ok": True, "data": {"id": "1"}},
     )
+    monkeypatch.setattr(
+        "world.simulate.simulate_digital",
+        lambda *a, **k: {"ok": True, "timeline": [], "event_rules": {"n_fired": 0}},
+    )
     monkeypatch.setattr(daily, "count_open_plans", lambda *a, **k: 3)
 
     called = {}

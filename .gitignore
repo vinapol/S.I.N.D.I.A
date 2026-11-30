@@ -91,3 +91,18 @@ protocol-*.md
 # Cursor / agents (si présents dans le repo)
 .cursor/
 .agent-tools/
+
+# Blender (backups auto)
+*.blend1
+*.blend2
+
+# Avatar — artefacts locaux (rendus / poses Mixamo)
+# Garder public/avatar/*.png|glb utiles au runtime ; ignorer exports LinkedIn + FBX
+frontend/design/avatar/linkedin/
+frontend/design/avatar/poses/
+frontend/design/avatar/blender/
+frontend/public/avatar/linkedin/
+frontend/design/avatar/.upscale-tools/venv/
+
+# Tauri / Cargo (si build hors src-tauri/.gitignore)
+frontend/src-tauri/target/
