@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="meeting-notes" template="default">
+  <meta>
+    <title>Point hebdo produit</title>
+    <date>2026-11-30</date>
+    <project>SINDIA</project>
+    <participants>
+      <person>Moïse</person>
+      <person>SINDIA</person>
+    </participants>
+  </meta>
+  <section id="summary">
+    <p>Revue de l'architecture locale et des prochaines livraisons documents.</p>
+  </section>
+  <section id="decisions">
+    <item>Adopter un pipeline XML → Markdown pour les documents structurés.</item>
+  </section>
+  <section id="actions">
+    <action owner="Moïse" due="2026-12-05">Brancher le tool create_structured_document.</action>
+    <action owner="SINDIA" due="2026-12-02">Valider le schéma meeting-notes.</action>
+  </section>
+  <section id="notes">
+    <p>Le lip-sync avatar reste hors scope pour cette itération.</p>
+  </section>
+</document>

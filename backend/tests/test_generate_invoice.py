@@ -181,8 +181,15 @@ def test_generate_blocked_without_siren(tmp_path: Path, monkeypatch: pytest.Monk
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setenv("INVOICE_PRESTATIONS", "")
     _patch_issuer(gi, monkeypatch, siren="", siret="", address="Paris")
-    out = generate_invoice_pdf("moise", client_name="ACME", days=1, force=False)
+    out = generate_invoice_pdf(
+        "moise",
+        client_name="ACME",
+        days=1,
+        description="Prestation de services informatiques et intégration continue",
+        force=False,
+    )
     assert out["ok"] is False
     assert out.get("blocked") is True
 
@@ -213,6 +220,13 @@ def test_generate_force_bypasses_checklist(
     import tools.generate_invoice as gi
 
     monkeypatch.setattr(gi, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setenv("INVOICE_PRESTATIONS", "")
     _patch_issuer(gi, monkeypatch, siren="", siret="", address="Paris", tva="")
-    out = generate_invoice_pdf("moise", client_name="ACME", days=1, force=True)
+    out = generate_invoice_pdf(
+        "moise",
+        client_name="ACME",
+        days=1,
+        description="Prestation de services informatiques et intégration continue",
+        force=True,
+    )
     assert out["ok"] is True

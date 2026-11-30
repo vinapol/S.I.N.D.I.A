@@ -447,7 +447,12 @@ export function MessageBubble({
               />
             );
           }
-          const artId = artifactIdForFence(msg.id, thisFence, p.lang || "text");
+          const artId = artifactIdForFence(
+            msg.id,
+            thisFence,
+            p.lang || "text",
+            p.body,
+          );
           const docLang = (p.lang || "text").toLowerCase();
           const writableDoc =
             docLang === "text" ||

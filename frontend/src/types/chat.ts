@@ -9,9 +9,11 @@ export type SidebarTab = "chats" | "docs" | "relations";
 
 export function turnsToMessages(
   turns: Array<{ role: string; content: string; intent?: string }>,
+  sessionId?: string | null,
 ): Msg[] {
-  return turns.map((t) => ({
-    id: crypto.randomUUID(),
+  const prefix = (sessionId || "session").trim() || "session";
+  return turns.map((t, i) => ({
+    id: `${prefix}:t${i}`,
     role: t.role === "assistant" ? "assistant" : "user",
     text: t.content,
     intent: t.intent,

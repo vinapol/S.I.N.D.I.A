@@ -39,8 +39,11 @@ def _extract_text(data: bytes, filename: str, mime: str | None) -> str:
     lower = filename.casefold()
     mime = (mime or "").casefold()
 
-    if lower.endswith((".txt", ".md", ".csv", ".json", ".py", ".mdx")) or mime.startswith(
-        "text/"
+    if lower.endswith(
+        (".txt", ".md", ".csv", ".json", ".py", ".mdx", ".xml", ".html", ".htm")
+    ) or mime.startswith("text/") or mime in (
+        "application/xml",
+        "application/xhtml+xml",
     ):
         for enc in ("utf-8", "latin-1"):
             try:
@@ -278,12 +281,66 @@ def resolve_document_path(user_id: str, document_id: str) -> dict:
         conn.close()
 
 
+def _deleter_label(user_id: str) -> str:
+    """Nom affiché de la personne qui supprime (auth), sinon user_id."""
+    try:
+        from auth.users import get_user
+
+        user = get_user(user_id)
+        name = ((user or {}).get("display_name") or "").strip()
+        if name:
+            return name
+    except Exception:
+        pass
+    return (user_id or "inconnu").strip() or "inconnu"
+
+
+def remember_file_deletion(
+    user_id: str,
+    *,
+    title: str,
+    filename: str | None = None,
+    kind: str = "fichier",
+) -> dict:
+    """Fait mémoire : qui / quand a supprimé quoi."""
+    from core.horloge import maintenant
+    from memory.create_memory import create_memory
+
+    now = maintenant()
+    date_s = now.strftime("%d/%m/%Y")
+    time_s = now.strftime("%H:%M")
+    who = _deleter_label(user_id)
+    label = f"« {(title or 'sans titre').strip()} »"
+    extra = ""
+    fn = (filename or "").strip()
+    if fn and fn.casefold() != (title or "").strip().casefold():
+        extra = f" ({fn})"
+    content = (
+        f"Le {date_s} à {time_s}, {who} a supprimé le {kind} {label}{extra}. "
+        "Ne plus le proposer ni le citer comme disponible."
+    )
+    return create_memory(
+        content=content,
+        tags=[
+            "document",
+            "suppression",
+            who.casefold()[:48],
+            (title or "").casefold()[:48],
+        ],
+        user_id=user_id,
+        source="system",
+        confiance=1.0,
+    )
+
+
 def delete_document(user_id: str, document_id: str) -> dict:
     conn = get_connection()
+    meta: dict | None = None
     try:
         row = conn.execute(
             """
-            SELECT id, storage_path FROM documents
+            SELECT id, storage_path, title, filename, mime_type
+            FROM documents
             WHERE user_id = %s AND id = %s
             """,
             (user_id, document_id),
@@ -291,6 +348,7 @@ def delete_document(user_id: str, document_id: str) -> dict:
         if not row:
             return {"ok": False, "error": "document introuvable"}
 
+        meta = dict(row)
         path = MEDIA_ROOT / row["storage_path"]
         conn.execute(
             "DELETE FROM documents WHERE user_id = %s AND id = %s",
@@ -308,4 +366,27 @@ def delete_document(user_id: str, document_id: str) -> dict:
     except OSError:
         pass
     delete_fact(document_id)
-    return {"ok": True, "id": document_id}
+
+    # SINDIA retient la suppression (date, heure, auteur)
+    remembered = None
+    if meta:
+        title = (meta.get("title") or meta.get("filename") or "document").strip()
+        filename = (meta.get("filename") or "").strip()
+        try:
+            remembered = remember_file_deletion(
+                user_id,
+                title=title,
+                filename=filename,
+                kind="fichier",
+            )
+        except Exception as exc:
+            remembered = {"ok": False, "error": str(exc)}
+
+    return {
+        "ok": True,
+        "id": document_id,
+        "title": (meta or {}).get("title"),
+        "filename": (meta or {}).get("filename"),
+        "deleted_by": _deleter_label(user_id),
+        "memory": remembered,
+    }

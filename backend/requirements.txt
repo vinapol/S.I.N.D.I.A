@@ -1,12 +1,16 @@
 # SINDIA backend — dépendances directes
 fastapi>=0.115
 uvicorn>=0.30
+watchfiles>=0.24  # requis pour --reload-exclude (sinon StatReload ignore les excludes)
 psycopg[binary]>=3.2
 openai>=1.60
 python-dotenv>=1.0
 qdrant-client>=1.12
 neo4j>=5.25
 pytest>=8
+python-pptx>=1.0.0
+python-docx>=1.1.0
+# reportlab déjà via requirements-tools.txt (factures + formats=pdf)
 -r requirements-tools.txt
 # Voix (voice/tts.py) — optionnel : TTS_ENABLED=0 sans ces paquets.
 piper-tts>=1.2  # TTS_ENGINE=piper

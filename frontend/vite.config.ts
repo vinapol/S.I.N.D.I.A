@@ -51,6 +51,7 @@ export default defineConfig({
       "/health": { ...proxyOpts, timeout: 10_000, proxyTimeout: 10_000 },
       "/documents": { ...proxyOpts },
       "/invoices": { ...proxyOpts },
+      "/prestations": { ...proxyOpts },
       "/media": { ...proxyOpts },
       "/tools": { ...proxyOpts },
       // Assets vision sous /vision-models (éviter /mediapipe : collision préfixe /mcp).

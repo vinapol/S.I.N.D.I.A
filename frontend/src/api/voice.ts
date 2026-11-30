@@ -92,15 +92,15 @@ export function isSpeaking(): boolean {
 export function getSpeechLevel(): number {
   const now = performance.now();
 
-  // Simulation (réponse texte sans audio)
+  // Simulation (réponse texte sans audio) — amplitude haute pour morph plat
   if (now < simUntil) {
     const t = now / 1000;
     const raw =
-      0.22 +
+      0.45 +
       0.55 *
-        Math.abs(Math.sin(t * 12.5)) *
-        (0.45 + 0.55 * Math.abs(Math.sin(t * 19.3)));
-    speechLevel = speechLevel * 0.35 + raw * 0.65;
+        Math.abs(Math.sin(t * 14.0)) *
+        (0.4 + 0.6 * Math.abs(Math.sin(t * 21.0)));
+    speechLevel = speechLevel * 0.25 + raw * 0.75;
     return speechLevel;
   }
 
@@ -118,8 +118,9 @@ export function getSpeechLevel(): number {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / data.length);
-  const raw = Math.min(1, Math.max(0, (rms - 0.015) * 10));
-  speechLevel = speechLevel * 0.5 + raw * 0.5;
+  // Sensibilité accrue pour lip-sync avatar
+  const raw = Math.min(1, Math.max(0, (rms - 0.01) * 14));
+  speechLevel = speechLevel * 0.4 + raw * 0.6;
   return speechLevel;
 }
 

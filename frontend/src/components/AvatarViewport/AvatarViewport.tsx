@@ -4,7 +4,7 @@ import { OutlineEffect } from "three/examples/jsm/effects/OutlineEffect.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { getSpeechLevel } from "../../api/voice";
 
-const GLB_URL = `/avatar/sindia.glb?v=12`;
+const GLB_URL = `/avatar/sindia.glb?v=14`;
 const IRIS_URL = `/avatar/sindia_iris.png?v=1`;
 const SHORT_URL = `/avatar/sindia_short.png?v=1`;
 const BOOTS_URL = `/avatar/sindia_boots.png?v=1`;
@@ -28,10 +28,17 @@ type MorphTarget = {
   index: number;
 };
 
+function matLooksOutline(matNames: string[]): boolean {
+  return (
+    matNames.length > 0 &&
+    matNames.every((n) => n.includes("outline"))
+  );
+}
+
 function collectMorph(root: THREE.Object3D, key: string): MorphTarget[] {
   const out: MorphTarget[] = [];
   root.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
+    if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
     const dict = obj.morphTargetDictionary;
     const infl = obj.morphTargetInfluences;
     if (!dict || !infl) return;
@@ -104,11 +111,9 @@ function partNameOf(obj: THREE.Object3D): string {
   return obj.name || "";
 }
 
-function isOutlineMesh(obj: THREE.Mesh, matNames: string[]): boolean {
-  if (/_1$/.test(obj.name)) return true;
-  return (
-    matNames.length > 0 && matNames.every((n) => n.includes("outline"))
-  );
+function isOutlineMesh(_obj: THREE.Mesh, matNames: string[]): boolean {
+  // Ne pas se fier au suffixe `_1` : Blender split aussi PinkTrim / 2e material.
+  return matLooksOutline(matNames);
 }
 
 /**
@@ -461,6 +466,15 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
         mouth = collectMorph(root, "mouth_open");
         setMorph(eyes, 0);
         setMorph(mouth, 0);
+        if (!mouth.length) {
+          console.warn(
+            "[AvatarViewport] aucun morph mouth_open visible — lip-sync inactif",
+          );
+        } else {
+          console.info(
+            `[AvatarViewport] lip-sync mouth_open natif sur ${mouth.length} mesh(es)`,
+          );
+        }
 
         if (gltf.animations?.length && !reduced) {
           mixer = new THREE.AnimationMixer(root);
@@ -513,12 +527,11 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
         }
       }
 
-      // Lip-sync : morph mouth_open piloté par l’amplitude TTS
+      // Lip-sync : mouth_open en influence 0..1 native (courbe douce)
       if (mouth.length) {
         const level = getSpeechLevel();
-        // Amplifié pour être lisible en portrait (morph Body souvent subtil)
         const jaw =
-          level <= 0.03 ? 0 : Math.min(1, 0.25 + level * 1.15);
+          level <= 0.02 ? 0 : Math.min(1, Math.pow(level, 0.9));
         setMorph(mouth, jaw);
       }
 

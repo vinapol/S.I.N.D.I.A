@@ -15,7 +15,7 @@ export function useChatSession() {
         if (cancelled) return;
         setMessages(
           res.ok && res.data?.turns?.length
-            ? turnsToMessages(res.data.turns)
+            ? turnsToMessages(res.data.turns, sessionId)
             : [],
         );
       } catch {

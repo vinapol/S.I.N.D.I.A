@@ -466,8 +466,30 @@ def mail_mark_utile(message_id: str, *, label_name: str = "SINDIA/Utile") -> dic
     return mail_modify(message_id, add_labels=[str(lab["id"])] if lab.get("id") else None)
 
 
-def mail_send(user_id: str, to: str, subject: str, body: str) -> dict:
-    """Envoie un mail (Gmail). to/subject/body requis."""
+def mail_send(
+    user_id: str,
+    to: str,
+    subject: str,
+    body: str,
+    hitl_bypass: bool = False,
+    **_extra,
+) -> dict:
+    """Envoie un mail (Gmail). to/subject/body requis.
+
+    Si ``HITL_DOCS=1`` et pas ``hitl_bypass``, crée un plan HITL au lieu d'envoyer
+    (le bouton UI Envoyer passe ``hitl_bypass=True`` via confirm_mail_send).
+    """
+    del _extra
+    if not hitl_bypass:
+        try:
+            from documents.hitl_gate import mail_hitl_enabled, propose_mail_hitl
+
+            if mail_hitl_enabled():
+                return propose_mail_hitl(
+                    user_id, to=to, subject=subject or "", body=body or ""
+                )
+        except Exception:
+            pass
     if not GOOGLE_INTEGRATIONS:
         return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
     service, err = _get_service("gmail", "v1")

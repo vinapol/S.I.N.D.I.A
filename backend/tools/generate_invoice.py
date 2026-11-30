@@ -444,6 +444,7 @@ def generate_invoice_pdf(
     lines: Any = None,
     days: float | None = None,
     description: str | None = None,
+    prestation: str | None = None,
     invoice_number: str | None = None,
     issue_date: str | None = None,
     service_date: str | None = None,
@@ -461,6 +462,7 @@ def generate_invoice_pdf(
     c_siren = (client_siren or "").strip()
     c_tva = (client_tva or "").strip()
     desc_in = (description or "").strip()
+    prestation_in = (prestation or _extra.get("prestation_id") or "").strip() or None
 
     blob = " ".join(
         str(x)
@@ -468,6 +470,7 @@ def generate_invoice_pdf(
             client_siren,
             client_address,
             description,
+            prestation_in,
             _extra.get("content"),
             _extra.get("query"),
             _extra.get("text"),
@@ -526,37 +529,71 @@ def generate_invoice_pdf(
     default_rate = 0.0 if franchise else 20.0
     rate = float(tva_rate if tva_rate is not None else default_rate)
     parsed = _parse_lines(lines, default_tva=rate)
+    chosen_prestation: dict[str, Any] | None = None
+    unit_tjm = _DEFAULT_TJM
     if not parsed:
+        from tools.prestations import resolve_prestation_for_invoice
+
+        resolved = resolve_prestation_for_invoice(
+            uid,
+            prestation=prestation_in,
+            description=desc_in or None,
+            blob=blob,
+        )
+        if resolved.get("needs_choice"):
+            return {
+                "ok": False,
+                "needs_choice": True,
+                "blocked": True,
+                "error": resolved.get("error")
+                or "Plusieurs prestations — choisis-en une.",
+                "prestations": resolved.get("prestations") or [],
+                "hint": resolved.get("hint")
+                or "Dis la prestation dans le chat (ex. prestation: développement React).",
+                "count": resolved.get("count") or 0,
+            }
         qty = float(days if days is not None else 1.0)
-        if desc_in:
-            desc = desc_in
+        nature = str(resolved.get("description") or desc_in or _DEFAULT_SERVICE).strip()
+        chosen_prestation = resolved.get("prestation")
+        try:
+            unit_tjm = float(resolved.get("tjm") or _DEFAULT_TJM)
+        except Exception:
+            unit_tjm = _DEFAULT_TJM
+        if days is not None and not re.search(r"(?i)\bjour", nature):
+            desc = (
+                f"{nature} — {qty:g} jour(s)-homme à {_euro(unit_tjm)} HT / jour"
+            )
+        elif not desc_in and chosen_prestation:
+            desc = (
+                f"{nature} — {qty:g} jour(s)-homme à {_euro(unit_tjm)} HT / jour"
+            )
+        else:
+            desc = nature
             if days is not None and not re.search(r"(?i)\bjour", desc):
                 desc = f"{desc} — {qty:g} jour(s)-homme"
-        else:
-            # Extraire une nature depuis le message hors gabarit jours/SIREN
-            nature = ""
-            nm = re.search(
-                r"(?i)(?:prestation|objet|désignation|description)\s*[:=]\s*(.+)",
-                blob,
-            )
-            if nm:
-                nature = nm.group(1).strip()
-                nature = re.split(
-                    r"(?i)\s+(?:siren|siret|adresse)\b", nature, maxsplit=1
-                )[0].strip(" .,;")
-            if not nature or len(nature) < 12:
-                nature = _DEFAULT_SERVICE
-            desc = (
-                f"{nature} — {qty:g} jour(s)-homme à {_euro(_DEFAULT_TJM)} HT / jour"
-            )
         parsed = [
             {
                 "description": desc,
                 "quantity": qty,
-                "unit_price_ht": _DEFAULT_TJM,
+                "unit_price_ht": unit_tjm,
                 "tva_rate": rate,
             }
         ]
+    elif prestation_in or desc_in:
+        # Lignes fournies : on mémorise quand même le choix si match catalogue
+        try:
+            from tools.prestations import resolve_prestation_for_invoice
+
+            resolved = resolve_prestation_for_invoice(
+                uid,
+                prestation=prestation_in,
+                description=desc_in or None,
+                blob=blob,
+            )
+            if resolved.get("ok") and resolved.get("prestation"):
+                chosen_prestation = resolved.get("prestation")
+        except Exception:
+            pass
 
     line_desc = " | ".join(str(ln["description"]) for ln in parsed)
 
@@ -913,6 +950,14 @@ def generate_invoice_pdf(
                 "meta": {
                     "categorie_operation": "prestation_services",
                     "warnings": warnings,
+                    **(
+                        {
+                            "prestation_id": chosen_prestation.get("id"),
+                            "prestation_label": chosen_prestation.get("label"),
+                        }
+                        if chosen_prestation
+                        else {}
+                    ),
                 },
             },
         )
@@ -949,6 +994,7 @@ def generate_invoice_pdf(
         "ok": True,
         "invoice_number": number,
         "invoice_id": invoice_id,
+        "prestation": chosen_prestation,
         "path": str(path),
         "media_uri": media_uri,
         "document_id": document_id,

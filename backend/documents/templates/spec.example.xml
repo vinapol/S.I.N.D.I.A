@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="spec" template="default">
+  <meta>
+    <title>Documents structurés XML</title>
+    <date>2026-11-30</date>
+    <project>SINDIA</project>
+    <status>draft</status>
+  </meta>
+  <section id="goal">
+    <p>Permettre à SINDIA de produire des documents validables puis rendus en Markdown/HTML.</p>
+  </section>
+  <section id="scope">
+    <item>Types meeting-notes et spec.</item>
+    <item>Validation déterministe du XML.</item>
+    <item>Export Markdown et HTML.</item>
+  </section>
+  <section id="out-of-scope">
+    <item>Export DOCX natif.</item>
+    <item>Éditeur WYSIWYG.</item>
+  </section>
+  <section id="acceptance">
+    <item>XML invalide → erreur claire, pas de sauvegarde.</item>
+    <item>XML valide → fichier .md (et .html optionnel) dans documents.</item>
+  </section>
+</document>

@@ -230,6 +230,24 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
     n = 5
     more = f" et {count - n} autres" if count > n else ""
 
+    if task in {
+        "create_structured_document",
+        "apply_structured_document_actions",
+        "list_structured_templates",
+        "save_document_text",
+        "research_and_document",
+    }:
+        ready = result.get("reply") or result.get("message")
+        if isinstance(ready, str) and ready.strip():
+            return ready.strip()
+        if task == "list_structured_templates":
+            types = result.get("types") or []
+            return f"Templates structurés : {', '.join(types) or 'aucun'}."
+        if task == "research_and_document":
+            n = int(result.get("sources_count") or 0)
+            return f"Recherche documentée ({n} source(s))."
+        return "Document structuré traité."
+
     if task == "deduce_pair":
         left = result.get("left_el") or "?"
         right = result.get("right_el") or "?"
@@ -395,7 +413,41 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         if uri:
             line += f". Fichier : {uri}"
         return line + "."
+    if task == "list_prestations":
+        rows = result.get("data") or []
+        if not rows:
+            return "Aucune prestation configurée."
+        bits = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            pid = r.get("id") or "?"
+            lab = r.get("label") or pid
+            tjm = r.get("tjm")
+            if tjm is not None:
+                bits.append(f"{pid} — {lab} ({float(tjm):g} € HT/j)")
+            else:
+                bits.append(f"{pid} — {lab}")
+        n = len(bits)
+        return (
+            f"{n} prestation{'s' if n > 1 else ''} : " + " ; ".join(bits) + "."
+        )
     if task == "generate_invoice_pdf":
+        if result.get("needs_choice"):
+            rows = result.get("prestations") or []
+            bits = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                pid = r.get("id") or "?"
+                lab = r.get("label") or pid
+                bits.append(f"« {pid} » ({lab})")
+            hint = result.get("hint") or "Dis « prestation: … »."
+            listed = ", ".join(bits) if bits else "(catalogue vide)"
+            return (
+                "Plusieurs prestations possibles — laquelle facturer ? "
+                f"{listed}. {hint}"
+            )
         if result.get("blocked"):
             gaps = result.get("blocking") or result.get("warnings") or []
             hint = result.get("hint") or ""
@@ -441,6 +493,9 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             doc_id = result.get("document_id")
             if doc_id:
                 fence += f"document_id: {doc_id}\n"
+            prest = result.get("prestation")
+            if isinstance(prest, dict) and (prest.get("id") or prest.get("label")):
+                fence += f"prestation: {prest.get('id') or prest.get('label')}\n"
             fence += "```"
             return f"{line}.\n\n{fence}"
         return line + "."
@@ -827,6 +882,7 @@ TEMPLATE_TOOLS = {
     "list_documents",
     "list_invoices",
     "get_invoice",
+    "list_prestations",
     "generate_invoice_pdf",
     "analyze_image",
     "run_python",
@@ -837,6 +893,12 @@ TEMPLATE_TOOLS = {
     "world_simulate",
     "deduce_pair",
     "common_sets",
+    # Phrase déjà fournie par le tool — ne pas laisser le LLM réécrire en ```xml
+    "create_structured_document",
+    "apply_structured_document_actions",
+    "list_structured_templates",
+    "save_document_text",
+    "research_and_document",
 }
 
 
@@ -913,6 +975,9 @@ def narrate(
 ) -> str:
     # Échec tool : phrase déterministe (l'erreur vient du code, pas du LLM)
     if not result.get("ok"):
+        ready = result.get("reply")
+        if isinstance(ready, str) and ready.strip() and result.get("can_offline"):
+            return ready.strip()
         err = str(result.get("error") or "cause inconnue")
         return f"Échec : {err}"
 

@@ -36,8 +36,13 @@ backend/**/auth_secret.txt
 backend/data/
 backend/media/
 backend/snippets/
+data/
+media/
 *.sqlite
 *.sqlite3
+# Digests / briefing state si hors data/
+backend/world/*_state.json
+backend/**/digest_state.json
 
 # MCP : config locale (chemins / tokens machine)
 backend/mcp_servers.json
@@ -103,6 +108,10 @@ frontend/design/avatar/poses/
 frontend/design/avatar/blender/
 frontend/public/avatar/linkedin/
 frontend/design/avatar/.upscale-tools/venv/
+design/avatar/linkedin/
+design/avatar/poses/
+frontend/scripts/blender/
+frontend/scripts/**/venv/
 
 # Tauri / Cargo (si build hors src-tauri/.gitignore)
 frontend/src-tauri/target/

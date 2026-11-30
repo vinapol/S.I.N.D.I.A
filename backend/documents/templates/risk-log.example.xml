@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="risk-log" template="default">
+  <meta>
+    <title>Risques livraison</title>
+    <date>2026-11-30</date>
+  </meta>
+  <section id="risks">
+    <item>Risk log titre « Risques livraison ». Risques et mitigations.</item>
+  </section>
+  <section id="mitigations">
+    <item>Risk log titre « Risques livraison ». Risques et mitigations.</item>
+  </section>
+</document>

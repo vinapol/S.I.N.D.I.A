@@ -474,6 +474,19 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
     if _LIST_DAY_STATUS_RE.search(msg) and intent not in {"DAY_STATUS", "PLANIFY"}:
         return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
 
+    # Recherche + notes structurées (avant CR XML / SEARCH_WEB seuls)
+    if _wants_research_document(msg) and intent not in {"RESEARCH_AND_DOCUMENT"}:
+        return "RESEARCH_AND_DOCUMENT", _research_document_payload(msg)
+
+    # CR / doc XML mal classé (PROSPECT via « pipeline », DRAFT_MAIL via « rédige »…)
+    if _wants_structured_document(msg) and intent not in {
+        "CREATE_STRUCTURED_DOCUMENT",
+        "APPLY_STRUCTURED_DOCUMENT_ACTIONS",
+        "LIST_STRUCTURED_TEMPLATES",
+        "RESEARCH_AND_DOCUMENT",
+    }:
+        return "CREATE_STRUCTURED_DOCUMENT", _structured_document_payload(msg)
+
     # Salutation / « prévu aujourd'hui » mal classés (QUANT_QUERY etc.) → CHITCHAT
     if (
         intent not in {"CHITCHAT", "LIST_AGENDA", "DAY_STATUS", "WORLD_STATUS"}
@@ -987,6 +1000,149 @@ _FAST_MAIL_LIST_RE = re.compile(
     r"|^\s*(?:ma\s+)?bo[iî]te\s+(?:mail|r[eé]ception)\s*\??\s*$"
 )
 
+# Recherche + document (Tech Lead) — avant CREATE_STRUCTURED / SEARCH_WEB
+_RESEARCH_DOC_RE = re.compile(
+    r"(?i)\b(?:"
+    r"research_and_document|"
+    r"(?:recherche|research)\s+(?:et\s+)?(?:documente|r[eé]dige|cr[eé]e)\b|"
+    r"(?:documente|synth[eé]tise)\s+(?:apr[eè]s\s+)?(?:une?\s+)?recherche\b|"
+    r"(?:fais|fait|cr[eé]e|r[eé]dige)\s+(?:moi\s+)?(?:une?\s+)?"
+    r"(?:note|notes?|brief|rapport)\s+de\s+recherche\b|"
+    r"notes?\s+de\s+recherche\s+(?:sur|à\s+propos|au\s+sujet)\b|"
+    r"brief\s+concurren\w*|"
+    r"veille\s+document(?:[ée]e?)?|"
+    r"(?:documente|synth[eé]tise)\s+(?:ta\s+|la\s+)?(?:veille|concurren\w*)"
+    r")"
+)
+
+# Document structuré XML (avant PROSPECT / DRAFT_MAIL — « rédige un CR »)
+_STRUCTURED_DOC_RE = re.compile(
+    r"(?i)\b(?:compte[- ]?rendu|meeting[- ]?notes|document\s+structur\w*|"
+    r"create_structured_document|templates?\s+xml\b|"
+    r"(?:spec|sp[eé]cification|brief|rapport|checklist|rfc|howto|"
+    r"release[- ]?notes|todo[- ]?list|risk[- ]?log)\b|"
+    r"(?:note|m[eé]mo|lettre|offre|proposition)\s+structur|"
+    r"xml\s*\(\s*meeting[- ]?notes|"
+    r"enregistre?\s+en\s+md(?:\+html|\s*\+\s*html)?)\b"
+)
+
+
+def _wants_research_document(msg: str) -> bool:
+    """True si recherche web + doc structuré (pas search seul, pas CR seul)."""
+    return bool(_RESEARCH_DOC_RE.search(msg or ""))
+
+
+def _research_document_payload(msg: str) -> dict:
+    formats = "md"
+    if re.search(r"(?i)\bhtml\b", msg):
+        formats = "md,html" if re.search(r"(?i)\bmd\b|markdown", msg) else "html"
+    title_m = re.search(
+        r"(?i)\btitre\s*[:=]?\s*[«\"']([^»\"']+)[»\"']"
+        r"|\btitre\s*[:=]\s*([^\n.;]+)",
+        msg,
+    )
+    title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
+    try:
+        from tools.research_document import (
+            detect_research_doc_type,
+            extract_research_query,
+        )
+
+        query = extract_research_query(msg)
+        doc_type = detect_research_doc_type(msg)
+    except Exception:
+        query = _extract_search_query(msg)
+        query = re.sub(
+            r"(?i)^\s*(?:fais|fait|cr[eé]e|r[eé]dige|documente|synth[eé]tise)\s+"
+            r"(?:moi\s+)?(?:une?\s+)?(?:note|notes?|brief|rapport)\s+de\s+recherche\s+"
+            r"(?:sur|à\s+propos(?:\s+de)?|au\s+sujet\s+de)\s+",
+            "",
+            query or "",
+        ).strip() or _extract_search_query(msg)
+        doc_type = "research-notes"
+        if re.search(r"(?i)\bbrief\s+concurren|\bconcurren", msg or ""):
+            doc_type = "brief"
+        elif re.search(r"(?i)\brapport\b", msg or ""):
+            doc_type = "report"
+    read_pages = not bool(
+        re.search(r"(?i)\bsans\s+(?:lire|lecture)\s+(?:les\s+)?pages?\b", msg)
+    )
+    return _nulled(
+        query=query or msg,
+        content=msg,
+        text=msg,
+        formats=formats,
+        doc_type=doc_type,
+        title=title,
+        max_sources=3,
+        read_pages=read_pages,
+    )
+
+
+def _wants_structured_document(msg: str) -> bool:
+    if _wants_research_document(msg):
+        return False
+    if _STRUCTURED_DOC_RE.search(msg or ""):
+        return True
+    return bool(
+        re.search(r"(?i)\b(?:r[eé]dige|cr[eé]e|g[eé]n[eè]re)\b", msg or "")
+        and re.search(
+            r"(?i)\b(?:xml|meeting[- ]?notes|spec|document\s+structur|"
+            r"brief|rapport|checklist|rfc)\b",
+            msg or "",
+        )
+        and not re.search(r"(?i)\b(?:mail|e-?mail|courriel)\b", msg or "")
+    )
+
+
+def _structured_document_payload(msg: str) -> dict:
+    formats = "md"
+    want: list[str] = []
+    if re.search(r"(?i)\b(?:md|markdown)\b", msg):
+        want.append("md")
+    if re.search(r"(?i)\bhtml\b", msg):
+        want.append("html")
+    if re.search(r"(?i)\b(?:pptx|powerpoint|slides?)\b", msg):
+        want.append("pptx")
+    if re.search(r"(?i)\b(?:docx|word)\b", msg):
+        want.append("docx")
+    if re.search(r"(?i)\bpdf\b", msg):
+        want.append("pdf")
+    if want:
+        formats = ",".join(dict.fromkeys(want))
+    try:
+        from documents.structured import _detect_doc_type
+
+        doc_type = _detect_doc_type(msg)
+    except Exception:
+        doc_type = "meeting-notes"
+    schedule = bool(
+        re.search(
+            r"(?i)\b(?:agenda|planifie(?:r)?\s+les\s+actions|"
+            r"schedule_actions|dans\s+l['’]?agenda)\b",
+            msg,
+        )
+    )
+    propose = bool(
+        re.search(r"(?i)\b(?:propose_plans|plans?\s*hitl|world\s*plans?)\b", msg)
+    )
+    title_m = re.search(
+        r"(?i)\btitre\s*[:=]?\s*[«\"']([^»\"']+)[»\"']"
+        r"|\btitre\s*[:=]\s*([^\n.;]+)",
+        msg,
+    )
+    title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
+    return _nulled(
+        content=msg,
+        text=msg,
+        query=None,
+        formats=formats,
+        doc_type=doc_type,
+        title=title,
+        schedule_actions=schedule,
+        propose_plans=propose,
+    )
+
 
 _INVOICE_SIREN_RE = re.compile(
     r"(?i)\b(?:siren|siret)\s*[:=]?\s*(\d{9,14})\b|\b(\d{14})\b|\b(\d{9})\b"
@@ -1039,6 +1195,35 @@ def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
             desc = dm2.group(1).strip(" .,;")
             if desc:
                 out["description"] = desc
+                # Si c'est un id court catalogue, exposer aussi comme prestation
+                if re.fullmatch(r"[a-zA-Z][\w\-]{1,40}", desc):
+                    out.setdefault("prestation", desc)
+    if not out.get("prestation"):
+        pm = re.search(
+            r"(?i)\bprestation\s*[:=]\s*([^\n,;]+)",
+            msg,
+        )
+        if pm:
+            prest = pm.group(1).strip(" .,;")
+            prest = re.split(
+                r"(?i)\s+(?:siren|siret|adresse|jours?|jh)\b",
+                prest,
+                maxsplit=1,
+            )[0].strip(" .,;")
+            if prest:
+                out["prestation"] = prest
+                if not out.get("description"):
+                    out["description"] = prest
+        else:
+            # Mentions libres : « facture … pour du dev web »
+            for alias, pid in (
+                (r"\bdev(?:eloppement|éloppement)?\s*web\b|\bdev_web\b", "dev_web"),
+                (r"\bgestion(?:\s+de)?\s+projet\b|\bgestion_projet\b", "gestion_projet"),
+                (r"\bmission(?:\s+)?freelance\b|\bmission_freelance\b", "mission_freelance"),
+            ):
+                if re.search(alias, msg, re.I):
+                    out["prestation"] = pid
+                    break
     if re.search(r"(?i)\b(?:brouillon|force|draft)\b", msg):
         out["force"] = True
     return out
@@ -1295,6 +1480,10 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     if _FAST_SYSTEM_RE.search(msg):
         return "SYSTEM_STATS", _nulled(content=msg, query=None)
 
+    # Recherche + document AVANT SEARCH_WEB (« Recherche et documente… »)
+    if _wants_research_document(msg):
+        return "RESEARCH_AND_DOCUMENT", _research_document_payload(msg)
+
     # Recherche web ancrée (accélérateur — formulations directes / polies)
     if _SEARCH_RE.match(msg):
         return "SEARCH_WEB", _nulled(query=_extract_search_query(msg), content=msg)
@@ -1306,6 +1495,16 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ):
         url = m_url.group(1).rstrip(").,;]")
         return "READ_PAGE", _nulled(url=url, content=msg, query=None)
+
+    # Catalogue prestations facturables
+    if re.search(
+        r"(?i)\b(?:liste|lister|montre|afficher?|voir|quelles?\s+sont)\s+"
+        r"(?:mes\s+|les\s+)?prestations?\b"
+        r"|\bprestations?\s+(?:dispo|disponibles?|facturables?)\b"
+        r"|\bquelles?\s+prestations?\b",
+        msg,
+    ) and not _GENERATE_INVOICE_RE.search(msg):
+        return "LIST_PRESTATIONS", _nulled(content=msg)
 
     # Registre factures — liste / lecture par n°
     if re.search(
@@ -1420,6 +1619,21 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ):
         return "ATTACH_CONVERSATION", _nulled(content=msg, text=msg, query=None)
 
+    # Recherche web + document structuré (orchestrateur)
+    if _wants_research_document(msg):
+        return "RESEARCH_AND_DOCUMENT", _research_document_payload(msg)
+
+    # Document structuré XML → md/html (+ agenda/plans opt-in)
+    if _wants_structured_document(msg):
+        return "CREATE_STRUCTURED_DOCUMENT", _structured_document_payload(msg)
+
+    if re.search(
+        r"(?i)\b(?:liste|montre|affiche)\b.{0,40}\b"
+        r"(?:templates?\s+xml|templates?\s+structur|documents?\s+structur)",
+        msg,
+    ):
+        return "LIST_STRUCTURED_TEMPLATES", _nulled(content=msg, text=msg, query=None)
+
     # Correction d'objet mail (miroir du destinataire)
     if re.search(
         r"(?i)\b(?:objet|sujet)(?:\s+du\s+mail)?\s*(?:est\b|:|\ben\b)",
@@ -1446,10 +1660,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ):
         return "DRAFT_MAIL", _nulled(content=msg, text=msg, query=None)
 
-    # Prospection (listes / pipeline — pas rédaction de texte)
+    # Prospection (listes / leads — pas le mot « pipeline » seul)
     if re.search(
         r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
-        r"pipeline|relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
+        r"pipeline\s+(?:commercial|sdr|vente)|"
+        r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
         msg,
     ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
         return "PROSPECT", _nulled(content=msg, text=msg, query=None)

@@ -11,6 +11,7 @@ type Opts = {
   setPreviewDoc: (d: DocumentDetail | null) => void;
   closePreview: () => void;
   refresh: () => Promise<void>;
+  refreshMemory?: () => Promise<void>;
 };
 
 export type PendingDelete = { kind: "session" | "doc"; id: string };
@@ -51,9 +52,11 @@ export function useAppActions(o: Opts) {
         }
         await o.refresh();
       } else {
+        // deleteDocument côté API crée aussi un fait mémoire « suppression »
         await deleteDocument(p.id);
         if (o.previewDoc?.id === p.id) o.closePreview();
         await o.refresh();
+        await o.refreshMemory?.();
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : String(err));

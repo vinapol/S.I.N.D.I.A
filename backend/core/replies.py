@@ -59,6 +59,9 @@ _INT_BOUNDS: dict[tuple[str, str], tuple[int | None, int | None]] = {
     ("github_rest", "issue_number"): (1, None),
     ("list_files", "limit"): (1, 200),
     ("drive_list", "max_results"): (None, None),
+    ("research_and_document", "max_sources"): (1, 10),
+    ("research_and_document", "max_results"): (1, 10),
+    ("research_and_document", "max_chars"): (500, 20000),
 }
 
 _INT_DEFAULTS: dict[tuple[str, str], int] = {
@@ -119,4 +122,32 @@ def _post_fix(task: str, out: dict[str, Any], renamed: dict[str, Any]) -> dict[s
     elif task == "mcp_call":
         arguments = renamed.get("arguments")
         out["arguments"] = arguments if isinstance(arguments, dict) else {}
+    elif task == "create_structured_document":
+        out["formats"] = out.get("formats") or "md"
+        # Ne pas forcer False si l'appelant omet les bools : déjà bool()'és.
+        if not out.get("xml") and not out.get("content"):
+            # laisser le tool renvoyer l'erreur explicite
+            pass
+    elif task == "research_and_document":
+        out["formats"] = out.get("formats") or "md"
+        out["doc_type"] = out.get("doc_type") or "research-notes"
+        if not out.get("query") and out.get("content"):
+            out["query"] = out["content"]
+        if not out.get("query") and out.get("text"):
+            out["query"] = out["text"]
+        # read_pages : bool | int | None — défaut True (= env READ_PAGES)
+        if "read_pages" not in renamed or renamed.get("read_pages") is None:
+            out["read_pages"] = True
+        else:
+            raw_rp = renamed["read_pages"]
+            if isinstance(raw_rp, bool) or isinstance(raw_rp, int):
+                out["read_pages"] = raw_rp
+            else:
+                s = str(raw_rp).strip().lower()
+                if s.isdigit():
+                    out["read_pages"] = int(s)
+                elif s in {"0", "false", "no", "off", "non"}:
+                    out["read_pages"] = False
+                else:
+                    out["read_pages"] = True
     return out

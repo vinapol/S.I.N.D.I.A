@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="report" template="default">
+  <meta>
+    <title>Audit UX</title>
+    <date>2026-11-30</date>
+  </meta>
+  <section id="summary"><p>Rapport titre « Audit UX ». Findings et recommandations.</p></section>
+  <section id="findings">
+    <item>Rapport titre « Audit UX ». Findings et recommandations.</item>
+  </section>
+  <section id="recommendations">
+    <item>Rapport titre « Audit UX ». Findings et recommandations.</item>
+  </section>
+</document>

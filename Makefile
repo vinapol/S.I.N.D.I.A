@@ -1,5 +1,17 @@
 # SINDIA — commandes courantes
 # Usage : make <cible>   (depuis le dossier sindia/)
+#
+# Fiabilité heap natif (whisper / piper-onnx / torch / numpy) :
+# - Symptôme : `free(): corrupted unsorted chunks` puis Killed / exit 137.
+# - Cause : corruption malloc dans le process uvicorn (libs C). Exception Python
+#   ne catch rien — d'où TTS/STT en subprocess (voice.tts_job, tools.stt_job).
+# - Toujours 1 worker uvicorn (UVICORN_WORKERS=1). Ne jamais --workers >1 avec
+#   ces libs : état natif non partagé = corruption / double-free.
+# - `make backend` (--reload) : si le worker meurt, le reloader peut rester
+#   zombie sans écouter :8000 → pkill -f "uvicorn main:app" puis relancer,
+#   ou préférer `make backend-watch` (boucle restart, sans --reload).
+# - Restart policy reco : backend-watch en session longue / nuit / L2.
+# - watchfiles requis pour que --reload-exclude soit effectif (sinon StatReload).
 
 COMPOSE ?= docker compose
 BACKEND  := backend
@@ -18,6 +30,8 @@ PROXY_BACKEND_URL ?= http://127.0.0.1:$(BACKEND_PORT)
 FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 reste l'adresse officielle
 FRONTEND_PORT ?= 5175
 TEXT          ?= Bonjour, je suis SINDIA.
+# 1 seul worker : obligatoire avec --reload ; aussi avec libs natives (TTS/STT).
+UVICORN_WORKERS ?= 1
 
 .PHONY: help dev setup backend frontend mobile desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
@@ -27,6 +41,7 @@ help: ## Affiche cette aide
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # Exclure data/ + artefacts — sinon le worker meurt / zombie sous --reload (Failed to fetch)
+# Nécessite le paquet `watchfiles` (voir requirements.txt) ; sinon uvicorn tombe sur StatReload.
 UVICORN_RELOAD_EXCLUDES := --reload-exclude 'data/*' --reload-exclude 'data/**' --reload-exclude '*.wav' --reload-exclude '*.mp3' --reload-exclude '__pycache__/*' --reload-exclude '**/__pycache__/*' --reload-exclude '*.json' --reload-exclude 'tests/*' --reload-exclude 'tests/**' --reload-delay 0.75
 
 dev: env up ## Lance TOUT : stack docker + API + frontend + mobile (Ctrl-C stoppe)
@@ -47,12 +62,13 @@ setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
 	@$(MAKE) -s env
 	@echo "→ Prêt. Lance tout avec : make dev"
 
-backend: ## Lance l'API seule (uvicorn --reload, $(BACKEND_HOST):$(BACKEND_PORT))
+backend: ## Lance l'API seule (uvicorn --reload, 1 worker implicite, $(BACKEND_HOST):$(BACKEND_PORT))
+	@# --reload force 1 worker ; ne pas ajouter --workers ici (uvicorn refuse le combo).
 	cd $(BACKEND) && set -a && . ./.env && set +a && \
 		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES)
 
-backend-watch: ## API stable + auto-relance (nuit / L2) — sans --reload
-	./scripts/backend-watch.sh
+backend-watch: ## API stable + auto-relance après crash natif (nuit / L2) — sans --reload, workers=$(UVICORN_WORKERS)
+	UVICORN_WORKERS=$(UVICORN_WORKERS) ./scripts/backend-watch.sh
 
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \

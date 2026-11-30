@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 import httpx
 from ddgs import DDGS
@@ -14,6 +15,30 @@ _HTTP_TIMEOUT = float(
     os.getenv("WEB_SEARCH_HTTP_TIMEOUT")
     or os.getenv("WEB_SEARCH_BRAVE_TIMEOUT")
     or "8"
+)
+
+# Mots d'orchestration / fluff à retirer lors d'un retry simplifié
+_FLUFF_RE = re.compile(
+    r"(?i)\b(?:"
+    r"note(?:s)?\s+de\s+recherche|research[- ]?notes?|"
+    r"brief\s+concurren\w*|rapport|report|veille|"
+    r"documente(?:r)?|recherche(?:r)?|synth[eè]se|"
+    r"avec\s+sources?|sur\s+le\s+web|"
+    r"latest|derni[eè]res?|r[eé]cent(?:e|es|s)?|"
+    r"please|peux[- ]tu|pourrais[- ]tu"
+    r")\b"
+)
+_YEAR_CONSTRAINT_RE = re.compile(
+    r"(?i)\b(?:"
+    r"(?:after|before|since|until|depuis|avant|apr[eè]s)\s*:?\s*\d{4}"
+    r"|(?:en|in|année|year)\s+\d{4}"
+    r"|\b20[2-9]\d\b"
+    r")\b"
+)
+_EMPTY_RESULT_MARKERS = (
+    "no results found",
+    "no result",
+    "aucun résultat",
 )
 
 
@@ -38,6 +63,57 @@ def _normalize_rows(rows: list[dict]) -> list[dict]:
         if not url and not title:
             continue
         out.append({"title": title, "url": url, "snippet": snippet})
+    return out
+
+
+def _is_empty_result_error(err: BaseException | str | None) -> bool:
+    text = str(err or "").strip().lower()
+    if not text:
+        return False
+    return any(m in text for m in _EMPTY_RESULT_MARKERS)
+
+
+def _simplify_query(query: str, *, aggressive: bool = False) -> str:
+    """Retire contraintes année / fluff ; garde les tokens utiles."""
+    q = (query or "").strip()
+    if not q:
+        return ""
+    q = _YEAR_CONSTRAINT_RE.sub(" ", q)
+    q = _FLUFF_RE.sub(" ", q)
+    q = re.sub(r"[«»\"'`]", " ", q)
+    q = re.sub(r"\s+", " ", q).strip(" ?.!,;:|-")
+    if aggressive:
+        # Garde l'ordre ; tokens denses (marques / acronymes / mots ≥ 3)
+        tokens = [
+            t
+            for t in q.split()
+            if len(t) >= 3 or re.search(r"[A-Z0-9]", t)
+        ]
+        q = " ".join(tokens[:8])
+    else:
+        words = q.split()
+        if len(words) > 12:
+            q = " ".join(words[:12])
+    return q.strip()
+
+
+def _query_variants(query: str) -> list[str]:
+    """Query originale + simplifiées (sans année, puis agressive)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for cand in (
+        (query or "").strip(),
+        _simplify_query(query, aggressive=False),
+        _simplify_query(query, aggressive=True),
+    ):
+        c = (cand or "").strip()
+        if not c:
+            continue
+        key = c.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
     return out
 
 
@@ -113,18 +189,32 @@ def _search_brave(query: str, n: int) -> tuple[list[dict] | None, str | None]:
 
 
 def _ddgs_backends() -> list[str]:
-    raw = (os.getenv("WEB_SEARCH_DDGS_BACKENDS") or "yahoo,bing,duckduckgo").strip()
+    # yahoo est le plus fiable côté ddgs en pratique ; bing/ddg lèvent souvent
+    # « No results found » → on les garde en fallback + mojeek.
+    raw = (
+        os.getenv("WEB_SEARCH_DDGS_BACKENDS")
+        or "yahoo,bing,duckduckgo,mojeek"
+    ).strip()
     return [b.strip() for b in raw.split(",") if b.strip()]
 
 
 def _search_ddgs(query: str, n: int) -> list[dict]:
-    """ddgs « default » échoue souvent (No results) — on enchaîne des backends."""
-    last_err: Exception | None = None
+    """ddgs « default » échoue souvent (No results) — on enchaîne des backends.
+
+    « No results found » → liste vide (soft), pas d'exception.
+    Autres erreurs : re-raise seulement si *tous* les backends ont planté
+    sans empty soft.
+    """
+    last_hard: Exception | None = None
+    saw_empty = False
     for backend in _ddgs_backends():
         try:
             rows = list(DDGS().text(query, max_results=n, backend=backend))
         except Exception as e:
-            last_err = e
+            if _is_empty_result_error(e):
+                saw_empty = True
+                continue
+            last_hard = e
             continue
         data = _normalize_rows(
             [
@@ -147,9 +237,41 @@ def _search_ddgs(query: str, n: int) -> list[dict]:
             return clean
         if data:
             return data
-    if last_err is not None:
-        raise last_err
+        saw_empty = True
+
+    if last_hard is not None and not saw_empty:
+        raise last_hard
     return []
+
+
+def _try_providers(
+    q: str, n: int
+) -> tuple[list[dict], str, dict[str, str]]:
+    """Serper → Brave → DDGS. Retourne (data, provider, provider_errors)."""
+    provider_errors: dict[str, str] = {}
+
+    for name, fn, has_key in (
+        ("serper", _search_serper, bool(_serper_key())),
+        ("brave", _search_brave, bool(_brave_key())),
+    ):
+        if not has_key:
+            continue
+        rows, err = fn(q, n)
+        if err:
+            provider_errors[name] = err
+        if rows:
+            return rows, name, provider_errors
+        if rows is not None and len(rows) == 0:
+            provider_errors[name] = provider_errors.get(name) or "empty"
+
+    try:
+        data = _search_ddgs(q, n)
+        if not data:
+            provider_errors["ddgs"] = "empty"
+        return data, "ddgs", provider_errors
+    except Exception as e:
+        provider_errors["ddgs"] = str(e)
+        raise
 
 
 def web_search(
@@ -179,36 +301,60 @@ def web_search(
     provider = "ddgs"
     data: list[dict] = []
     provider_errors: dict[str, str] = {}
+    queries_tried: list[str] = []
+    hard_err: str | None = None
 
-    # Ordre : Serper (Google) → Brave → DuckDuckGo
-    for name, fn, has_key in (
-        ("serper", _search_serper, bool(_serper_key())),
-        ("brave", _search_brave, bool(_brave_key())),
-    ):
-        if not has_key:
+    for variant in _query_variants(q):
+        queries_tried.append(variant)
+        try:
+            rows, prov, errs = _try_providers(variant, n)
+        except Exception as e:
+            hard_err = str(e)
+            provider_errors["ddgs"] = hard_err
+            # Retry variantes sauf vraie panne fatale sans empty
+            if _is_empty_result_error(e):
+                continue
+            # Erreur réseau : on tente encore les variantes (backends flaky)
             continue
-        rows, err = fn(q, n)
-        if err:
-            provider_errors[name] = err
+        for k, v in errs.items():
+            provider_errors[k] = v
         if rows:
             data = rows
-            provider = name
+            provider = prov
+            q = variant
+            hard_err = None
             break
-        if rows is not None and len(rows) == 0:
-            provider_errors[name] = provider_errors.get(name) or "empty"
 
     if not data:
-        try:
-            data = _search_ddgs(q, n)
-            provider = "ddgs"
-        except Exception as e:
+        # Soft empty après retries — pas d'échec dur « No results found »
+        out = {
+            "ok": True,
+            "user_id": user_id,
+            "query": q,
+            "query_raw": query_raw,
+            "provider": provider,
+            "count": 0,
+            "data": [],
+            "empty": True,
+            "queries_tried": queries_tried,
+        }
+        if provider_errors:
+            out["provider_errors"] = provider_errors
+            if "brave" in provider_errors:
+                out["brave_error"] = provider_errors["brave"]
+        if hard_err and not _is_empty_result_error(hard_err):
+            # Tous les backends ont vraiment planté (réseau)
             return {
                 "ok": False,
-                "error": f"search failed: {e}",
+                "error": f"search failed: {hard_err}",
                 "query": q,
                 "query_raw": query_raw,
                 "provider_errors": provider_errors or None,
+                "queries_tried": queries_tried,
+                "empty": True,
+                "can_retry": True,
             }
+        return out
 
     out = {
         "ok": True,
@@ -219,6 +365,8 @@ def web_search(
         "count": len(data),
         "data": data,
     }
+    if len(queries_tried) > 1:
+        out["queries_tried"] = queries_tried
     if provider_errors and provider == "ddgs":
         out["provider_errors"] = provider_errors
         # compat anciens tests / debug

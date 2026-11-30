@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="slides" template="default">
+  <meta>
+    <title>Slides démo SINDIA</title>
+    <date>2026-11-30</date>
+    <project>SINDIA</project>
+  </meta>
+  <section id="slides">
+    <slide title="Ouverture">
+      <p>Alias « slides » du type présentation.</p>
+    </slide>
+    <slide title="Contenu">
+      <item>Même schéma XML que presentation.</item>
+      <item>Export PPTX partagé.</item>
+    </slide>
+  </section>
+</document>

@@ -8,7 +8,7 @@ Objectif : transformer le message utilisateur en symboles pour la couche déterm
 
 Schéma exact :
 {
-  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"COMMON_SET"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"READ_PDF_INVOICE"|"OCR_PDF"|"PDF_ADOBE"|"GITHUB_REST"|"WEATHER_FREE"|"WHISPER_SPEECH"|"SPEECH_TEXT"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS"|"CAD_BACKENDS"|"CAD_LIST_MESHES"|"CAD_MAKE_BOX"|"CAD_MAKE_BRACKET"|"CAD_MESH_INFO"|"CAD_DELETE_MESH"|"CAD_ATELIER_BACKENDS"|"CAD_ATELIER_NEW"|"CAD_ATELIER_GET"|"CAD_ATELIER_LIST"|"CAD_ATELIER_OP"|"CAD_ATELIER_UNDO",
+  "intent": "REMEMBER"|"RECALL"|"CHITCHAT"|"ASSERT_SUBSET"|"ASSERT_INSTANCE"|"ASSERT_SET_OP"|"ASSERT_RELATION"|"ASSERT_PAIR"|"DEDUCE"|"DEDUCE_PAIR"|"COMMON_SET"|"READ_DOCUMENT"|"LIST_DOCUMENTS"|"SAVE_DOCUMENT"|"CREATE_STRUCTURED_DOCUMENT"|"APPLY_STRUCTURED_DOCUMENT_ACTIONS"|"LIST_STRUCTURED_TEMPLATES"|"SEARCH_WEB"|"READ_PAGE"|"LIST_AGENDA"|"CREATE_EVENT"|"LIST_MAIL"|"SEND_MAIL"|"FILL_RELATIONS"|"CREATE_FILE"|"READ_LOCAL_FILE"|"READ_PDF_INVOICE"|"GENERATE_INVOICE_PDF"|"LIST_INVOICES"|"GET_INVOICE"|"LIST_PRESTATIONS"|"OCR_PDF"|"PDF_ADOBE"|"GITHUB_REST"|"WEATHER_FREE"|"WHISPER_SPEECH"|"SPEECH_TEXT"|"LIST_FILES"|"ASSERT_RULE"|"ASSERT_NEGATIVE"|"TRANCHER"|"QUANT_QUERY"|"COMPUTE_ARITH"|"ASSERT_TOOL_TRIGGER"|"DRIVE_LIST"|"SHEETS_READ"|"SHEETS_APPEND"|"MCP_LIST"|"MCP_CALL"|"SYSTEM_STATS"|"CAD_BACKENDS"|"CAD_LIST_MESHES"|"CAD_MAKE_BOX"|"CAD_MAKE_BRACKET"|"CAD_MESH_INFO"|"CAD_DELETE_MESH"|"CAD_ATELIER_BACKENDS"|"CAD_ATELIER_NEW"|"CAD_ATELIER_GET"|"CAD_ATELIER_LIST"|"CAD_ATELIER_OP"|"CAD_ATELIER_UNDO",
   "payload": {
     "user_id": string,
     "content": string|null, "query": string|null, "tags": string[]|null,
@@ -28,7 +28,9 @@ Schéma exact :
     "kind": "not_instance"|"not_subset"|null, "mode": "exists"|"forall"|"count"|null,
     "superset": string|null, "expression": string|null, "tool_name": string|null,
     "sheet_id": string|null, "range_name": string|null, "values": string[][]|null,
-    "mcp_server": string|null, "mcp_tool": string|null, "arguments": object|null
+    "mcp_server": string|null, "mcp_tool": string|null, "arguments": object|null,
+    "xml": string|null, "formats": string|null, "doc_type": string|null,
+    "schedule_actions": true|false|null, "propose_plans": true|false|null
   }
 }
 
@@ -133,12 +135,30 @@ Règles d'intent :
   → condition (le sujet, singulier court, ex. oiseau) et tool_name (parmi :
   web_search, read_page, agenda_list, agenda_create, mail_list, mail_send, list_documents,
   read_document, recall_memory, create_memory, create_file, read_local_file,
-  read_pdf_invoice, generate_invoice_pdf, list_files, fill_relations, save_document_text).
+  read_pdf_invoice, generate_invoice_pdf, list_files, fill_relations, save_document_text,
+  create_structured_document, apply_structured_document_actions, list_structured_templates,
+  research_and_document).
   NE PAS confondre avec ASSERT_RULE (qui relie deux ensembles entre eux, jamais à un outil).
 - GENERATE_INVOICE_PDF : l'utilisateur veut CRÉER / ÉMETTRE une facture PDF
   (« génère une facture pour ACME », « facture pour client Dupont 3j », « émets une facture »).
-  → client_name, days (optionnel), description (optionnel). Ne pas confondre avec
-  READ_PDF_INVOICE (lire un PDF existant).
+  → client_name, days (optionnel), description / prestation (optionnel : id ou libellé
+  du catalogue, ex. prestation=dev_web). Si plusieurs prestations et aucune citée,
+  le tool demandera un choix. Ne pas confondre avec READ_PDF_INVOICE (lire un PDF).
+- LIST_PRESTATIONS : lister les prestations facturables (« quelles sont mes prestations ? »,
+  « liste les prestations »).
+- RESEARCH_AND_DOCUMENT : recherche web puis notes structurées sourcées
+  (« fais une note de recherche sur X », « recherche et documente Y »,
+  « notes de recherche sur Z », « brief concurrent sur X », « veille documentée Y »).
+  → query = sujet ; doc_type = research-notes|brief|report ; formats md par défaut ;
+  max_sources optionnel. Pas SEARCH_WEB seul, pas CREATE_STRUCTURED_DOCUMENT sans web.
+- CREATE_STRUCTURED_DOCUMENT : document structuré XML (CR, spec, note, brief, rapport,
+  proposition, offre, status, décisions, checklist, todo, howto, release-notes, RFC,
+  lettre, interview, research, risques, contrat, ou generic).
+  (« rédige un CR… », « crée une spec… », « note structurée… », « rapport XML… »).
+  → xml = document XML complet avec type parmi list_structured_templates ;
+  formats optionnel (md/html) ; schedule_actions / propose_plans si agenda / plans HITL.
+  Pour appliquer seulement les actions d'un XML déjà fait → APPLY_STRUCTURED_DOCUMENT_ACTIONS.
+- LIST_STRUCTURED_TEMPLATES : « montre les templates XML de documents ».
 - RUN_PYTHON : exécuter un snippet Python sandboxé
   (« exécute ce python », fence ```python … ```). → code = le source exact.
   Ne pas confondre avec COMPUTE_ARITH (expression math seule).
@@ -152,7 +172,9 @@ Payload :
 - CREATE_EVENT : title et start obligatoires (start ISO local, jamais en toutes lettres).
 - SEND_MAIL : to, subject et body obligatoires.
 - SHEETS_READ : sheet_id obligatoire (ID long d'URL Sheets, jamais le titre).
-- GENERATE_INVOICE_PDF : client_name recommandé ; days = nombre de jours-homme.
+- GENERATE_INVOICE_PDF : client_name recommandé ; days = nombre de jours-homme ;
+  prestation ou description si connue (sinon le tool proposera un choix).
+- LIST_PRESTATIONS : aucun champ requis.
 - RUN_PYTHON : code = source Python (fence ou ligne après « exécute »).
 - SHEETS_APPEND : sheet_id et values obligatoires ; range_name = « A1 » sauf feuille précisée.
 - MCP_CALL : mcp_server et mcp_tool obligatoires ; arguments = objet JSON des paramètres

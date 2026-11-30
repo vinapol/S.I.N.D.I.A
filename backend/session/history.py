@@ -80,6 +80,138 @@ def update_conversation(
         return {"ok": False, "error": str(e)}
 
 
+def _strip_fence_once(text: str, lang: str, body: str) -> tuple[str, bool]:
+    """Retire le premier fence ```lang matching body (trim)."""
+    import re
+
+    want_lang = (lang or "").strip().lower()
+    want_body = (body or "").strip()
+    if not want_body:
+        return text, False
+    re_fence = re.compile(r"```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```")
+    for m in re_fence.finditer(text or ""):
+        flang = (m.group(1) or "text").strip().lower() or "text"
+        fbody = (m.group(2) or "").rstrip("\n").strip()
+        if want_lang and flang != want_lang:
+            continue
+        if fbody != want_body:
+            continue
+        start, end = m.span()
+        cleaned = ((text or "")[:start] + (text or "")[end:]).strip()
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        return cleaned, True
+    return text, False
+
+
+def strip_artifact_from_session(
+    session_id: str,
+    *,
+    lang: str,
+    body: str,
+    user_id: str = DEFAULT_USER_ID,
+    clear_mail_draft: bool = False,
+) -> dict[str, Any]:
+    """Supprime réellement un fence de l'historique (pas un simple masquage UI)."""
+    try:
+        if not store.get(session_id):
+            return {"ok": False, "error": "conversation introuvable"}
+        turns = store.load(session_id)
+        removed = 0
+        new_turns: list[dict[str, Any]] = []
+        for turn in turns:
+            content = str(turn.get("content") or "")
+            if turn.get("role") == "assistant":
+                content, hit = _strip_fence_once(content, lang, body)
+                if hit:
+                    removed += 1
+            if content.strip() or turn.get("role") == "user":
+                new_turns.append({**turn, "content": content})
+            elif turn.get("role") == "assistant" and not content.strip():
+                # message assistant vide après strip → drop
+                continue
+            else:
+                new_turns.append(turn)
+        store.save(session_id, new_turns, user_id=user_id)
+        if clear_mail_draft:
+            try:
+                from memory.mail_drafts import clear_draft
+
+                clear_draft(user_id)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "removed": removed,
+            "turns": new_turns,
+            "data": store.get(session_id),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _replace_fence_once(
+    text: str, lang: str, old_body: str, new_body: str
+) -> tuple[str, bool]:
+    """Remplace le premier fence ```lang matching old_body."""
+    import re
+
+    want_lang = (lang or "").strip().lower()
+    want_body = (old_body or "").strip()
+    if not want_body:
+        return text, False
+    re_fence = re.compile(r"```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```")
+    for m in re_fence.finditer(text or ""):
+        flang = (m.group(1) or "text").strip().lower() or "text"
+        fbody = (m.group(2) or "").rstrip("\n").strip()
+        if want_lang and flang != want_lang:
+            continue
+        if fbody != want_body:
+            continue
+        start, end = m.span()
+        lang_out = m.group(1) or lang or "text"
+        replacement = f"```{lang_out}\n{(new_body or '').rstrip()}\n```"
+        updated = ((text or "")[:start] + replacement + (text or "")[end:]).strip()
+        return updated, True
+    return text, False
+
+
+def patch_artifact_from_session(
+    session_id: str,
+    *,
+    lang: str,
+    old_body: str,
+    new_body: str,
+    user_id: str = DEFAULT_USER_ID,
+) -> dict[str, Any]:
+    """Met à jour le contenu d'un fence dans l'historique (édition Workspace)."""
+    try:
+        if not store.get(session_id):
+            return {"ok": False, "error": "conversation introuvable"}
+        turns = store.load(session_id)
+        patched = 0
+        new_turns: list[dict[str, Any]] = []
+        for turn in turns:
+            content = str(turn.get("content") or "")
+            if turn.get("role") == "assistant":
+                content, hit = _replace_fence_once(
+                    content, lang, old_body, new_body
+                )
+                if hit:
+                    patched += 1
+            new_turns.append({**turn, "content": content})
+        if patched == 0:
+            return {"ok": False, "error": "fence introuvable dans l'historique"}
+        store.save(session_id, new_turns, user_id=user_id)
+        return {
+            "ok": True,
+            "patched": patched,
+            "turns": new_turns,
+            "data": store.get(session_id),
+        }
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def clear_history(session_id: str) -> None:
     store.delete(session_id)
 

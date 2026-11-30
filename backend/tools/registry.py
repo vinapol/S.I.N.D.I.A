@@ -19,6 +19,12 @@ from typing import Any
 from memory.create_memory import create_memory
 from memory.conflicts import resolve_conflict
 from memory.recall_memory import recall_memory
+from documents.structured import (
+    apply_structured_document_actions,
+    approve_structured_document,
+    create_structured_document,
+    list_structured_templates,
+)
 from tools.document_tools import (
     list_documents_tool,
     read_document_tool,
@@ -93,9 +99,11 @@ from tools.ocr_pdf import ocr_pdf, pdf_adobe
 from tools.pdf_invoice import read_pdf_invoice
 from tools.generate_invoice import generate_invoice_pdf
 from tools.invoice_tools import get_invoice_tool, list_invoices_tool
+from tools.prestations import list_prestations
 from tools.run_python import run_python
 from tools.speech_stt import speech_text, whisper_speech
 from tools.weather import weather_free
+from tools.research_document import research_and_document
 from tools.web_read import read_page
 from tools.web_search import web_search
 from tools.notify import desktop_notify, ensure_world_plan
@@ -144,8 +152,13 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "read_document": read_document_tool,
     "list_documents": list_documents_tool,
     "save_document_text": save_document_text,
+    "create_structured_document": create_structured_document,
+    "apply_structured_document_actions": apply_structured_document_actions,
+    "approve_structured_document": approve_structured_document,
+    "list_structured_templates": list_structured_templates,
     "web_search": web_search,
     "read_page": read_page,
+    "research_and_document": research_and_document,
     "agenda_list": agenda_list,
     "agenda_create": agenda_create,
     "mail_list": mail_list,
@@ -160,6 +173,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "generate_invoice_pdf": generate_invoice_pdf,
     "list_invoices": list_invoices_tool,
     "get_invoice": get_invoice_tool,
+    "list_prestations": list_prestations,
     "ocr_pdf": ocr_pdf,
     "pdf_adobe": pdf_adobe,
     "github_rest": github_rest,
@@ -225,8 +239,18 @@ TOOL_META: dict[str, str] = {
     "read_document": "Lire un document indexé",
     "list_documents": "Lister les documents indexés",
     "save_document_text": "Sauvegarder un texte comme document",
+    "create_structured_document": "Créer un document structuré XML (CR, spec, note, brief, rapport, offre, checklist, RFC, présentation, …) → MD/HTML/PPTX/DOCX/PDF (+ agenda/plans)",
+    "apply_structured_document_actions": "Appliquer les <action> d'un XML (agenda et/ou plans HITL)",
+    "approve_structured_document": (
+        "Approuver un plan HITL structured_docs (persiste le XML stocké)"
+    ),
+    "list_structured_templates": "Lister les templates XML structurés disponibles",
     "web_search": "Recherche web (Serper/Brave, fallback DuckDuckGo)",
     "read_page": "Lire le texte complet d'une page web",
+    "research_and_document": (
+        "Recherche web (+ pages) → document structuré sourcé "
+        "(research-notes / brief / rapport) → MD/HTML/DOCX/PDF"
+    ),
     "agenda_list": "Google Agenda — événements à venir",
     "agenda_create": "Google Agenda — créer un événement",
     "mail_list": "Gmail — derniers mails / recherche",
@@ -241,6 +265,7 @@ TOOL_META: dict[str, str] = {
     "generate_invoice_pdf": "Générer une facture PDF (TJM / lignes / mentions FR)",
     "list_invoices": "Lister les factures du registre (n°, client, montants)",
     "get_invoice": "Retrouver une facture par n° (FAC-…)",
+    "list_prestations": "Lister les prestations facturables (choix pour facture)",
     "ocr_pdf": "OCR / extraction texte d'un PDF (pypdf + tesseract si dispo)",
     "pdf_adobe": "PDF local type Adobe OCR (sans cloud Adobe)",
     "github_rest": "GitHub REST — lister / lire / chercher des issues",

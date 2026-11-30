@@ -211,7 +211,13 @@ def announce(
     if not force and u.get(key) == day:
         return {"ok": True, "deduplique": True, "kind": kind, "day": day}
 
-    title = title or ("Briefing S.I.N.D.I.A." if kind == "daily" else "Veille marché")
+    if not title:
+        if kind == "daily":
+            title = "Briefing S.I.N.D.I.A."
+        elif kind == "evening":
+            title = "Résumé du soir"
+        else:
+            title = "Veille marché"
     body = text[:480]
     _notify(uid, title, body, kind=kind)
     _speak_async(text[:500])

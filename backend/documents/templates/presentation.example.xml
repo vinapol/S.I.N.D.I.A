@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="presentation" template="default">
+  <meta>
+    <title>SINDIA docs structurés</title>
+    <date>2026-11-30</date>
+    <project>SINDIA</project>
+  </meta>
+  <section id="slides">
+    <slide title="Contexte">
+      <p>Pipeline XML → MD / HTML / PPTX pour les livrables structurés.</p>
+      <item>Validation déterministe sans LLM.</item>
+      <item>Export PowerPoint via python-pptx.</item>
+    </slide>
+    <slide title="Architecture">
+      <item>Catalogue de types dans structured.py.</item>
+      <item>Rendu PPTX isolé dans pptx_export.py.</item>
+      <item>Sauvegarde via memory.documents.save_document.</item>
+    </slide>
+    <slide title="Prochaines étapes">
+      <item>Brancher formats=pptx dans create_structured_document.</item>
+      <item>Couvrir CI avec mocks (sans PowerPoint desktop).</item>
+    </slide>
+  </section>
+  <section id="takeaways">
+    <item>Un XML, plusieurs formats de sortie.</item>
+    <item>Dépendance python-pptx optionnelle côté rendu.</item>
+  </section>
+</document>

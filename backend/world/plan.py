@@ -28,10 +28,12 @@ _ORG_RE = re.compile(
     r"r[eé]union|cr[eé]neau|bloquer?|calendrier)\b"
 )
 _MAIL_RE = re.compile(
-    r"(?i)\b(mail|e-?mail|courriel|r[eé]dig|relance\s+mail|envoyer\s+(un\s+)?mail)\b"
+    r"(?i)\b(?:mail|e-?mail|courriel|relance\s+mail|envoyer\s+(un\s+)?mail|"
+    r"r[eé]dig\w*.{0,40}\b(?:mail|e-?mail|courriel))\b"
 )
 _PROSPECT_RE = re.compile(
-    r"(?i)\b(prospect|lead|opportunité|opportunite|pipeline|commercial|"
+    r"(?i)\b(prospect|lead|opportunité|opportunite|commercial|"
+    r"pipeline\s+(?:commercial|sdr|vente)|"
     r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b"
 )
 _CODE_RE = re.compile(
@@ -749,6 +751,66 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
             results.append(
                 {"type": atype, "ok": True, "panel": panel, "deferred": True}
             )
+            continue
+
+        if atype == "create_structured_document":
+            try:
+                from documents.structured import create_structured_document
+
+                out = create_structured_document(
+                    user_id=user_id,
+                    xml=action.get("xml"),
+                    doc_type=action.get("doc_type"),
+                    formats=action.get("formats") or "md",
+                    title=action.get("title"),
+                    schedule_actions=action.get("schedule_actions"),
+                    propose_plans=action.get("propose_plans"),
+                    hitl_execute=True,
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            ok_doc = bool(out.get("ok"))
+            results.append(
+                {
+                    "type": atype,
+                    "ok": ok_doc,
+                    "error": out.get("error"),
+                    "saved": out.get("saved") or [],
+                    "title": out.get("title"),
+                    "reply": out.get("reply"),
+                }
+            )
+            if ok_doc:
+                n_saved = len(out.get("saved") or [])
+                title = out.get("title") or action.get("title") or "document"
+                hints.append(f"Document « {title} » persisté ({n_saved} fichier(s))")
+            continue
+
+        if atype == "mail_send":
+            try:
+                from tools.google_api import mail_send
+
+                out = mail_send(
+                    user_id,
+                    to=str(action.get("to") or ""),
+                    subject=str(action.get("subject") or "(sans objet)"),
+                    body=str(action.get("body") or ""),
+                    hitl_bypass=True,
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            ok_mail = bool(out.get("ok"))
+            results.append(
+                {
+                    "type": atype,
+                    "ok": ok_mail,
+                    "error": out.get("error"),
+                    "to": action.get("to"),
+                    "hitl_pending": out.get("hitl_pending"),
+                }
+            )
+            if ok_mail and not out.get("hitl_pending"):
+                hints.append(f"Mail envoyé à {action.get('to')}")
             continue
 
         if atype in {"draft_mail", "confirm_mail"}:

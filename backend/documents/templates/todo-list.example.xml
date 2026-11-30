@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="todo-list" template="default">
+  <meta>
+    <title>Backlog court</title>
+    <date>2026-11-30</date>
+  </meta>
+  <section id="actions">
+    <action due="2026-12-03">Relire CR, due 2026-12-04 Pousser templates</action>
+  </section>
+</document>

@@ -76,7 +76,7 @@ export type WorkspaceArtifact = {
   body: string;
   short: string;
   /** Provenance externe (alerte mail / Slack). */
-  source?: "alert-mail" | "alert-slack" | "chat";
+  source?: "alert-mail" | "alert-slack" | "alert-codeur" | "chat";
   alertId?: string;
   ref?: string | null;
 };
@@ -211,11 +211,13 @@ export function parseInvoiceFence(body: string): {
   title?: string;
   media?: string;
   client?: string;
+  prestation?: string;
 } {
   const title = body.match(/^title\s*:\s*(.+)$/im)?.[1]?.trim();
   const media = body.match(/^media\s*:\s*(\S+)/im)?.[1]?.trim();
   const client = body.match(/^client\s*:\s*(.+)$/im)?.[1]?.trim();
-  return { title, media, client };
+  const prestation = body.match(/^prestation\s*:\s*(.+)$/im)?.[1]?.trim();
+  return { title, media, client, prestation };
 }
 
 export function isInvoiceLang(lang: string): boolean {
@@ -263,12 +265,78 @@ function artifactTitle(kind: ArtifactKind, lang: string, body: string, index: nu
   return first || `${docLabel(lang)} ${index + 1}`;
 }
 
-/** Id stable d’un fence dans un message (aligné MessageBubble ↔ Workspace). */
+/** Remplace le premier fence ```lang matching oldBody. */
+export function replaceFenceInText(
+  text: string,
+  lang: string,
+  oldBody: string,
+  newBody: string,
+): { text: string; replaced: boolean } {
+  const wantLang = (lang || "text").toLowerCase();
+  const wantBody = (oldBody || "").trim();
+  if (!wantBody) return { text, replaced: false };
+  const re = /```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text || "")) !== null) {
+    const flang = (m[1] || "text").toLowerCase() || "text";
+    const fbody = m[2].replace(/\n$/, "").trim();
+    if (flang !== wantLang) continue;
+    if (fbody !== wantBody) continue;
+    const langOut = m[1] || lang || "text";
+    const replacement = `\`\`\`${langOut}\n${(newBody || "").replace(/\s+$/, "")}\n\`\`\``;
+    const next = `${text.slice(0, m.index)}${replacement}${text.slice(m.index + m[0].length)}`;
+    return { text: next, replaced: true };
+  }
+  return { text, replaced: false };
+}
+
+/** Retire le premier fence ```lang matching body du texte (suppression réelle). */
+export function stripFenceFromText(
+  text: string,
+  lang: string,
+  body: string,
+): { text: string; removed: boolean } {
+  const wantLang = (lang || "text").toLowerCase();
+  const wantBody = (body || "").trim();
+  if (!wantBody) return { text, removed: false };
+  const re = /```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text || "")) !== null) {
+    const flang = (m[1] || "text").toLowerCase() || "text";
+    const fbody = m[2].replace(/\n$/, "").trim();
+    if (flang !== wantLang) continue;
+    if (fbody !== wantBody) continue;
+    const cleaned = `${text.slice(0, m.index)}${text.slice(m.index + m[0].length)}`
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    return { text: cleaned, removed: true };
+  }
+  return { text, removed: false };
+}
+
+/** Empreinte contenu (survit au rechargement : les msg.id UUID changent). */
+export function artifactContentKey(lang: string, body: string): string {
+  const raw = `${(lang || "text").toLowerCase()}\n${(body || "").trim()}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `c:${(h >>> 0).toString(36)}`;
+}
+
+/**
+ * Id d’artefact aligné MessageBubble ↔ Workspace.
+ * Priorité à l’empreinte contenu pour que « Supprimer » survive au refresh.
+ */
 export function artifactIdForFence(
   msgId: string,
   fenceIndex: number,
   lang: string,
+  body?: string,
 ): string {
+  const trimmed = (body || "").trim();
+  if (trimmed) return artifactContentKey(lang, trimmed);
   return `${msgId}:f${fenceIndex}:${lang || "text"}`;
 }
 
@@ -290,7 +358,7 @@ export function extractArtifactsFromMessages(messages: Msg[]): WorkspaceArtifact
       const kind = artifactKind(p.lang);
       const title = artifactTitle(kind, p.lang, p.body, n);
       out.push({
-        id: artifactIdForFence(msg.id, fenceIndex, p.lang || "text"),
+        id: artifactIdForFence(msg.id, fenceIndex, p.lang || "text", p.body),
         msgId: msg.id,
         kind,
         lang: p.lang || "text",

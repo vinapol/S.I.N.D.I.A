@@ -24,6 +24,7 @@ export function useAppController() {
       await lib.refresh();
       await mem.refresh();
     },
+    onDocumentsChanged: lib.refreshAfterDocCreate,
   });
   const actions = useAppActions({
     sessionId: sess.sessionId,
@@ -33,6 +34,7 @@ export function useAppController() {
     setPreviewDoc: docs.setPreviewDoc,
     closePreview: docs.closePreview,
     refresh: lib.refresh,
+    refreshMemory: mem.refresh,
   });
   const nav = useAppNav({
     sessionId: sess.sessionId,
@@ -82,6 +84,7 @@ export function useAppController() {
     documents: lib.documents,
     sessionId: sess.sessionId,
     messages: sess.messages,
+    setMessages: sess.setMessages,
     chat,
     docs,
     mem,

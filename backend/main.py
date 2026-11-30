@@ -90,6 +90,14 @@ async def _lifespan(app: FastAPI):
         print(f"[exploration] search_seed bootstrap impossible : {exc}")
     # Phase 10 : consolidation (« sommeil »)
     consolidation_scheduler.start()
+    # Digest matin / soir (thread optionnel si DIGEST_SCHEDULER=1)
+    try:
+        from world.digest import start_scheduler as digest_start
+
+        if digest_start():
+            print("[digest] scheduler démarré")
+    except Exception as exc:
+        print(f"[digest] scheduler impossible : {exc}")
     # Phase 5 puissance : règles causales manuelles (pas de CAUSAL_LEARN)
     try:
         import os as _os
@@ -110,6 +118,12 @@ async def _lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[causal] manual seed impossible : {exc}")
     yield
+    try:
+        from world.digest import stop_scheduler as digest_stop
+
+        digest_stop()
+    except Exception:
+        pass
     consolidation_scheduler.stop()
     exploration_scheduler.stop()
     perception_scheduler.stop()
@@ -197,6 +211,20 @@ class SessionUpdate(BaseModel):
     title: str | None = None
     project_id: str | None = None
     clear_project: bool = False
+
+
+class SessionStripArtifact(BaseModel):
+    lang: str = "text"
+    body: str
+    user_id: str = Field(default=DEFAULT_USER_ID)
+    clear_mail_draft: bool = False
+
+
+class SessionPatchArtifact(BaseModel):
+    lang: str = "text"
+    old_body: str
+    new_body: str
+    user_id: str = Field(default=DEFAULT_USER_ID)
 
 
 class FactCreate(BaseModel):
@@ -708,6 +736,24 @@ def assist_daily_ensure(user_id: str = DEFAULT_USER_ID, force: bool = False):
     return ensure_daily_objectives(user_id, force=force)
 
 
+@app.post("/assist/daily/run-pack")
+def assist_daily_run_pack(
+    user_id: str = DEFAULT_USER_ID,
+    force: bool = False,
+    slot: str = "auto",
+):
+    """Digest pack : matin (ensure+briefing) / soir / auto selon l'heure.
+
+    Alias documenté de ``/assist/digest/run`` + ensure.
+    slot=morning|evening|auto|both — voir ``world.digest.run_pack``.
+    Scheduler optionnel : ``DIGEST_SCHEDULER=1`` (heures DIGEST_MORNING_HOUR /
+    DIGEST_EVENING_HOUR, défaut 8h / 18h Europe/Paris).
+    """
+    from world.digest import run_pack
+
+    return run_pack(user_id, slot=slot, force=force)
+
+
 @app.post("/assist/veille/apply")
 def assist_veille_apply(user_id: str = DEFAULT_USER_ID):
     """Sujets + seeds URL de veille marché Techer → exploration web."""
@@ -739,6 +785,42 @@ def assist_briefing_announce(user_id: str = DEFAULT_USER_ID, force: bool = False
         open_plans=int(st.get("open") or 0),
         force=force,
     )
+
+
+@app.get("/assist/digest/status")
+def assist_digest_status(user_id: str = DEFAULT_USER_ID):
+    """Dernière run digest matin/soir + config scheduler."""
+    from world.digest import status as digest_status
+
+    return digest_status(user_id)
+
+
+@app.post("/assist/digest/run")
+def assist_digest_run(
+    kind: str = "morning",
+    user_id: str = DEFAULT_USER_ID,
+    force: bool = False,
+):
+    """Lance un digest : kind=morning|evening."""
+    from world.digest import run_digest
+
+    return run_digest(kind, user_id, force=force)
+
+
+@app.post("/assist/digest/morning")
+def assist_digest_morning(user_id: str = DEFAULT_USER_ID, force: bool = False):
+    """Pack quotidien + briefing du matin."""
+    from world.digest import run_morning_digest
+
+    return run_morning_digest(user_id, force=force)
+
+
+@app.post("/assist/digest/evening")
+def assist_digest_evening(user_id: str = DEFAULT_USER_ID, force: bool = False):
+    """Résumé du soir (plans ouverts + faits récents)."""
+    from world.digest import run_evening_digest
+
+    return run_evening_digest(user_id, force=force)
 
 
 class MailSendBody(BaseModel):
@@ -1787,9 +1869,93 @@ def sessions_update(session_id: str, body: SessionUpdate):
     )
 
 
+@app.post("/sessions/{session_id}/strip-artifact")
+def sessions_strip_artifact(session_id: str, body: SessionStripArtifact):
+    """Supprime un fence (mail/code/doc) de l'historique de conversation."""
+    from session.history import strip_artifact_from_session
+
+    return strip_artifact_from_session(
+        session_id,
+        lang=body.lang,
+        body=body.body,
+        user_id=body.user_id,
+        clear_mail_draft=body.clear_mail_draft,
+    )
+
+
+@app.post("/sessions/{session_id}/patch-artifact")
+def sessions_patch_artifact(session_id: str, body: SessionPatchArtifact):
+    """Remplace le corps d'un fence dans l'historique (édition Workspace)."""
+    from session.history import patch_artifact_from_session
+
+    return patch_artifact_from_session(
+        session_id,
+        lang=body.lang,
+        old_body=body.old_body,
+        new_body=body.new_body,
+        user_id=body.user_id,
+    )
+
+
 @app.delete("/sessions/{session_id}")
 def sessions_delete(session_id: str):
     return delete_conversation(session_id)
+
+
+@app.get("/documents/structured/templates")
+def documents_structured_templates():
+    from documents.structured import list_structured_templates
+
+    return list_structured_templates()
+
+
+@app.post("/stt")
+async def stt_upload(
+    file: UploadFile = File(...),
+    user_id: str = Form(default=DEFAULT_USER_ID),
+    language: str | None = Form(default=None),
+):
+    """Speech-to-text : upload audio → Whisper isolé (API HTTP ou CLI).
+
+    Le travail tourne dans ``tools.stt_job`` (subprocess) : un abort natif
+    (`free(): corrupted unsorted chunks`) ne tue pas uvicorn.
+    """
+    import tempfile
+    from pathlib import Path
+
+    from tools.speech_stt import whisper_speech
+
+    suffix = Path(file.filename or "audio.webm").suffix or ".webm"
+    if suffix.casefold() not in {
+        ".wav",
+        ".mp3",
+        ".m4a",
+        ".ogg",
+        ".flac",
+        ".webm",
+        ".mp4",
+    }:
+        suffix = ".webm"
+    raw = await file.read()
+    if not raw:
+        return {"ok": False, "error": "audio vide"}
+    tmp = Path(tempfile.mkdtemp(prefix="sindia-stt-")) / f"clip{suffix}"
+    try:
+        tmp.write_bytes(raw)
+        try:
+            return whisper_speech(
+                user_id=user_id, path=str(tmp), language=language
+            )
+        except Exception as exc:
+            # Exceptions Python seulement — un SIGABRT worker est déjà capturé
+            # comme {ok:False} via le wrapper isolé.
+            return {"ok": False, "error": f"stt failed: {exc}"}
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+            tmp.parent.rmdir()
+        except OSError:
+            pass
 
 
 @app.post("/documents/upload")
@@ -2053,6 +2219,13 @@ def invoices_list(user_id: str = DEFAULT_USER_ID, client: str | None = None, lim
     from memory.invoices import list_invoices
 
     return list_invoices(user_id=user_id, client=client, limit=limit)
+
+
+@app.get("/prestations")
+def prestations_list(user_id: str = DEFAULT_USER_ID):
+    from tools.prestations import list_prestations
+
+    return list_prestations(user_id=user_id)
 
 
 @app.get("/invoices/{invoice_number}")
@@ -2824,6 +2997,14 @@ def world_plans_reject(plan_id: str, user_id: str = DEFAULT_USER_ID):
     from world.plan import decide_plan
 
     return decide_plan(user_id, plan_id, accept=False)
+
+
+@app.post("/documents/structured/{plan_id}/approve")
+def documents_structured_approve(plan_id: str, user_id: str = DEFAULT_USER_ID):
+    """HITL : exécute create_structured_document avec le XML stocké dans le plan."""
+    from documents.structured import approve_structured_document
+
+    return approve_structured_document(user_id=user_id, plan_id=plan_id)
 
 
 @app.get("/causality")

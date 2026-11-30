@@ -7,10 +7,18 @@ type Opts = {
   sessionId: string;
   setMessages: React.Dispatch<React.SetStateAction<Msg[]>>;
   onDone?: () => Promise<void>;
+  /** Refresh liste Documents (poll léger) après création / upload. */
+  onDocumentsChanged?: () => void;
   projectId?: string | null;
 };
 
-export function useChatSend({ sessionId, setMessages, onDone, projectId }: Opts) {
+export function useChatSend({
+  sessionId,
+  setMessages,
+  onDone,
+  onDocumentsChanged,
+  projectId,
+}: Opts) {
   const [input, setInput] = useState("");
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,6 +49,7 @@ export function useChatSend({ sessionId, setMessages, onDone, projectId }: Opts)
         setMessages,
         onDone,
         projectId,
+        onDocumentsChanged,
       );
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);

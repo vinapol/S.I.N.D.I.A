@@ -152,6 +152,45 @@ def test_ddgs_tries_backends_until_hit(monkeypatch):
     assert rows[0]["url"] == "https://example.com"
 
 
+def test_ddgs_no_results_is_soft_empty(monkeypatch):
+    class FakeDDGS:
+        def text(self, query, max_results=5, backend=None):
+            raise RuntimeError("No results found.")
+
+    monkeypatch.setattr(ws, "DDGS", FakeDDGS)
+    monkeypatch.setenv("WEB_SEARCH_DDGS_BACKENDS", "yahoo,bing")
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    out = ws.web_search("moise", "zzzz-unlikely-xyz", skip_rewrite=True)
+    assert out["ok"] is True
+    assert out.get("empty") is True
+    assert out["count"] == 0
+    assert out["data"] == []
+
+
+def test_simplify_strips_year_and_retries(monkeypatch):
+    seen: list[str] = []
+
+    def fake_ddgs(q, n):
+        seen.append(q)
+        if "2024" in q or "after:" in q.lower():
+            return []
+        return [{"title": "Hit", "url": "https://h.example", "snippet": "ok"}]
+
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.setattr(ws, "_search_ddgs", fake_ddgs)
+    out = ws.web_search(
+        "moise",
+        "Ollama local LLM after:2024",
+        skip_rewrite=True,
+    )
+    assert out["ok"]
+    assert out["count"] == 1
+    assert len(seen) >= 2
+    assert "2024" not in seen[-1]
+
+
 def test_rewrite_called_by_default(monkeypatch):
     monkeypatch.delenv("BRAVE_API_KEY", raising=False)
     monkeypatch.delenv("SERPER_API_KEY", raising=False)

@@ -489,11 +489,13 @@ def confirm_mail_send(
         }
     from tools.google_api import mail_send
 
+    # Bouton Envoyer = confirmation explicite → bypass gate HITL_DOCS
     res = mail_send(
         user_id=user_id,
         to=send_to,
         subject=draft.get("subject") or "(sans objet)",
         body=draft.get("body") or "",
+        hitl_bypass=True,
     )
     if res.get("ok"):
         clear_draft(user_id)

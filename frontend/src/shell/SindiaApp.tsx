@@ -1,10 +1,14 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { listInvoices } from "../api/invoices";
+import { patchSessionArtifact, stripSessionArtifact } from "../api/sessions";
 import type { useAppController } from "../hooks/useAppController";
 import {
+  artifactContentKey,
   extractArtifactsFromMessages,
   isInvoiceLang,
   parseInvoiceFence,
+  replaceFenceInText,
+  stripFenceFromText,
   type WorkspaceArtifact,
 } from "../utils/fences";
 import { ChatPanel } from "./ChatPanel";
@@ -28,10 +32,10 @@ type ArtBucket = {
 const BASE_KEY = "__base__";
 const ART_STORE_KEY = "sindia.workspace.artifacts.v1";
 
-function loadArtByScope(): Record<string, ArtBucket> {
+function readArtStore(storage: Storage): Record<string, ArtBucket> | null {
   try {
-    const raw = sessionStorage.getItem(ART_STORE_KEY);
-    if (!raw) return {};
+    const raw = storage.getItem(ART_STORE_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<
       string,
       { inbox?: WorkspaceArtifact[]; hidden?: string[] }
@@ -45,16 +49,43 @@ function loadArtByScope(): Record<string, ArtBucket> {
     }
     return out;
   } catch {
-    return {};
+    return null;
   }
+}
+
+function loadArtByScope(): Record<string, ArtBucket> {
+  // localStorage survit au refresh / nouvel onglet ; migrer depuis sessionStorage
+  const fromLocal = readArtStore(localStorage);
+  if (fromLocal) return fromLocal;
+  const fromSession = readArtStore(sessionStorage);
+  if (fromSession) {
+    try {
+      localStorage.setItem(ART_STORE_KEY, JSON.stringify(fromSession));
+      sessionStorage.removeItem(ART_STORE_KEY);
+    } catch {
+      /* ignore */
+    }
+    return fromSession;
+  }
+  return {};
 }
 
 function saveArtByScope(state: Record<string, ArtBucket>) {
   try {
-    sessionStorage.setItem(ART_STORE_KEY, JSON.stringify(state));
+    localStorage.setItem(ART_STORE_KEY, JSON.stringify(state));
   } catch {
-    /* quota / private mode */
+    try {
+      sessionStorage.setItem(ART_STORE_KEY, JSON.stringify(state));
+    } catch {
+      /* quota / private mode */
+    }
   }
+}
+
+function isArtifactHidden(art: WorkspaceArtifact, hidden: Set<string>): boolean {
+  if (hidden.has(art.id)) return true;
+  const ck = artifactContentKey(art.lang, art.body);
+  return hidden.has(ck);
 }
 
 export function SindiaApp({
@@ -106,8 +137,10 @@ export function SindiaApp({
     const fromChat = extractArtifactsFromMessages(a.messages);
     const chatIds = new Set(fromChat.map((x) => x.id));
     return [
-      ...bucket.inbox.filter((x) => !chatIds.has(x.id) && !hiddenSet.has(x.id)),
-      ...fromChat.filter((x) => !hiddenSet.has(x.id)),
+      ...bucket.inbox.filter(
+        (x) => !chatIds.has(x.id) && !isArtifactHidden(x, hiddenSet),
+      ),
+      ...fromChat.filter((x) => !isArtifactHidden(x, hiddenSet)),
     ].filter(isLiveInvoice);
     // isLiveInvoice depends on liveInvoiceNums
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -173,39 +206,163 @@ export function SindiaApp({
     }));
   }
 
+  async function saveArtifact(
+    art: WorkspaceArtifact,
+    nextBody: string,
+  ): Promise<boolean> {
+    const lang = art.lang || "text";
+    const oldBody = art.body;
+    const newBody = nextBody;
+    if (oldBody === newBody) return true;
+
+    a.setMessages((msgs) =>
+      msgs.map((m) => {
+        if (m.role !== "assistant") return m;
+        const next = replaceFenceInText(m.text, lang, oldBody, newBody);
+        return next.replaced ? { ...m, text: next.text } : m;
+      }),
+    );
+
+    const oldKey = artifactContentKey(lang, oldBody);
+    const newKey = artifactContentKey(lang, newBody);
+    patchScope((b) => ({
+      ...b,
+      inbox: b.inbox.map((x) => {
+        if (x.id === art.id) return { ...x, body: newBody };
+        if (artifactContentKey(x.lang, x.body) === oldKey) {
+          return { ...x, body: newBody, id: newKey };
+        }
+        return x;
+      }),
+      hidden: b.hidden.map((h) => (h === oldKey ? newKey : h)),
+    }));
+
+    try {
+      const res = await patchSessionArtifact(a.sessionId, {
+        lang,
+        old_body: oldBody,
+        new_body: newBody,
+      });
+      return Boolean(res.ok);
+    } catch {
+      return false;
+    }
+  }
+
   function removeArtifact(id: string) {
     const art =
       artifacts.find((x) => x.id === id) ||
       bucket.inbox.find((x) => x.id === id) ||
       null;
-    // Masquer aussi les autres fences même media (re-extract chat)
     const media = art?.body?.match(/^media\s*:\s*(\S+)/im)?.[1]?.trim();
     const docId = art?.body?.match(/^document_id\s*:\s*(\S+)/im)?.[1]?.trim();
-    const extraIds =
-      media
-        ? extractArtifactsFromMessages(a.messages)
-            .filter(
-              (x) =>
-                x.id !== id &&
-                (x.body.includes(`media: ${media}`) ||
-                  x.body.includes(`media:${media}`)),
-            )
-            .map((x) => x.id)
-        : [];
+    const contentKey = art
+      ? artifactContentKey(art.lang, art.body)
+      : null;
+    const isMail = art?.kind === "mail" || art?.lang === "mail";
+
+    // 1) Retirer de l'inbox locale
     patchScope((b) => ({
-      hidden: [...new Set([...b.hidden, id, ...extraIds])],
-      inbox: b.inbox.filter((x) => x.id !== id && !extraIds.includes(x.id)),
+      ...b,
+      inbox: b.inbox.filter((x) => {
+        if (x.id === id) return false;
+        if (contentKey && artifactContentKey(x.lang, x.body) === contentKey) {
+          return false;
+        }
+        if (
+          media &&
+          (x.body.includes(`media: ${media}`) || x.body.includes(`media:${media}`))
+        ) {
+          return false;
+        }
+        return true;
+      }),
+      // Plus de soft-hide pour les suppressions chat : on strip l'historique.
+      // On garde hidden seulement pour alertes / cas sans body.
+      hidden: art?.source?.startsWith("alert")
+        ? [...new Set([...b.hidden, id, ...(contentKey ? [contentKey] : [])])]
+        : b.hidden.filter((h) => h !== id && h !== contentKey),
     }));
-    if (focusArtId === id || (focusArtId && extraIds.includes(focusArtId))) {
-      setFocusArtId(null);
+    if (focusArtId === id) setFocusArtId(null);
+
+    // 2) Strip réel du fence dans les messages + session backend
+    if (art && art.source !== "alert-mail" && art.source !== "alert-slack") {
+      const lang = art.lang || "text";
+      const body = art.body;
+      a.setMessages((msgs) =>
+        msgs
+          .map((m) => {
+            if (m.role !== "assistant") return m;
+            const next = stripFenceFromText(m.text, lang, body);
+            return next.removed ? { ...m, text: next.text } : m;
+          })
+          .filter((m) => m.role === "user" || m.text.trim().length > 0),
+      );
+      void stripSessionArtifact(a.sessionId, {
+        lang,
+        body,
+        clear_mail_draft: isMail,
+      }).catch(() => {
+        /* offline : déjà retiré localement */
+      });
     }
-    // Document indexé = copie séparée : le retirer aussi
+
+    // 3) Mémoriser la suppression pour SINDIA (sauf si deleteDocument le fera)
+    if (art && !docId) {
+      const kindLabel =
+        art.kind === "mail"
+          ? "brouillon mail"
+          : art.kind === "code"
+            ? "fichier code"
+            : art.kind === "document"
+              ? "document"
+              : "fichier";
+      const title = (art.title || "sans titre").trim();
+      void (async () => {
+        try {
+          const [{ createFact }, { fetchMe }, { DEFAULT_USER_ID }] =
+            await Promise.all([
+              import("../api/memory"),
+              import("../api/auth"),
+              import("../lib/identity"),
+            ]);
+          let who = DEFAULT_USER_ID;
+          try {
+            const me = await fetchMe();
+            who = (me.display_name || me.user_id || DEFAULT_USER_ID).trim();
+          } catch {
+            /* auth off */
+          }
+          const now = new Date();
+          const date = now.toLocaleDateString("fr-FR");
+          const time = now.toLocaleTimeString("fr-FR", {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          await createFact(
+            `Le ${date} à ${time}, ${who} a supprimé le ${kindLabel} « ${title} » du Workspace. Ne plus le proposer comme disponible.`,
+            [
+              "workspace",
+              "suppression",
+              art.kind,
+              who.toLowerCase().slice(0, 48),
+              title.toLowerCase().slice(0, 48),
+            ],
+          );
+          await a.mem.refresh();
+        } catch {
+          /* ignore */
+        }
+      })();
+    }
+
     if (docId) {
       void (async () => {
         try {
           const { deleteDocument } = await import("../api/documents");
           await deleteDocument(docId);
           await a.refresh();
+          await a.mem.refresh();
         } catch {
           /* ignore */
         }
@@ -319,6 +476,7 @@ export function SindiaApp({
         onClosePreview={a.docs.closePreview}
         onAddArtifact={addArtifact}
         onRemoveArtifact={removeArtifact}
+        onSaveArtifact={saveArtifact}
         onRemoveDoc={(id) => a.actions.removeDoc(id)}
         onAskSindia={askSindia}
         focusArtifactId={focusArtId}
@@ -340,6 +498,7 @@ export function SindiaApp({
         pendingFile={a.chat.pendingFile}
         setPendingFile={a.chat.setPendingFile}
         onSubmit={(e) => void a.chat.submit(e)}
+        onSendText={(text) => void a.chat.sendText(text)}
         onVoiceCommand={(text) => void a.chat.sendText(text)}
         onOpenMailWorkspace={openMailWorkspace}
         onSelectSession={a.selectSession}

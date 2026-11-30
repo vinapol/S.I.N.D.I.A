@@ -86,3 +86,57 @@ export async function patchSession(
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+
+/** Supprime un fence de l'historique (Workspace → Supprimer). */
+export async function stripSessionArtifact(
+  sessionId: string,
+  body: {
+    lang: string;
+    body: string;
+    clear_mail_draft?: boolean;
+    user_id?: string;
+  },
+): Promise<{ ok: boolean; removed?: number; error?: string }> {
+  const res = await fetch(
+    `/sessions/${encodeURIComponent(sessionId)}/strip-artifact`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lang: body.lang,
+        body: body.body,
+        clear_mail_draft: Boolean(body.clear_mail_draft),
+        user_id: body.user_id || DEFAULT_USER_ID,
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Met à jour un fence dans l'historique (Workspace → Enregistrer). */
+export async function patchSessionArtifact(
+  sessionId: string,
+  body: {
+    lang: string;
+    old_body: string;
+    new_body: string;
+    user_id?: string;
+  },
+): Promise<{ ok: boolean; patched?: number; error?: string }> {
+  const res = await fetch(
+    `/sessions/${encodeURIComponent(sessionId)}/patch-artifact`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lang: body.lang,
+        old_body: body.old_body,
+        new_body: body.new_body,
+        user_id: body.user_id || DEFAULT_USER_ID,
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}

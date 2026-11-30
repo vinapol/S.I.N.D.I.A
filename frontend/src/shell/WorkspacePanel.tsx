@@ -18,6 +18,8 @@ import { ToolRequestsPanel } from "../components/ToolRequestsPanel/ToolRequestsP
 import { MemoryGraph3D } from "../components/MemoryView/MemoryGraph3D";
 import { RelationsCandidates } from "../components/MemoryView/RelationsCandidates";
 import { WorldPlansPanel } from "../components/WorldPlansPanel/WorldPlansPanel";
+import { DailyDigestPanel } from "../components/DailyDigestPanel/DailyDigestPanel";
+import { StructuredTemplatesPanel } from "../components/StructuredTemplatesPanel/StructuredTemplatesPanel";
 import {
   channelTone,
   useChannelAlerts,
@@ -28,8 +30,10 @@ import type { useProjects } from "../hooks/useProjects";
 import { formatBytes } from "../utils/format";
 import { formatDateFr } from "../lib/dates";
 import type { ChannelAlert } from "../api/perception";
+import { isStructuredSourceXml } from "../utils/docKind";
 import type { WorkspaceArtifact } from "../utils/fences";
 import {
+  artifactContentKey,
   artifactFromChannelAlert,
   isInvoiceLang,
   parseInvoiceFence,
@@ -48,7 +52,7 @@ type WsView =
   | "workspace"
   | "suivi"
   | "projet";
-type SuiviPage = "relances" | "tri" | "plans" | "outils" | "codeur";
+type SuiviPage = "relances" | "tri" | "plans" | "outils" | "codeur" | "jour";
 type RelPage = "list" | "validate" | "graph";
 
 type Mem = ReturnType<typeof useMemory>;
@@ -67,6 +71,11 @@ type Props = {
   onAddArtifact?: (art: WorkspaceArtifact) => void;
   /** Retire un artefact du Workspace (brouillon / code / alerte). */
   onRemoveArtifact?: (id: string) => void;
+  /** Enregistre une édition d'artefact (resync chat + historique). */
+  onSaveArtifact?: (
+    art: WorkspaceArtifact,
+    nextBody: string,
+  ) => Promise<boolean> | boolean;
   /** Supprime un document importé. */
   onRemoveDoc?: (id: string) => void;
   /** Préremplit le composer chat pour répondre avec S.I.N.D.I.A. */
@@ -169,37 +178,43 @@ function ArtifactViewer({
   onMailExchange,
   onMailSent,
   onRemove,
+  onSave,
 }: {
   art: WorkspaceArtifact;
   onAskSindia?: (prompt: string) => void;
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
   onMailSent?: () => void;
   onRemove?: () => void;
+  onSave?: (art: WorkspaceArtifact, nextBody: string) => Promise<boolean> | boolean;
 }) {
   const isInbox =
     art.source === "alert-mail" ||
     art.lang === "mail-in" ||
     art.source === "alert-slack";
   const isOutboundMail = art.kind === "mail" && !isInbox;
+  const editable = !isInbox && !isInvoiceLang(art.lang);
   const [text, setText] = useState(art.body);
+  const [previewHtml, setPreviewHtml] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const dirty = text !== art.body;
 
   useEffect(() => {
     setText(art.body);
     setStatus("");
     setSent(false);
+    setPreviewHtml(false);
   }, [art.id, art.body]);
 
   useLayoutEffect(() => {
-    if (!isOutboundMail) return;
+    if (!editable) return;
     const el = areaRef.current;
     if (!el) return;
     el.style.height = "0px";
     el.style.height = `${Math.max(el.scrollHeight, 160)}px`;
-  }, [isOutboundMail, text]);
+  }, [editable, text]);
 
   const invoiceMeta = isInvoiceLang(art.lang)
     ? parseInvoiceFence(art.body)
@@ -251,6 +266,27 @@ function ArtifactViewer({
     }
   }
 
+  async function onSaveClick() {
+    if (!onSave || !dirty || busy) return;
+    setBusy(true);
+    setStatus("Enregistrement…");
+    try {
+      const ok = await onSave(art, text);
+      setStatus(ok ? "Enregistré" : "Échec enregistrement");
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : "Échec");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canPreview =
+    art.lang === "html" ||
+    art.lang === "md" ||
+    art.lang === "markdown" ||
+    /\.html?$/i.test(art.title) ||
+    /\.md$/i.test(art.title);
+
   return (
     <div className="bubble-code ws-artifact-pane">
       <div className="bubble-code-bar">
@@ -273,6 +309,25 @@ function ArtifactViewer({
           </button>
         ) : null}
         <span className="bubble-code-actions ws-mail-actions">
+          {canPreview ? (
+            <button
+              type="button"
+              className="bubble-code-btn"
+              onClick={() => setPreviewHtml((v) => !v)}
+            >
+              {previewHtml ? "Éditer" : "Aperçu"}
+            </button>
+          ) : null}
+          {editable && onSave ? (
+            <button
+              type="button"
+              className="bubble-code-btn bubble-code-btn-send"
+              disabled={!dirty || busy || sent}
+              onClick={() => void onSaveClick()}
+            >
+              Enregistrer
+            </button>
+          ) : null}
           {isOutboundMail ? (
             <>
               <button
@@ -313,25 +368,55 @@ function ArtifactViewer({
           ) : null}
         </span>
       </div>
-      {isOutboundMail ? (
-        <textarea
-          ref={areaRef}
-          className="bubble-code-edit bubble-doc-edit bubble-doc-mail ws-mail-edit"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck
-          rows={8}
-          readOnly={sent}
-        />
-      ) : invoiceMedia ? (
+      {invoiceMedia ? (
         <div className="ws-invoice-preview">
           <div className="ws-invoice-meta">
             <a href={invoiceMedia} target="_blank" rel="noreferrer">
               Ouvrir le PDF
             </a>
+            {invoiceMeta?.prestation ? (
+              <span className="ws-invoice-prestation">
+                Prestation : {invoiceMeta.prestation}
+              </span>
+            ) : null}
           </div>
           <PdfCanvas fileSrc={invoiceMedia} title={art.title} />
         </div>
+      ) : previewHtml && canPreview ? (
+        art.lang === "html" || /\.html?$/i.test(art.title) ? (
+          <iframe
+            className="ws-html-preview"
+            title={art.title}
+            sandbox=""
+            srcDoc={text}
+          />
+        ) : (
+          <div
+            className="ws-md-preview"
+            dangerouslySetInnerHTML={{
+              __html: text
+                .split("\n")
+                .map((line) => {
+                  if (line.startsWith("# ")) return `<h1>${line.slice(2)}</h1>`;
+                  if (line.startsWith("## ")) return `<h2>${line.slice(3)}</h2>`;
+                  if (line.startsWith("- ")) return `<li>${line.slice(2)}</li>`;
+                  if (!line.trim()) return "<br/>";
+                  return `<p>${line}</p>`;
+                })
+                .join(""),
+            }}
+          />
+        )
+      ) : editable ? (
+        <textarea
+          ref={areaRef}
+          className="bubble-code-edit bubble-doc-edit bubble-doc-mail ws-mail-edit"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          spellCheck={art.kind !== "code"}
+          rows={8}
+          readOnly={sent}
+        />
       ) : (
         <pre className="bubble-code-edit bubble-doc-readonly">{art.body}</pre>
       )}
@@ -645,6 +730,17 @@ export function WorkspacePanel(p: Props) {
   const alerts = useChannelAlerts();
   const alertTone = alerts.tone;
 
+  /**
+   * Préfère .md/.html : masque .source.xml seulement s’il existe un frère
+   * non-XML (sinon on laisse le XML pour ne pas vider la liste).
+   */
+  const visibleDocs = useMemo(() => {
+    const docs = p.documents;
+    const hasRenderable = docs.some((d) => !isStructuredSourceXml(d));
+    if (!hasRenderable) return docs;
+    return docs.filter((d) => !isStructuredSourceXml(d));
+  }, [p.documents]);
+
   const docSelected = Boolean(selectedDocId || p.previewDoc);
   const docRailSlim =
     wsView === "document" && docSelected && !docListExpanded;
@@ -796,7 +892,9 @@ export function WorkspacePanel(p: Props) {
                   ? "suivi / demandes outils"
                   : suiviPage === "codeur"
                     ? "suivi / codeur texer"
-                    : "suivi / planification"
+                    : suiviPage === "jour"
+                      ? "suivi / digest jour"
+                      : "suivi / planification"
             : selectedArt
               ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
               : "Sélectionnez un artefact";
@@ -823,7 +921,9 @@ export function WorkspacePanel(p: Props) {
                   ? "Outils"
                   : suiviPage === "codeur"
                     ? "Codeur"
-                    : "Plans"
+                    : suiviPage === "jour"
+                      ? "Jour"
+                      : "Plans"
             : selectedArt
               ? selectedArt.kind === "mail"
                 ? "Mail"
@@ -1131,6 +1231,20 @@ export function WorkspacePanel(p: Props) {
             <button
               type="button"
               className="rel-side-btn"
+              aria-pressed={suiviPage === "jour"}
+              title="Digest du jour"
+              aria-label="Digest du jour"
+              onClick={() => setSuiviPage("jour")}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <circle cx="12" cy="12" r="8" />
+                <path d="M12 8v4l2.5 1.5" />
+              </svg>
+              <span>Jour</span>
+            </button>
+            <button
+              type="button"
+              className="rel-side-btn"
               aria-pressed={suiviPage === "outils"}
               title="Demandes d'outils"
               aria-label="Demandes d'outils"
@@ -1160,7 +1274,7 @@ export function WorkspacePanel(p: Props) {
               </svg>
               <span>Liste</span>
             </button>
-            {p.documents.map((doc) => {
+            {visibleDocs.map((doc) => {
               const active =
                 selectedDocId === doc.id || p.previewDoc?.id === doc.id;
               return (
@@ -1272,10 +1386,13 @@ export function WorkspacePanel(p: Props) {
 
           <div className="item-list" role="listbox" aria-label={listTitle}>
             {wsView === "document" ? (
-              p.documents.length === 0 ? (
-                <p className="ws-empty-list">Aucun document importé.</p>
+              visibleDocs.length === 0 ? (
+                <p className="ws-empty-list">
+                  Aucun document importé. Utilise les modèles à droite — brief,
+                  rapport ou présentation proposent « Créer avec recherche ».
+                </p>
               ) : (
-                p.documents.map((doc) => (
+                visibleDocs.map((doc) => (
                   <div
                     key={doc.id}
                     className="item-row"
@@ -1435,7 +1552,9 @@ export function WorkspacePanel(p: Props) {
                       ? "Codeur"
                       : suiviPage === "outils"
                         ? "Outils"
-                        : "Plans"}
+                        : suiviPage === "jour"
+                          ? "Jour"
+                          : "Plans"}
               </span>
             ) : wsView === "projet" ? (
               <span className="viewer-badge">{viewerBadge || "Projet"}</span>
@@ -1488,10 +1607,7 @@ export function WorkspacePanel(p: Props) {
                   <span>{p.docError}</span>
                 </div>
               ) : (
-                <div className="viewer-empty">
-                  <strong>Aucun document ouvert</strong>
-                  <span>Importez ou sélectionnez un fichier.</span>
-                </div>
+                <StructuredTemplatesPanel onAskSindia={p.onAskSindia} />
               )
             ) : null}
 
@@ -1506,6 +1622,28 @@ export function WorkspacePanel(p: Props) {
                     setSuiviRefreshKey((k) => k + 1);
                     setWsView("suivi");
                   }}
+                  onSave={
+                    p.onSaveArtifact
+                      ? async (art, nextBody) => {
+                          const ok = await p.onSaveArtifact?.(art, nextBody);
+                          if (ok) {
+                            const newId = artifactContentKey(
+                              art.lang || "text",
+                              nextBody,
+                            );
+                            setSelectedArtId(newId);
+                            if (pinnedArt?.id === art.id) {
+                              setPinnedArt({
+                                ...art,
+                                id: newId,
+                                body: nextBody,
+                              });
+                            }
+                          }
+                          return Boolean(ok);
+                        }
+                      : undefined
+                  }
                   onRemove={
                     p.onRemoveArtifact
                       ? () => {
@@ -1539,6 +1677,8 @@ export function WorkspacePanel(p: Props) {
                   <CodeurSuiviPanel refreshKey={suiviRefreshKey} />
                 ) : suiviPage === "outils" ? (
                   <ToolRequestsPanel />
+                ) : suiviPage === "jour" ? (
+                  <DailyDigestPanel refreshKey={suiviRefreshKey} />
                 ) : (
                   <WorldPlansPanel
                     onOpenPanel={(panel) => {
