@@ -1,8 +1,9 @@
 """Lecture de page web — tool `read_page`.
 
-Complète `web_search` (snippets DuckDuckGo) : télécharge la page et extrait
-le texte lisible (script/style/nav/form retirés). Format de retour proche
-de web_search pour la narration : data = [{title, url, text}].
+Complète `web_search` : télécharge la page et extrait le texte lisible.
+trafilatura est l'extracteur principal (corps de l'article). Le chemin lxml
+historique sert de repli quand trafilatura est vide ou trop court
+(observé sur Météo-France). Les PDF passent par pypdf, avec une taille max.
 
 SPA (React/Vite) : si le body est quasi vide, lit les bundles JS liés et
 extrait les chaînes lisibles (ex. GitHub Pages).
@@ -10,18 +11,23 @@ extrait les chaînes lisibles (ex. GitHub Pages).
 
 from __future__ import annotations
 
+import logging
 import os
+import random
 import re
+from io import BytesIO
 from typing import Any
 from urllib.parse import urljoin
 
 import httpx
 from lxml import html as lhtml
 
-# Sindice: robot sobre ; certains sites 403 sans UA navigateur
-_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0 Safari/537.36 SINDIA/1.0(+https://github.com/)"
+log = logging.getLogger("sindia.web_read")
+
+# Navigateur courant, sans jeton « SINDIA/1.0 » (certains sites répondent 403).
+_DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 _MAX_TEXT = int(os.getenv("READ_PAGE_MAX_TEXT", "9000"))
@@ -29,8 +35,9 @@ _MIN_TEXT = int(os.getenv("READ_PAGE_MIN_TEXT", "40"))
 _MAX_JS_BYTES = int(os.getenv("READ_PAGE_MAX_JS_BYTES", str(800_000)))
 _MAX_JS_FILES = int(os.getenv("READ_PAGE_MAX_JS_FILES", "2"))
 
+# PDF exclus : read_page les extrait. Le reste reste non lu.
 _BINARY_RE = re.compile(
-    r"\.(pdf|jpe?g|png|gif|svg|webp|zip|gz|mp[34]|webm|docx?|xlsx?)(\?|$)", re.I
+    r"\.(jpe?g|png|gif|svg|webp|zip|gz|mp[34]|webm|docx?|xlsx?)(\?|$)", re.I
 )
 
 _DROP_XPATH = (
@@ -56,6 +63,58 @@ _HUMAN_HINT_RE = re.compile(
 )
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _user_agent() -> str:
+    return (os.getenv("READ_PAGE_USER_AGENT") or _DEFAULT_UA).strip() or _DEFAULT_UA
+
+
+def _extract_min() -> int:
+    return max(_MIN_TEXT, _env_int("READ_PAGE_EXTRACT_MIN", 80))
+
+
+def _pdf_max_bytes() -> int:
+    return max(1024, _env_int("READ_PAGE_MAX_PDF_BYTES", 8_000_000))
+
+
+def _read_retries() -> int:
+    return max(0, _env_int("READ_PAGE_RETRIES", 1))
+
+
+def _sleep(seconds: float) -> None:
+    if seconds and seconds > 0:
+        import time
+
+        time.sleep(seconds)
+
+
+def _read_backoff(attempt: int) -> float:
+    base = max(0.0, _env_float("READ_PAGE_RETRY_BASE_S", 0.25))
+    cap = max(base, _env_float("READ_PAGE_RETRY_MAX_S", 2.0))
+    if base <= 0:
+        return 0.0
+    delay = min(cap, base * (2 ** max(0, attempt)))
+    return delay + delay * random.uniform(0.0, 0.25)
+
+
 def _meta_bits(doc) -> tuple[str, str]:
     title_el = doc.find(".//title")
     title = (title_el.text or "").strip() if title_el is not None else ""
@@ -76,29 +135,71 @@ def _meta_bits(doc) -> tuple[str, str]:
     return title, desc
 
 
-def _extract_text(text: str, max_chars: int) -> tuple[str, str]:
+def _node_text(node) -> str:
+    chunks = [
+        re.sub(r"\s+", " ", t).strip()
+        for t in node.text_content().splitlines()
+        if t.strip()
+    ]
+    return " \n".join(chunks)
+
+
+def _extract_lxml(text: str) -> tuple[str, str, str]:
+    """(titre, description, corps). Préfère article/main au début de page."""
     doc = lhtml.fromstring(text)
     title, desc = _meta_bits(doc)
     for bad in doc.xpath(_DROP_XPATH):
         parent = bad.getparent()
         if parent is not None:
             parent.remove(bad)
-    bodies = doc.xpath("//body")
-    body = bodies[0] if bodies else doc
-    chunks = [
-        re.sub(r"\s+", " ", t).strip()
-        for t in body.text_content().splitlines()
-        if t.strip()
-    ]
-    body_text = " \n".join(chunks)
-    parts = []
-    if title:
-        parts.append(title)
-    if desc and desc not in body_text:
-        parts.append(desc)
-    if body_text:
-        parts.append(body_text)
-    return title, " \n".join(parts)[:max_chars]
+    node = None
+    for xp in ("//article", "//main", '//*[@role="main"]'):
+        found = doc.xpath(xp)
+        if found:
+            node = found[0]
+            break
+    if node is None:
+        bodies = doc.xpath("//body")
+        node = bodies[0] if bodies else doc
+    return title, desc, _node_text(node)
+
+
+def _compose(title: str, desc: str, body: str, cap: int) -> str:
+    """Tronque en gardant le corps. L'en-tête n'est ajouté que s'il tient."""
+    main = (body or "").strip()
+    header_bits: list[str] = []
+    if title and title not in main:
+        header_bits.append(title)
+    if desc and desc not in main and desc not in title:
+        header_bits.append(desc)
+    header = "\n".join(header_bits).strip()
+    if not main:
+        return header[:cap]
+    if header and len(main) + len(header) + 1 <= cap:
+        return f"{header}\n{main}"[:cap]
+    return main[:cap]
+
+
+def _trafilatura_text(html_text: str, url: str) -> str:
+    try:
+        import trafilatura
+    except ImportError:
+        log.info("trafilatura indisponible, repli lxml")
+        return ""
+    try:
+        # Le repli lxml ne s'active que si ce texte est vide ou trop court
+        # (cas observé sur Météo-France).
+        extracted = trafilatura.extract(
+            html_text,
+            url=url or None,
+            include_comments=False,
+            include_tables=False,
+            favor_precision=True,
+        )
+    except Exception as exc:
+        log.info("trafilatura en erreur (%s), repli lxml", exc)
+        return ""
+    return (extracted or "").strip()
 
 
 def _script_srcs(html_text: str, base_url: str) -> list[str]:
@@ -108,9 +209,8 @@ def _script_srcs(html_text: str, base_url: str) -> list[str]:
         src = (el.get("src") or "").strip()
         if not src:
             continue
-        # Priorité aux modules / bundles index
         out.append(urljoin(base_url, src))
-    # Dédup en gardant l'ordre ; préfère *index* / *main* / *app*
+
     def score(u: str) -> int:
         low = u.lower()
         if "index" in low or "main" in low or "app." in low or "bundle" in low:
@@ -138,11 +238,9 @@ def _strings_from_js(js: str, max_chars: int) -> str:
             continue
         if _NOISE_RE.search(s):
             continue
-        # Garde surtout du texte « humain » (espaces / ponctuation)
         letters = sum(c.isalpha() for c in s)
         if letters < 12 or letters / max(len(s), 1) < 0.55:
             continue
-        # Trop de ponctuation code → bruit de bundle
         codeish = sum(s.count(c) for c in "{}();=<>")
         if codeish >= 3:
             continue
@@ -182,6 +280,121 @@ def _spa_fallback(
     return "\n".join(chunks)[:max_chars]
 
 
+def _transient_status(code: int) -> bool:
+    return code == 429 or code >= 500
+
+
+def _fetch(client: httpx.Client, url: str) -> httpx.Response:
+    """GET avec nouvelles tentatives sur 429 / 5xx et erreurs réseau."""
+    retries = _read_retries()
+    last_error: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            resp = client.get(url)
+        except httpx.TransportError as exc:
+            last_error = exc
+            if attempt >= retries:
+                raise
+            delay = _read_backoff(attempt)
+            log.info("lecture %s erreur réseau, nouvel essai dans %.2f s", url, delay)
+            _sleep(delay)
+            continue
+        if _transient_status(resp.status_code):
+            if attempt >= retries:
+                resp.raise_for_status()
+            delay = _read_backoff(attempt)
+            log.info(
+                "lecture %s HTTP %s, nouvel essai dans %.2f s",
+                url,
+                resp.status_code,
+                delay,
+            )
+            _sleep(delay)
+            continue
+        resp.raise_for_status()
+        return resp
+    if last_error is not None:
+        raise last_error
+    raise httpx.HTTPError("téléchargement échoué")
+
+
+def _is_pdf(url: str, content_type: str, data: bytes) -> bool:
+    ctype = (content_type or "").lower()
+    if "pdf" in ctype:
+        return True
+    path = url.split("?", 1)[0].lower()
+    if path.endswith(".pdf"):
+        return True
+    return data[:5] == b"%PDF-"
+
+
+def _pdf_title(reader, url: str, text: str) -> str:
+    meta = getattr(reader, "metadata", None)
+    title = ""
+    if meta is not None:
+        raw = getattr(meta, "title", None)
+        if raw:
+            title = str(raw).strip()
+    if title:
+        return title
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            return line[:180]
+    name = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return name or url
+
+
+def _extract_pdf(data: bytes, url: str, cap: int) -> tuple[str, str]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(BytesIO(data))
+    if getattr(reader, "is_encrypted", False):
+        try:
+            reader.decrypt("")
+        except Exception as exc:
+            raise ValueError(f"PDF chiffré : {exc}") from exc
+    max_pages = max(1, _env_int("READ_PAGE_MAX_PDF_PAGES", 20))
+    parts: list[str] = []
+    total = 0
+    for page in reader.pages[:max_pages]:
+        chunk = page.extract_text() or ""
+        if not chunk.strip():
+            continue
+        parts.append(chunk.strip())
+        total += len(chunk)
+        if total >= cap:
+            break
+    text = "\n".join(parts).strip()
+    return _pdf_title(reader, url, text), text[:cap]
+
+
+def _read_pdf_response(url: str, data: bytes, cap: int, user_id: str) -> dict[str, Any]:
+    limit = _pdf_max_bytes()
+    if len(data) > limit:
+        return {
+            "ok": False,
+            "url": url,
+            "error": "PDF trop volumineux",
+        }
+    try:
+        title, text = _extract_pdf(data, url, cap)
+    except Exception as exc:
+        return {"ok": False, "url": url, "error": f"PDF illisible : {exc}"}
+    if len(text) < _MIN_TEXT:
+        return {"ok": False, "url": url, "error": "PDF sans texte extractible"}
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "url": url,
+        "title": title,
+        "chars": len(text),
+        "spa": False,
+        "extractor": "pdf",
+        "data": [{"title": title, "url": url, "text": text}],
+    }
+
+
 def read_page(
     user_id: str,
     url: str,
@@ -201,27 +414,43 @@ def read_page(
             transport=transport,
             follow_redirects=True,
             timeout=15.0,
-            headers={"User-Agent": _UA},
+            headers={"User-Agent": _user_agent()},
         ) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
+            resp = _fetch(client, url)
             ctype = resp.headers.get("content-type", "")
-            if "html" not in ctype and "xml" not in ctype:
+            data = resp.content or b""
+            final_url = str(resp.url)
+            if _is_pdf(final_url or url, ctype, data):
+                return _read_pdf_response(final_url or url, data, cap, user_id)
+            if "html" not in ctype and "xml" not in ctype and data[:5] != b"%PDF-":
                 return {
                     "ok": False,
                     "url": url,
                     "error": f"type non lu : {ctype or 'inconnu'}",
                 }
-            final_url = str(resp.url)
             html_text = resp.text
-            title, page_text = _extract_text(html_text, cap)
+            title, desc, lxml_body = _extract_lxml(html_text)
+            traf = _trafilatura_text(html_text, final_url)
+            if len(traf) >= _extract_min():
+                body = traf
+                extractor = "trafilatura"
+            else:
+                if traf:
+                    log.info(
+                        "extraction trafilatura trop courte (%s car.), repli lxml",
+                        len(traf),
+                    )
+                else:
+                    log.info("extraction trafilatura vide, repli lxml")
+                body = lxml_body
+                extractor = "lxml"
+            page_text = _compose(title, desc, body, cap)
             spa = False
             if len(page_text) < _MIN_TEXT or (
                 len(page_text) < 200 and 'id="root"' in html_text
             ):
                 spa_text = _spa_fallback(client, html_text, final_url, cap)
                 if spa_text:
-                    # Préfixe méta déjà dans page_text si présent
                     merged = (page_text + "\n" + spa_text).strip() if page_text else spa_text
                     page_text = merged[:cap]
                     spa = True
@@ -238,5 +467,6 @@ def read_page(
         "title": title,
         "chars": len(page_text),
         "spa": spa,
+        "extractor": extractor,
         "data": [{"title": title, "url": final_url, "text": page_text}],
     }

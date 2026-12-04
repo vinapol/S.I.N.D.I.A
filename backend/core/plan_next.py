@@ -10,9 +10,10 @@ from __future__ import annotations
 import os
 import re
 
-# URLs impropres à une lecture de page (binaires, agrégateurs, images…)
+# URLs impropres à une lecture de page (images, vidéo, réseaux).
+# Les PDF passent : read_page les extrait avec pypdf.
 _JUNK_URL_RE = re.compile(
-    r"\.(pdf|jpe?g|png|gif|svg|webp|zip|gz|mp[34]|webm)(\?|$)|"
+    r"\.(jpe?g|png|gif|svg|webp|zip|gz|mp[34]|webm)(\?|$)|"
     r"(youtube\.com|youtu\.be|twitter\.com|x\.com|facebook\.com|instagram\.com|tiktok\.com)/",
     re.I,
 )

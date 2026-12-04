@@ -6,6 +6,13 @@ from exploration import search_seed
 from exploration.relevance import score_hit
 
 
+def test_build_queries_uses_current_year(monkeypatch):
+    monkeypatch.setenv("SINDIA_NOW", "2031-05-01T00:00:00")
+    qs = search_seed.build_queries(["alpha", "beta", "gamma"], limit=3)
+    assert any("2031" in q for q in qs)
+    assert all("2026" not in q for q in qs)
+
+
 def test_build_queries_uses_topics():
     qs = search_seed.build_queries(
         ["freelance", "prospection", "codeur"], limit=2
