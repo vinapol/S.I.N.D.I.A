@@ -337,3 +337,10 @@ router.add_api_route('/world/monde/proposals', _monde_proposals_list, methods=['
 router.add_api_route('/world/monde/proposals', _monde_proposals_submit, methods=['POST'], name='monde_proposals_submit')
 router.add_api_route('/world/monde/proposals/{proposal_id}/accept', _monde_proposals_accept, methods=['POST'], name='monde_proposals_accept')
 router.add_api_route('/world/monde/proposals/{proposal_id}/reject', _monde_proposals_reject, methods=['POST'], name='monde_proposals_reject')
+
+from api.handlers.world.physical_sensors_api import (
+    world_physical_facts as _world_physical_facts,
+    world_physical_sensors as _world_physical_sensors,
+)
+router.add_api_route('/world/physical/sensors', _world_physical_sensors, methods=['POST'], name='world_physical_sensors')
+router.add_api_route('/world/physical/facts', _world_physical_facts, methods=['GET'], name='world_physical_facts')

@@ -141,11 +141,21 @@ def project_digital(state: dict | None) -> list[Atom]:
     return atoms
 
 
-def project_physical(observations: list[dict] | None) -> list[Atom]:
-    """Observations déjà normalisées. Aucun capteur n'est lu ici."""
+def project_physical(
+    observations: list[dict] | None, now: float | None = None
+) -> list[Atom]:
+    """Observations déjà normalisées. Aucun capteur n'est lu ici.
+
+    Une ligne avec ``expires_at`` dépassé n'est pas projetée : le raisonnement
+    ne voit que les faits physiques encore valides.
+    """
+    from world.physical_sensors import is_live
+
     atoms: list[Atom] = []
     for row in observations or []:
         if not isinstance(row, dict):
+            continue
+        if not is_live(row, now):
             continue
         pred = str(row.get("pred") or "").strip()
         if not pred:
@@ -207,6 +217,7 @@ def assemble(
     digital: dict | None = None,
     physical: list[dict] | None = None,
     extra: dict[str, Any] | None = None,
+    now: float | None = None,
 ) -> Monde:
     """Projette les sources fournies. Aucune lecture disque ni réseau."""
     raw = _graph_sets(graph)
@@ -224,7 +235,7 @@ def assemble(
         atoms.extend(project_symbolic(inferred))
     atoms.extend(project_digital(digital))
     phys = [dict(row) for row in (physical or []) if isinstance(row, dict)]
-    atoms.extend(project_physical(phys))
+    atoms.extend(project_physical(phys, now))
     extra = dict(extra or {})
     for name, source in extra.items():
         projector = _EXTRA.get(name)
@@ -246,10 +257,12 @@ def assemble_live(user_id: str) -> Monde:
     """Lecture Postgres/Neo4j + DigitalState. Réservé à l'appel explicite."""
     from core.relations_graph import get_full_graph
     from world.digital_state import build_digital_state
+    from world.physical_sensors import live_facts
 
     return assemble(
         graph=get_full_graph(user_id),
         digital=build_digital_state(user_id),
+        physical=live_facts(user_id),
     )
 
 
