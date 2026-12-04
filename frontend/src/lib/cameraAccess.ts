@@ -92,18 +92,32 @@ export function classifyCameraError(err: unknown): CameraAccessFailure {
   return { status: "error", message: message || "Erreur caméra" };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
+function withTimeout(
+  promise: Promise<MediaStream>,
+  ms: number,
+  label: string,
+): Promise<MediaStream> {
+  return new Promise<MediaStream>((resolve, reject) => {
+    let settled = false;
     const timer = window.setTimeout(() => {
+      settled = true;
       reject(new Error(label));
     }, ms);
     promise.then(
       (value) => {
         window.clearTimeout(timer);
+        if (settled) {
+          // Le délai a déjà répondu : la piste ne doit pas rester allumée.
+          value.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        settled = true;
         resolve(value);
       },
       (err: unknown) => {
         window.clearTimeout(timer);
+        if (settled) return;
+        settled = true;
         reject(err);
       },
     );

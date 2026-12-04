@@ -61,17 +61,20 @@ fn sindia_delete_mesh(id: String) -> Result<MeshMeta, String> {
 
 /// Sur Linux/WebKitGTK, getUserMedia échoue si le media stream n'est pas
 /// activé dans les réglages, et si la PermissionRequest n'est pas traitée.
-/// On n'accorde que la caméra et le micro — pas l'écran, pas la géoloc.
+/// On n'accorde que la caméra et le micro. Une demande d'écran seul n'est
+/// ni audio ni vidéo, donc elle est refusée (webkit2gtk 2.0.2 n'expose pas
+/// `is_for_display_device`).
 #[cfg(target_os = "linux")]
 fn allow_webview_media(window: &tauri::WebviewWindow) {
-    use glib::prelude::Cast;
+    // `glib` n'est pas une dépendance directe : on passe par le réexport du crate.
+    use webkit2gtk::glib::prelude::Cast;
     use webkit2gtk::{
         PermissionRequestExt, SettingsExt, UserMediaPermissionRequestExt, WebViewExt,
     };
 
     let result = window.with_webview(|webview| {
         let wv = webview.inner();
-        if let Some(settings) = WebViewExt::settings(wv) {
+        if let Some(settings) = wv.settings() {
             settings.set_enable_media(true);
             settings.set_enable_media_stream(true);
             settings.set_enable_mediasource(true);
@@ -84,10 +87,7 @@ fn allow_webview_media(window: &tauri::WebviewWindow) {
         wv.connect_permission_request(|_wv, request| {
             let allow = request
                 .dynamic_cast_ref::<webkit2gtk::UserMediaPermissionRequest>()
-                .is_some_and(|media| {
-                    let capture = media.is_for_video_device() || media.is_for_audio_device();
-                    capture && !media.is_for_display_device()
-                });
+                .is_some_and(|media| media.is_for_video_device() || media.is_for_audio_device());
             if allow {
                 request.allow();
             } else {

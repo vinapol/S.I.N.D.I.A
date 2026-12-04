@@ -679,7 +679,21 @@ def _resolve_image_bytes(
 
 _yolo_model = None
 _yolo_model_name: str | None = None
+# Ordre d'insertion = LRU (la plus ancienne en tête). Plafond pour ne pas
+# garder un DeepSORT par id client jamais revu.
+_DEEPSORT_MAX = 8
 _deepsort_trackers: dict[str, Any] = {}
+
+
+def _bind_deepsort(key: str, tracker: Any) -> Any:
+    """Mémorise un tracker et oublie les sessions les plus anciennes."""
+    _deepsort_trackers.pop(key, None)
+    _deepsort_trackers[key] = tracker
+    limit = max(1, int(_DEEPSORT_MAX))
+    while len(_deepsort_trackers) > limit:
+        oldest = next(iter(_deepsort_trackers))
+        _deepsort_trackers.pop(oldest, None)
+    return tracker
 
 
 def _get_yolo_model():
@@ -707,8 +721,9 @@ def _deepsort_enabled() -> bool:
 def _get_deepsort(session_key: str):
     """Un tracker DeepSORT par session Live (IDs stables entre frames)."""
     key = (session_key or "default").strip() or "default"
-    tr = _deepsort_trackers.get(key)
+    tr = _deepsort_trackers.pop(key, None)
     if tr is not None:
+        _deepsort_trackers[key] = tr
         return tr
     from deep_sort_realtime.deepsort_tracker import DeepSort
 
@@ -721,8 +736,7 @@ def _get_deepsort(session_key: str):
         bgr=False,
         embedder_gpu=False,
     )
-    _deepsort_trackers[key] = tr
-    return tr
+    return _bind_deepsort(key, tr)
 
 
 def _xyxy_to_norm(x1: float, y1: float, x2: float, y2: float, w: int, h: int) -> list[float] | None:
@@ -741,6 +755,7 @@ def _labels_from_yolo(
     image: bytes,
     *,
     session_key: str | None = None,
+    use_deepsort: bool = True,
 ) -> tuple[list[dict], str | None]:
     """YOLO (+ DeepSORT si activé) → labels FR + boxes 0–1 + deepsort_id."""
     if not image:
@@ -825,7 +840,7 @@ def _labels_from_yolo(
     warning: str | None = None
     raw: list[dict] = []
 
-    if _deepsort_enabled() and dets_ds:
+    if use_deepsort and _deepsort_enabled() and dets_ds:
         try:
             tracker = _get_deepsort(session_key or "default")
             tracks = tracker.update_tracks(dets_ds, frame=arr)
@@ -1195,6 +1210,7 @@ def _infer_labels(
     mime: str | None,
     priors: list[str] | None = None,
     session_key: str | None = None,
+    use_deepsort: bool = True,
 ) -> tuple[list[dict], list[dict], str, str | None]:
     """Choisit le backend : yolo → remote → ollama → (stub si auto/stub).
 
@@ -1212,7 +1228,9 @@ def _infer_labels(
     warning: str | None = None
 
     if want_yolo and image:
-        labels, err = _labels_from_yolo(image, session_key=session_key)
+        labels, err = _labels_from_yolo(
+            image, session_key=session_key, use_deepsort=use_deepsort
+        )
         if labels:
             mode = "yolo+deepsort" if any(
                 l.get("deepsort_id") is not None for l in labels
@@ -1621,8 +1639,12 @@ def detect_frame(
 
     Le stub « nom de fichier → bureau » est écarté : un suivi live ne doit
     pas inventer des objets quand aucun détecteur n'a répondu.
+
+    DeepSORT n'est pas utilisé ici : le WebSocket garde ses ids par IoU, et
+    un tracker par `session` client (jamais réutilisée) fuirait. `session_key`
+    est ignoré pour cette raison.
     """
-    del user_id
+    del user_id, session_key
     if not data:
         return {"ok": False, "labels": [], "mode": "empty", "warning": "frame vide", "spatial": []}
     labels, spatial, mode, warning = _infer_labels(
@@ -1630,7 +1652,8 @@ def detect_frame(
         filename="stream.jpg",
         mime="image/jpeg",
         priors=None,
-        session_key=session_key,
+        session_key=None,
+        use_deepsort=False,
     )
     if mode == "stub":
         return {

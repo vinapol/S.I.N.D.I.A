@@ -49,13 +49,22 @@ export default function VisionLiveScreen() {
   const [warning, setWarning] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const runRef = useRef(false);
-  const pendingRef = useRef<(() => void) | null>(null);
-  const sessionRef = useRef('');
+  const genRef = useRef(0);
+  const wsRef = useRef<WebSocket | null>(null);
+  const waitRef = useRef<((ok: boolean) => void) | null>(null);
 
   const stop = useCallback(() => {
+    genRef.current += 1;
     runRef.current = false;
-    pendingRef.current?.();
-    pendingRef.current = null;
+    waitRef.current?.(false);
+    waitRef.current = null;
+    const sock = wsRef.current;
+    wsRef.current = null;
+    try {
+      sock?.close();
+    } catch {
+      /* ignore */
+    }
     setOn(false);
     setConnecting(false);
   }, []);
@@ -64,23 +73,24 @@ export default function VisionLiveScreen() {
 
   const start = useCallback(async () => {
     if (runRef.current) return;
+    const gen = genRef.current + 1;
+    genRef.current = gen;
+    const alive = () => genRef.current === gen && runRef.current;
     setErr(null);
     setWarning(null);
     setConnecting(true);
     runRef.current = true;
     setOn(true);
-    let ws: WebSocket | null = null;
+    let mine: WebSocket | null = null;
     try {
-      ws = await openVisionLiveSocket();
-      if (!runRef.current) {
-        ws.close();
+      mine = await openVisionLiveSocket();
+      if (!alive()) {
+        mine.close();
         return;
       }
+      wsRef.current = mine;
       setConnecting(false);
-      if (!sessionRef.current) {
-        sessionRef.current = `live-${Date.now().toString(36)}`;
-      }
-      ws.onmessage = (ev) => {
+      mine.onmessage = (ev) => {
         try {
           const data = JSON.parse(String(ev.data)) as {
             ok?: boolean;
@@ -124,18 +134,24 @@ export default function VisionLiveScreen() {
         } catch {
           setErr('réponse vision illisible');
         } finally {
-          pendingRef.current?.();
-          pendingRef.current = null;
+          const finish = waitRef.current;
+          waitRef.current = null;
+          finish?.(true);
         }
       };
-      ws.onclose = () => {
+      mine.onclose = () => {
+        if (genRef.current !== gen) return;
         if (runRef.current) setErr('connexion vision coupée');
         runRef.current = false;
+        genRef.current += 1;
         setOn(false);
         setConnecting(false);
+        const finish = waitRef.current;
+        waitRef.current = null;
+        finish?.(false);
       };
 
-      while (runRef.current && ws.readyState === WebSocket.OPEN) {
+      while (alive() && mine.readyState === WebSocket.OPEN) {
         if (!readyRef.current || !cameraRef.current) {
           await new Promise((r) => setTimeout(r, 200));
           continue;
@@ -144,42 +160,42 @@ export default function VisionLiveScreen() {
           quality: 0.35,
           shutterSound: false,
         });
-        if (!shot?.uri || !runRef.current) break;
+        if (!shot?.uri || !alive()) break;
         const b64 = await readAsStringAsync(shot.uri, {
           encoding: EncodingType.Base64,
         });
         await deleteAsync(shot.uri, { idempotent: true }).catch(() => undefined);
-        if (!runRef.current || ws.readyState !== WebSocket.OPEN) break;
-        await new Promise<void>((resolve) => {
+        if (!alive() || mine.readyState !== WebSocket.OPEN) break;
+        const replied = await new Promise<boolean>((resolve) => {
           const timer = setTimeout(() => {
-            if (pendingRef.current) {
-              pendingRef.current = null;
-              resolve();
+            if (waitRef.current) {
+              waitRef.current = null;
+              resolve(false);
             }
-          }, 20_000);
-          pendingRef.current = () => {
+          }, 130_000);
+          waitRef.current = (ok: boolean) => {
             clearTimeout(timer);
-            resolve();
+            resolve(ok);
           };
-          ws?.send(
-            JSON.stringify({
-              type: 'frame',
-              jpeg_b64: b64,
-              session: sessionRef.current,
-            }),
-          );
+          mine?.send(JSON.stringify({ type: 'frame', jpeg_b64: b64 }));
         });
+        if (!replied || !alive()) break;
       }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'suivi live échoué');
+      if (alive()) {
+        setErr(e instanceof Error ? e.message : 'suivi live échoué');
+      }
     } finally {
-      runRef.current = false;
-      setOn(false);
-      setConnecting(false);
+      if (wsRef.current === mine) wsRef.current = null;
       try {
-        ws?.close();
+        mine?.close();
       } catch {
         /* ignore */
+      }
+      if (genRef.current === gen) {
+        runRef.current = false;
+        setOn(false);
+        setConnecting(false);
       }
     }
   }, []);
@@ -242,15 +258,12 @@ export default function VisionLiveScreen() {
         </Text>
         {err ? <Text style={styles.err}>{err}</Text> : null}
         <Pressable
-          style={[styles.primary, on && styles.stop]}
-          onPress={() => (on ? stop() : void start())}
-          disabled={connecting}
+          style={[styles.primary, (on || connecting) && styles.stop]}
+          onPress={() => (on || connecting ? stop() : void start())}
         >
-          {connecting ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.primaryText}>{on ? 'Stop' : 'Démarrer'}</Text>
-          )}
+          <Text style={styles.primaryText}>
+            {on || connecting ? 'Stop' : 'Démarrer'}
+          </Text>
         </Pressable>
       </View>
     </View>

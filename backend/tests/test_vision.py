@@ -194,6 +194,31 @@ def test_ollama_bare_bbox_kept(tmp_path, monkeypatch):
     assert out["labels"][0]["box"] == [0.1, 0.2, 0.5, 0.7]
 
 
+def test_detect_frame_does_not_request_deepsort(monkeypatch):
+    seen: dict = {}
+
+    def fake_infer(*_a, **kw):
+        seen.update(kw)
+        return [], [], "stub", None
+
+    monkeypatch.setattr(vision, "_infer_labels", fake_infer)
+    vision.detect_frame("moise", b"\xff\xd8x", session_key="live-abc")
+    assert seen["use_deepsort"] is False
+    assert seen["session_key"] is None
+
+
+def test_deepsort_cache_evicts_oldest(monkeypatch):
+    monkeypatch.setattr(vision, "_DEEPSORT_MAX", 2)
+    vision._deepsort_trackers.clear()
+    try:
+        vision._bind_deepsort("a", "ta")
+        vision._bind_deepsort("b", "tb")
+        vision._bind_deepsort("c", "tc")
+        assert list(vision._deepsort_trackers) == ["b", "c"]
+    finally:
+        vision._deepsort_trackers.clear()
+
+
 def test_detect_frame_skips_invented_stub(monkeypatch):
     monkeypatch.setattr(vision, "VISION_BACKEND", "stub")
     out = vision.detect_frame("moise", b"\xff\xd8fakejpeg")
