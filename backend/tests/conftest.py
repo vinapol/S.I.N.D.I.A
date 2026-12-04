@@ -217,6 +217,27 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         _install_neo4j_guard()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_web_search_runtime(monkeypatch):
+    """Pas de pause réelle ni d'état (cache, disjoncteur) entre les tests."""
+    monkeypatch.setenv("WEB_SEARCH_RETRY_BASE_S", "0")
+    monkeypatch.setenv("WEB_SEARCH_MIN_INTERVAL_S", "0")
+    monkeypatch.setenv("READ_PAGE_RETRY_BASE_S", "0")
+    try:
+        from tools.web_search import reset_runtime_state
+
+        reset_runtime_state()
+    except Exception:
+        pass
+    yield
+    try:
+        from tools.web_search import reset_runtime_state
+
+        reset_runtime_state()
+    except Exception:
+        pass
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     _ITEM.set(item)
     item._sindia_offline_hits = []

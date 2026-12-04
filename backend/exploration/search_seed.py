@@ -87,6 +87,16 @@ def collect_topics(state: dict, user_id: str = DEFAULT_USER_ID) -> list[str]:
 collect_sujets = collect_topics
 
 
+def _search_year() -> int:
+    """Année courante (horloge SINDIA_NOW), pas une année figée dans le code."""
+    try:
+        from core.horloge import maintenant
+
+        return int(maintenant().year)
+    except Exception:
+        return datetime.now().year
+
+
 def build_queries(
     sujets: list[str],
     *,
@@ -101,10 +111,11 @@ def build_queries(
     clean = [s for s in sujets if s and len(s) >= 2][:12]
     if not clean:
         clean = ["freelance prospection développement", "veille marché SI"]
+    year = _search_year()
     templates = (
         "{s} freelance France",
         "{s} prospection missions",
-        "actualité {s} 2026",
+        "actualité {s} " + str(year),
     )
     queries: list[str] = []
     for i, s in enumerate(clean):

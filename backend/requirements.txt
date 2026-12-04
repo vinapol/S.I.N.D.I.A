@@ -19,6 +19,8 @@ clingo>=5.7
 
 # Documents, web, système
 lxml>=5
+# Extraction du contenu principal (repli lxml si vide ou trop court).
+trafilatura>=2.0
 pypdf>=4
 psutil>=5.9
 numpy>=1.26

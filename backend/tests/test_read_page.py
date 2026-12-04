@@ -47,9 +47,138 @@ def test_read_page_cap_longueur():
     assert out["ok"] and out["chars"] == 120
 
 
+def _pdf_bytes(text: str) -> bytes:
+    from io import BytesIO
+
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawString(72, 720, text)
+    pdf.save()
+    return buf.getvalue()
+
+
+def test_read_page_pdf():
+    payload = _pdf_bytes("Bulletin Meteo France tempete sur la facade atlantique")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "SINDIA" not in request.headers.get("user-agent", "")
+        assert "Mozilla" in request.headers.get("user-agent", "")
+        return httpx.Response(
+            200,
+            content=payload,
+            headers={"content-type": "application/pdf"},
+        )
+
+    out = read_page("moise", "https://exemple.fr/bulletin.pdf", transport=_mock(handler))
+    assert out["ok"], out
+    assert out.get("extractor") == "pdf"
+    assert "Meteo" in out["data"][0]["text"]
+
+
+def test_read_page_pdf_trop_volumineux(monkeypatch):
+    monkeypatch.setenv("READ_PAGE_MAX_PDF_BYTES", "32")
+    payload = _pdf_bytes("Bulletin beaucoup trop long pour la limite")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=payload,
+            headers={"content-type": "application/pdf"},
+        )
+
+    out = read_page("moise", "https://exemple.fr/gros.pdf", transport=_mock(handler))
+    assert not out["ok"]
+    assert "volumineux" in out["error"]
+
+
+def test_trafilatura_primary(monkeypatch):
+    import trafilatura
+
+    monkeypatch.setattr(
+        trafilatura,
+        "extract",
+        lambda *a, **k: "Contenu principal extrait par trafilatura. " * 4,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            html="<html><body><p>BRUIT DE TETE inutile</p><p>pas ce texte</p></body></html>",
+            headers={"content-type": "text/html"},
+        )
+
+    out = read_page("moise", "https://exemple.fr/article", transport=_mock(handler))
+    assert out["ok"], out
+    assert out.get("extractor") == "trafilatura"
+    assert "trafilatura" in out["data"][0]["text"]
+    assert "BRUIT" not in out["data"][0]["text"]
+
+
+def test_trafilatura_fallback_lxml(monkeypatch):
+    import trafilatura
+
+    monkeypatch.setattr(trafilatura, "extract", lambda *a, **k: "")
+    html = """<html><head><title>Météo</title></head>
+    <body><nav>Menu lateral</nav>
+    <article><p>Vigilance orange vent violent sur la Bretagne ce soir.</p></article>
+    </body></html>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, html=html, headers={"content-type": "text/html"})
+
+    out = read_page("moise", "https://meteofrance.fr/vigilance", transport=_mock(handler))
+    assert out["ok"], out
+    assert out.get("extractor") == "lxml"
+    assert "Bretagne" in out["data"][0]["text"]
+    assert "lateral" not in out["data"][0]["text"].lower()
+
+
+def test_read_page_retries_503(monkeypatch):
+    monkeypatch.setattr("tools.web_read._sleep", lambda s: None)
+    hits = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits["n"] += 1
+        if hits["n"] == 1:
+            return httpx.Response(503, text="busy")
+        return httpx.Response(
+            200, html=_HTML, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    out = read_page("moise", "https://exemple.fr/article", transport=_mock(handler))
+    assert out["ok"], out
+    assert hits["n"] == 2
+
+
+def test_read_page_user_agent_configurable(monkeypatch):
+    monkeypatch.setenv("READ_PAGE_USER_AGENT", "NavigateurTest/9.0")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ua"] = request.headers.get("user-agent")
+        return httpx.Response(
+            200, html=_HTML, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    out = read_page("moise", "https://exemple.fr/article", transport=_mock(handler))
+    assert out["ok"]
+    assert seen["ua"] == "NavigateurTest/9.0"
+
+
+def test_pdf_url_planifiee(monkeypatch):
+    monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "1")
+    steps = plan_next(
+        "web_search",
+        {"ok": True, "data": [{"url": "https://exemple.fr/bulletin.pdf"}]},
+    )
+    assert steps and steps[0]["args"]["url"].endswith(".pdf")
+
+
 def test_read_page_url_invalide_et_binaire():
     assert not read_page("moise", "exemple.fr/article")["ok"]
-    assert not read_page("moise", "https://exemple.fr/doc.pdf")["ok"]
+    assert not read_page("moise", "https://exemple.fr/photo.png")["ok"]
     assert not read_page("moise", "")["ok"]
 
 

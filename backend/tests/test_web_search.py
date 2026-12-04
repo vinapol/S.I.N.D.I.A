@@ -131,7 +131,7 @@ def test_ddgs_tries_backends_until_hit(monkeypatch):
     calls: list[str] = []
 
     class FakeDDGS:
-        def text(self, query, max_results=5, backend=None):
+        def text(self, query, max_results=5, backend=None, **kwargs):
             calls.append(backend or "default")
             if backend == "yahoo":
                 raise RuntimeError("No results found.")
@@ -147,14 +147,16 @@ def test_ddgs_tries_backends_until_hit(monkeypatch):
 
     monkeypatch.setattr(ws, "DDGS", FakeDDGS)
     monkeypatch.setenv("WEB_SEARCH_DDGS_BACKENDS", "yahoo,bing")
+    monkeypatch.setenv("WEB_SEARCH_RETRIES", "1")
     rows = ws._search_ddgs("freelance France", 3)
-    assert calls == ["yahoo", "bing"]
+    # « No results found » est transitoire : un essai, puis le backend suivant.
+    assert calls == ["yahoo", "yahoo", "bing"]
     assert rows[0]["url"] == "https://example.com"
 
 
 def test_ddgs_no_results_is_soft_empty(monkeypatch):
     class FakeDDGS:
-        def text(self, query, max_results=5, backend=None):
+        def text(self, query, max_results=5, backend=None, **kwargs):
             raise RuntimeError("No results found.")
 
     monkeypatch.setattr(ws, "DDGS", FakeDDGS)

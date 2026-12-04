@@ -107,9 +107,19 @@ _EXTERNAL_INFO_RE = re.compile(
     r"\b(?:derni[eè]res?\s+news|actualit[ée]s?)\b"
     r")"
 )
+# Bloque la recherche web seulement pour les données locales de l'utilisateur.
+# « projet de loi », « facture électronique », « mémoire DDR » restent des
+# sujets web : le mot seul ne suffit plus.
 _SEARCH_LOCAL_BLOCK_RE = re.compile(
-    r"(?i)\b(?:drive|gmail|mail|agenda|rdv|fichier|facture|projet|graphe|"
-    r"m[eé]moire|souviens|rappelle[- ]moi)\b"
+    r"(?i)(?:"
+    r"\b(?:souviens(?:-toi)?|rappelle[- ]moi)\b"
+    r"|\b(?:mon|ma|mes|notre|nos|ton|ta|tes)\s+"
+    r"(?:drive|gmail|e?-?mails?|courriels?|agenda|rdv|rendez[- ]vous|"
+    r"fichiers?|dossiers?|factures?|projets?|graphes?|m[eé]moires?)\b"
+    r"|\b(?:dans|sur|du)\s+(?:le|la|mon|ma|mes|notre|nos)\s+"
+    r"(?:drive|gmail|agenda|graphe|m[eé]moire|fichiers?)\b"
+    r"|\bfichiers?\s+(?:local(?:aux)?|sur\s+(?:le\s+)?disque)\b"
+    r")"
 )
 
 
