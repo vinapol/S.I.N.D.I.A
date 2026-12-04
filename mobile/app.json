@@ -1,0 +1,73 @@
+{
+  "expo": {
+    "name": "SINDIA",
+    "slug": "sindia",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "sindia",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "SINDIA utilise la caméra pour observer l'environnement en direct.",
+        "NSMicrophoneUsageDescription": "SINDIA écoute ta voix pour discuter (STT).",
+        "NSPhotoLibraryUsageDescription": "SINDIA lit une photo pour en faire une observation.",
+        "NSMotionUsageDescription": "SINDIA lit l'accéléromètre / orientation pour la prédiction physique.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        },
+        "NSLocationWhenInUseUsageDescription": "SINDIA lit ta position (option) pour savoir si tu es à la maison. Les coordonnées ne sont pas gardées."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0E14",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES"
+      ],
+      "usesCleartextTraffic": true,
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SINDIA utilise la caméra pour observer l'environnement en direct.",
+          "microphonePermission": "SINDIA écoute ta voix pour discuter (STT).",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "SINDIA écoute ta voix pour discuter (STT).",
+          "recordAudioAndroid": true,
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SINDIA lit une photo pour en faire une observation.",
+          "cameraPermission": "SINDIA utilise la caméra pour observer l'environnement."
+        }
+      ],
+      "expo-asset"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
