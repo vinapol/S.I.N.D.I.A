@@ -555,6 +555,8 @@ CREATE TABLE IF NOT EXISTS monde_proposals (
     delete_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
     summary TEXT NOT NULL DEFAULT '',
     symbolic JSONB NOT NULL DEFAULT '{}'::jsonb,
+    execution JSONB NOT NULL DEFAULT '{}'::jsonb,
+    outcome JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TIMESTAMPTZ
 );

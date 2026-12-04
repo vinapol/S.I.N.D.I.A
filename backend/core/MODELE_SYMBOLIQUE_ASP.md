@@ -173,11 +173,28 @@ et `submit_action`. Si les préconditions ne tiennent pas, ou si le but ne
 se traduit pas, le scénario regex est enregistré comme avant. Rien n'est
 appliqué sans Approuver dans le popup.
 
-La file est la table `monde_proposals` (migration `0028`, aussi dans
-`schema.sql`, créée au premier usage). Sans Postgres, elle reste en
-mémoire : les tests hors-ligne passent, un redémarrage les oublie. Avec
-Postgres, une proposition `pending` survit au redémarrage et le popup la
-revoit.
+La file est la table `monde_proposals` (migration `0028`, colonnes
+d'exécution `0029`, aussi dans `schema.sql`). Sans Postgres, elle reste en
+mémoire. Avec Postgres, une proposition `pending` survit au redémarrage.
+
+## Exécuteurs
+
+`world/executors.py` est un registre (`preview` / `run` / `observe`,
+`register_executor` pour la suite, y compris le domaine physique).
+`run` n'est appelé qu'après Approuver. Le popup liste les pas concrets
+avant ça. Après coup, on relit l'état réel et on le compare aux atomes
+`add` (un plafond `70` sur cpu, ram ou mails se lit `≤`). Le monde reçoit
+la valeur observée, pas la valeur prédite. Le résultat
+(`success` / `partial` / `failed` / `model_only`) revient dans la réponse
+d'approbation et s'affiche dans le popup.
+
+| Action | Geste réel | Réversible | Sinon |
+|--------|------------|------------|--------|
+| `reduire_cpu` | `renice +5` sur le processus le plus CPU (pas pid 1, pas SINDIA) | oui, ancien nice noté | jamais de kill |
+| `reduire_ram` | `gc.collect()` dans le seul processus SINDIA | non | jamais de kill |
+| `traiter_mails` | label `SINDIA/Utile` sur les mails « utile » listés, ils restent en boîte | non (label) | pas d'archive, pas d'envoi |
+| `explorer_code` | `exploration.engine.start()` | `stop()` | aucun fichier supprimé |
+| `verifier_batterie` | rien | — | `model_only` : sysmon n'a pas de batterie |
 
 ## Ce qui reste
 
@@ -197,3 +214,12 @@ revoit.
   si le cache est déjà là. Faut-il une table durable pour ces décisions ?
 - `action_for_goal` ne couvre que cpu, ram, batterie, mail et code. Faut-il
   l'étendre au reste des scénarios regex ?
+- `reduire_ram` ne fait qu'un `gc.collect()` local : le plafond 70 échoue
+  presque toujours. Faut-il le laisser `model_only` tant qu'il n'y a pas de
+  geste sûr sur un autre processus ?
+- Le succès CPU est « observé ≤ 70 ». Un simple `renice +5` donne souvent
+  `partial`. Faut-il juger « a baissé » plutôt qu'un plafond fixe ?
+- Le label `SINDIA/Utile` n'est pas retiré automatiquement. Est-ce assez
+  réversible, ou le popup doit-il proposer le retrait ?
+- La batterie reste `model_only` : aucun capteur dans sysmon. Un domaine
+  physique branché plus tard via `register_executor` pourra la remplacer.

@@ -38,6 +38,8 @@ _ENSURE_SQL = (
         delete_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
         summary TEXT NOT NULL DEFAULT '',
         symbolic JSONB NOT NULL DEFAULT '{}'::jsonb,
+        execution JSONB NOT NULL DEFAULT '{}'::jsonb,
+        outcome JSONB,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         decided_at TIMESTAMPTZ
     )
@@ -45,6 +47,14 @@ _ENSURE_SQL = (
     """
     CREATE INDEX IF NOT EXISTS monde_proposals_user_statut_idx
         ON monde_proposals (user_id, statut, created_at)
+    """,
+    """
+    ALTER TABLE monde_proposals
+        ADD COLUMN IF NOT EXISTS execution JSONB NOT NULL DEFAULT '{}'::jsonb
+    """,
+    """
+    ALTER TABLE monde_proposals
+        ADD COLUMN IF NOT EXISTS outcome JSONB
     """,
 )
 
@@ -114,6 +124,8 @@ def _row_to_entry(row: dict) -> dict[str, Any]:
         "delete": _json_load(row.get("delete_effects"), []),
         "summary": row.get("summary") or "",
         "symbolic": _json_load(row.get("symbolic"), {}),
+        "execution": _json_load(row.get("execution"), {}),
+        "outcome": _json_load(row.get("outcome"), None),
         "created_at": _iso(row.get("created_at")) or "",
         "decided_at": _iso(row.get("decided_at")),
     }
@@ -156,16 +168,19 @@ def _persist(entry: dict[str, Any]) -> str:
             """
             INSERT INTO monde_proposals (
                 id, user_id, statut, name, preconditions, add_effects,
-                delete_effects, summary, symbolic, created_at, decided_at
+                delete_effects, summary, symbolic, execution, outcome,
+                created_at, decided_at
             )
             VALUES (
                 %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb,
-                %s, %s
+                %s::jsonb, %s::jsonb, %s, %s
             )
             ON CONFLICT (id) DO UPDATE SET
                 statut = EXCLUDED.statut,
                 decided_at = EXCLUDED.decided_at,
-                summary = EXCLUDED.summary
+                summary = EXCLUDED.summary,
+                execution = EXCLUDED.execution,
+                outcome = EXCLUDED.outcome
             """,
             (
                 entry["id"],
@@ -177,6 +192,10 @@ def _persist(entry: dict[str, Any]) -> str:
                 json.dumps(entry["delete"], ensure_ascii=False),
                 entry["summary"],
                 json.dumps(entry.get("symbolic") or {}, ensure_ascii=False),
+                json.dumps(entry.get("execution") or {}, ensure_ascii=False),
+                json.dumps(entry.get("outcome"), ensure_ascii=False)
+                if entry.get("outcome") is not None
+                else None,
                 entry["created_at"],
                 entry.get("decided_at"),
             ),
@@ -206,7 +225,8 @@ def _fetch(proposal_id: str) -> dict[str, Any] | None:
                 row = conn.execute(
                     """
                     SELECT id, user_id, statut, name, preconditions, add_effects,
-                           delete_effects, summary, symbolic, created_at, decided_at
+                           delete_effects, summary, symbolic, execution, outcome,
+                           created_at, decided_at
                     FROM monde_proposals WHERE id = %s
                     """,
                     (proposal_id,),
@@ -234,7 +254,8 @@ def _list_rows(user_id: str, statut: str) -> list[dict[str, Any]]:
                 rows = conn.execute(
                     """
                     SELECT id, user_id, statut, name, preconditions, add_effects,
-                           delete_effects, summary, symbolic, created_at, decided_at
+                           delete_effects, summary, symbolic, execution, outcome,
+                           created_at, decided_at
                     FROM monde_proposals
                     WHERE user_id = %s AND statut = %s
                     ORDER BY created_at
@@ -339,6 +360,8 @@ def _public(entry: dict[str, Any]) -> dict[str, Any]:
         "add": entry["add"],
         "delete": entry["delete"],
         "summary": entry["summary"],
+        "execution": entry.get("execution") or {},
+        "outcome": entry.get("outcome"),
         "created_at": entry["created_at"],
     }
 
@@ -464,6 +487,19 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
     pre = [atom_to_dict(a) for a in action.preconditions]
     add = [atom_to_dict(a) for a in action.add]
     delete = [atom_to_dict(a) for a in action.delete]
+    try:
+        from world.executors import preview_for
+
+        execution = preview_for(action.name, uid)
+    except Exception as exc:
+        execution = {
+            "executor": action.name,
+            "real": False,
+            "model_only": True,
+            "steps": [f"aperçu indisponible : {exc}"],
+            "targets": [],
+            "before": {},
+        }
     pid = uuid.uuid4().hex
     entry = {
         "id": pid,
@@ -473,7 +509,10 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
         "preconditions": pre,
         "add": add,
         "delete": delete,
-        "summary": _summary(action.name, pre, add, delete),
+        "summary": _summary(action.name, pre, add, delete)
+        + "\n\nCe qui sera fait\n"
+        + "\n".join(f"• {step}" for step in (execution.get("steps") or ["(rien)"])),
+        "execution": execution,
         "symbolic": {
             key: [list(row) for row in rows]
             for key, rows in monde.symbolic.items()
@@ -576,11 +615,15 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
                 "partial": results,
             }
         results.append(res)
+    real_exec = bool((entry.get("execution") or {}).get("executor"))
     for atom in entry["add"]:
         domain = str(atom.get("domain") or "")
         if domain == "physical":
             _physical.append({"user_id": user_id, "atom": atom, "at": _now()})
             results.append({"ok": True, "physical": True})
+            continue
+        if domain == "digital" and real_exec:
+            # La valeur prédite n'est pas écrite : on posera l'état observé.
             continue
         if domain == "digital":
             _apply_digital(user_id, atom)
@@ -600,14 +643,33 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
                 out["contradictions"] = res.get("contradictions")
             return out
         results.append(res)
+    outcome = None
+    if real_exec:
+        from world.executors import execute_and_verify
+
+        outcome = execute_and_verify(entry)
+        for observed in outcome.get("applied_observed") or []:
+            _apply_digital(
+                user_id,
+                {
+                    "domain": "digital",
+                    "pred": "slot",
+                    "args": [observed.get("slot")],
+                    "value": observed.get("value"),
+                },
+            )
+        entry["outcome"] = outcome
     entry["statut"] = "accepted"
     entry["decided_at"] = _now()
     entry["applied"] = results
     _history.append(dict(entry))
     _persist(entry)
-    return {
+    out = {
         "ok": True,
         "statut": "accepted",
         "proposal": _public(entry),
         "applied": results,
     }
+    if entry.get("outcome"):
+        out["outcome"] = entry["outcome"]
+    return out

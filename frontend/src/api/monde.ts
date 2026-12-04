@@ -19,6 +19,24 @@ export type MondeProposal = {
   delete: MondeAtom[];
   summary: string;
   created_at: string;
+  execution?: {
+    real?: boolean;
+    model_only?: boolean;
+    steps?: string[];
+    reversible?: boolean;
+  };
+  outcome?: {
+    status?: string;
+    real?: boolean;
+    notes?: string[];
+    checks?: Array<{
+      slot: string;
+      expected?: string | null;
+      observed?: string | null;
+      cmp?: string;
+      ok?: boolean;
+    }>;
+  } | null;
 };
 
 export async function listMondeProposals(
@@ -36,7 +54,7 @@ export async function decideMondeProposal(
   id: string,
   accept: boolean,
   userId = DEFAULT_USER_ID,
-): Promise<void> {
+): Promise<{ outcome?: MondeProposal["outcome"] }> {
   const verb = accept ? "accept" : "reject";
   const res = await fetch(
     `/world/monde/proposals/${encodeURIComponent(id)}/${verb}?user_id=${encodeURIComponent(userId)}`,
@@ -47,4 +65,5 @@ export async function decideMondeProposal(
   if (body && body.ok === false) {
     throw new Error(body.error || "décision refusée");
   }
+  return body;
 }
