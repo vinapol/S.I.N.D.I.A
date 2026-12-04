@@ -18,19 +18,29 @@ def test_chain_has_no_cycle():
     assert ("platon", "etre") in r["instances"]
 
 
-def test_subset_cycle_is_reported_and_closure_kept():
+def test_subset_cycle_is_an_equivalence_and_closure_kept():
     r = infer_all(subsets={("a", "b"), ("b", "a")}, instances={("x", "a")})
-    cycles = [i for i in r["inconsistencies"] if i["kind"] == "subset_cycle"]
-    assert cycles == [{"kind": "subset_cycle", "cycle": ["a", "b", "a"]}]
-    # la clôture reste calculée (non cassant) : le cycle est visible, pas rejeté
+    assert r["inconsistencies"] == []
+    assert r["equivalences"] == [{"sets": ["a", "b"]}]
+    # la clôture reste calculée : A ≡ B, ce n'est pas une erreur
     assert ("a", "b") in r["subsets"] and ("b", "a") in r["subsets"]
     assert ("x", "b") in r["instances"]
     assert ("x", "a") in r["instances"]
 
 
-def test_self_subset_is_a_cycle():
+def test_three_cycle_is_one_equivalence_class():
+    r = infer_all(
+        subsets={("a", "b"), ("b", "c"), ("c", "a")},
+        instances=set(),
+    )
+    assert r["inconsistencies"] == []
+    assert r["equivalences"] == [{"sets": ["a", "b", "c"]}]
+
+
+def test_self_subset_is_a_trivial_equivalence():
     r = infer_all(subsets={("a", "a")}, instances=set())
-    assert {"kind": "subset_cycle", "cycle": ["a", "a"]} in r["inconsistencies"]
+    assert r["inconsistencies"] == []
+    assert r["equivalences"] == [{"sets": ["a"]}]
 
 
 def test_membership_contradiction_is_reported():

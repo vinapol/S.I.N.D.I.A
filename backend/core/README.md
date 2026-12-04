@@ -83,9 +83,11 @@ Le moteur par défaut est Python (`infer_all`). `INFER_BACKEND=clingo` compile
 le même graphe vers un programme ASP (clingo) : même clôture, plus des règles
 à variables et des contraintes d'intégrité. Voir `MODELE_SYMBOLIQUE_ASP.md`.
 
-Un cycle ⊆ ou un atome à la fois ∈ et ∉ n'est pas effacé en silence : la clé
-`inconsistencies` le signale (HITL). La négation explicite reste prioritaire
-dans les ensembles dérivés, comme une exception.
+Un atome à la fois ∈ et ∉ (y compris par inclusion) est une contradiction :
+l'écriture `assert_*` la refuse, la lecture la laisse dans `inconsistencies`.
+Un cycle ⊆ est une équivalence (`equivalences`, A ≡ B), pas une erreur.
+La négation explicite reste prioritaire dans les ensembles dérivés, comme
+une exception. Le graphe et `DigitalState` se projettent dans `world/monde.py`.
 
 Code : `infer.py`, `infer_close.py`, `infer_ops.py`, `infer_pairs.py`,
 `infer_rules.py`, `asp_backend.py`, `inconsistencies.py`, `sets.py`.
@@ -141,5 +143,6 @@ print(infer_all({('humain','mortel')}, {('platon','humain')})['instances'])
 | `route_task.py` | Routage intent → tool + check ⊆ |
 | `infer.py` | Moteur ∈ / ⊆ / opérations / règles (`infer_all`) |
 | `asp_backend.py` | Même clôture via clingo + règles à variables |
-| `inconsistencies.py` | Cycles ⊆ et contradictions ∈/∉, ⊆/⊄ |
+| `inconsistencies.py` | Contradictions ∈/∉, ⊆/⊄, et équivalences ⊆ |
+| `write_guard.py` | Refus d'une écriture contradictoire |
 | `MODELE_SYMBOLIQUE_ASP.md` | Note de conception : ASP, actions, monde unique |

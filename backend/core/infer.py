@@ -14,7 +14,7 @@ from core.infer_close import close_instances, close_subsets
 from core.infer_ops import apply_set_ops
 from core.infer_pairs import derive_pairs
 from core.infer_rules import apply_rules
-from core.inconsistencies import detect_inconsistencies
+from core.inconsistencies import detect_equivalences, detect_inconsistencies
 
 
 def infer(
@@ -88,6 +88,7 @@ def _infer_python(
         "inconsistencies": detect_inconsistencies(
             subsets, neg_sub, neg_inst, pre_filter
         ),
+        "equivalences": detect_equivalences(subsets),
     }
 
 
@@ -106,9 +107,10 @@ def infer_all(
 ) -> dict:
     """Clôture ∈ / ⊆ / opérations / relations / règles.
 
-    ``inconsistencies`` liste les cycles ⊆ et les contradictions ∈/∉ ou ⊆/⊄
-    (la clôture est quand même calculée : la négation explicite retire
-    l'atome des ensembles dérivés, le conflit reste visible).
+    ``inconsistencies`` liste les contradictions ∈/∉ ou ⊆/⊄ (la clôture est
+    quand même calculée : la négation explicite retire l'atome des ensembles
+    dérivés). ``equivalences`` liste les cycles ⊆ comme A ≡ B, sans les
+    compter comme des incohérences.
 
     ``var_rules`` et ``constraints`` ne sont appliqués que si le backend
     est clingo. Sinon une incohérence ``asp_required`` est ajoutée.

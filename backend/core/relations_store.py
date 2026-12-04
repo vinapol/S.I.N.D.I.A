@@ -30,15 +30,27 @@ def norm_symbol(s: str) -> str:
 
 
 
-def add_subset(user_id: str, child: str, parent: str) -> dict:
-    if vers_neo4j():
-        from graph.neo4j_store import add_subset as _neo
-        return _neo(user_id, child, parent)
+def _refuse(user_id: str, change: tuple) -> dict | None:
+    """None si l'écriture peut avoir lieu. Dict HITL si contradiction."""
+    from core.write_guard import guard_user_write
 
+    try:
+        return guard_user_write(user_id, change)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def add_subset(user_id: str, child: str, parent: str) -> dict:
     """child ⊆ parent"""
     child, parent = norm_symbol(child), norm_symbol(parent)
     if not child or not parent:
         return {"ok": False, "error": "child et parent requis"}
+    refused = _refuse(user_id, ("subset", child, parent))
+    if refused:
+        return refused
+    if vers_neo4j():
+        from graph.neo4j_store import add_subset as _neo
+        return _neo(user_id, child, parent)
 
     conn = get_connection()
     try:
@@ -82,6 +94,13 @@ def add_instance(
     media_uri: str | None = None,
     obs_id: str | None = None,
 ) -> dict:
+    """element ∈ set_name"""
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    if not element or not set_name:
+        return {"ok": False, "error": "element et set_name requis"}
+    refused = _refuse(user_id, ("instance", element, set_name))
+    if refused:
+        return refused
     if vers_neo4j():
         from graph.neo4j_store import add_instance as _neo
         return _neo(
@@ -93,10 +112,6 @@ def add_instance(
             obs_id=obs_id,
         )
 
-    """element ∈ set_name"""
-    element, set_name = norm_symbol(element), norm_symbol(set_name)
-    if not element or not set_name:
-        return {"ok": False, "error": "element et set_name requis"}
     p = _clamp_poids(poids if poids is not None else _POIDS_DEFAULT)
     media = (media_uri or "").strip() or None
     obs = (obs_id or "").strip() or None
@@ -138,14 +153,16 @@ def bump_instance(
     delta: float,
 ) -> dict:
     """Ajuste le poids de element ∈ set_name ; crée l'arête si absente."""
-    if vers_neo4j():
-        from graph.neo4j_store import bump_instance as _neo
-        return _neo(user_id, element, set_name, delta)
-
     element, set_name = norm_symbol(element), norm_symbol(set_name)
     if not element or not set_name:
         return {"ok": False, "error": "element et set_name requis"}
+    refused = _refuse(user_id, ("instance", element, set_name))
+    if refused:
+        return refused
     d = float(delta)
+    if vers_neo4j():
+        from graph.neo4j_store import bump_instance as _neo
+        return _neo(user_id, element, set_name, d)
     conn = get_connection()
     try:
         row = conn.execute(
@@ -218,10 +235,6 @@ def get_instance_poids(
 def add_rule(
     user_id: str, condition: str, conclusion: str, exception: str = ""
 ) -> dict:
-    if vers_neo4j():
-        from graph.neo4j_store import add_rule as _neo
-        return _neo(user_id, condition, conclusion, exception)
-
     """Règle si/alors : x ∈ condition ⇒ x ∈ conclusion (sauf x ∈ exception)."""
     condition = norm_symbol(condition)
     conclusion = norm_symbol(conclusion)
@@ -230,6 +243,12 @@ def add_rule(
         return {"ok": False, "error": "condition et conclusion requises"}
     if condition == conclusion:
         return {"ok": False, "error": "règle triviale (condition = conclusion)"}
+    refused = _refuse(user_id, ("rule", condition, conclusion, exception))
+    if refused:
+        return refused
+    if vers_neo4j():
+        from graph.neo4j_store import add_rule as _neo
+        return _neo(user_id, condition, conclusion, exception)
 
     conn = get_connection()
     try:
@@ -260,15 +279,17 @@ _NEG_KINDS = frozenset({"not_instance", "not_subset"})
 
 
 def add_negative(user_id: str, kind: str, left_el: str, right_el: str) -> dict:
-    if vers_neo4j():
-        from graph.neo4j_store import add_negative as _neo
-        return _neo(user_id, kind, left_el, right_el)
-
     """Négation explicite : x ∉ A (not_instance) ou A ⊄ B (not_subset)."""
     kind = (kind or "").strip().casefold()
     left_el, right_el = norm_symbol(left_el), norm_symbol(right_el)
     if kind not in _NEG_KINDS or not left_el or not right_el:
         return {"ok": False, "error": "kind ∈ {not_instance, not_subset} + 2 symboles requis"}
+    refused = _refuse(user_id, ("negative", kind, left_el, right_el))
+    if refused:
+        return refused
+    if vers_neo4j():
+        from graph.neo4j_store import add_negative as _neo
+        return _neo(user_id, kind, left_el, right_el)
 
     conn = get_connection()
     try:

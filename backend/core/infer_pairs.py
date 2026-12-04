@@ -29,7 +29,9 @@ def derive_pairs(
             if parsed:
                 out.add((result, parsed[0], parsed[1]))
 
-    for name, domain, codomain in decls:
+    # Même ordre que le backend clingo (sorted) : le chaînage entre
+    # déclarations devient reproductible.
+    for name, domain, codomain in sorted(decls):
         prod = f"{domain}×{codomain}"
         for rel, a, b in list(out):
             if rel != name:
