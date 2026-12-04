@@ -105,3 +105,12 @@ make mobile       # mobile-env puis expo start --lan
 | Émulateur Android | `http://10.0.2.2:8000` (alias localhost du PC) |
 
 Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`. Backend joignable en `0.0.0.0:8000` pour le LAN.
+
+---
+
+## Documentation
+
+S.I.N.D.I.A est aujourd'hui **cliente** MCP (`backend/tools/mcp_client.py`, routes `/mcp/servers`).
+La note [docs/mcp.md](docs/mcp.md) décrit comment elle pourrait exposer un **serveur** MCP,
+adaptateur mince sur l'API actuelle, pour que des assistants externes (JARVIS, FRIDAY, EDITH, Ultron)
+lisent la mémoire et le monde, et proposent une action que l'humain valide. Ce serveur n'est pas implémenté.
