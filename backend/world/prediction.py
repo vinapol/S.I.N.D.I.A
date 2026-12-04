@@ -20,26 +20,13 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from world.action_models import CATALOG, catalog_priors
 from world.monde import Action, Atom, Monde, imagine
 
 VERSION = 1
 
-# Fiabilité a priori de chaque exécuteur réel (aucune donnée encore).
-EXECUTOR_PRIORS: dict[str, float] = {
-    "ajouter_fait": 0.9,
-    "corriger_fait": 0.85,
-    "verifier_fait": 0.7,
-    "classer_mails": 0.6,
-    "archiver_mails": 0.85,
-    "etiqueter_mails": 0.8,
-    "creer_note": 0.95,
-    "deplacer_fichier": 0.9,
-    "resumer_document": 0.75,
-    "creer_rappel": 0.85,
-    "supprimer_rappel": 0.85,
-    "explorer_code": 0.8,
-    "lancer_tests": 0.7,
-}
+# Source unique : catalogue ``action_models`` (mêmes valeurs qu'avant).
+EXECUTOR_PRIORS: dict[str, float] = catalog_priors()
 DEFAULT_PRIOR = 0.6
 # Nombre (décru) d'essais à partir duquel les statistiques remplacent le prior.
 STATS_MIN_N = 5.0
@@ -48,14 +35,12 @@ MODEL_ONLY_PRIOR = 0.5
 DERIVED_FACTOR = 0.95
 MAX_DERIVED = 50
 
-# Horizon (secondes) au-delà duquel la prédiction n'est plus comparable.
-HORIZON_S: dict[str, int] = {
-    "lancer_tests": 300,
-    "explorer_code": 600,
-    "verifier_fait": 60,
-    "resumer_document": 120,
-}
 DEFAULT_HORIZON_S = 60
+# Mêmes clés qu'avant (y compris verifier_fait = 60 s).
+HORIZON_S: dict[str, int] = {
+    name: CATALOG[name].horizon_s
+    for name in ("lancer_tests", "explorer_code", "verifier_fait", "resumer_document")
+}
 
 MACHINE_ACTIONS = frozenset(
     {"reduire_cpu", "reduire_ram", "verifier_batterie", "traiter_mails"}
@@ -195,6 +180,25 @@ def predict(
 
     n_direct = len(expected_add) + len(action.delete)
     p_success = (base * (0.98 ** max(0, n_direct - 1)) if n_direct else base) * exec_rel
+    before_atoms = [*action.preconditions, *action.add, *action.delete]
+    # Slots des tunables (même inactifs) : valeur au moment de la décision.
+    try:
+        from world.action_models import get_model
+
+        model = get_model(action.name)
+        if model is not None:
+            seen_slots = {
+                a.args[0]
+                for a in before_atoms
+                if a.domain == "digital" and a.pred == "slot" and a.args
+            }
+            for tunable in model.tunables:
+                if tunable.slot in seen_slots:
+                    continue
+                before_atoms.append(Atom("digital", "slot", (tunable.slot,)))
+                seen_slots.add(tunable.slot)
+    except Exception:
+        pass
     return {
         "version": VERSION,
         "action": action.name,
@@ -211,7 +215,7 @@ def predict(
         "expected_add": expected_add,
         "expected_derived": derived,
         "expected_remove": expected_remove,
-        "before": _before(monde, [*action.preconditions, *action.add, *action.delete]),
+        "before": _before(monde, before_atoms),
         "notes": notes,
     }
 

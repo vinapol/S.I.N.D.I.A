@@ -100,9 +100,20 @@
 }
 
 .monde-predict,
-.monde-compare {
+.monde-compare,
+.monde-threshold {
   border-left: 2px solid var(--line, #345);
   padding-left: 0.6rem;
+}
+
+.monde-threshold {
+  border-left-color: #3d6b8a;
+  margin-bottom: 0.55rem;
+}
+
+.monde-threshold p {
+  margin: 0.25rem 0;
+  font-size: 0.88rem;
 }
 
 .monde-compare[data-class="confirmed"] {

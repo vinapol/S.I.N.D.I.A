@@ -307,3 +307,19 @@ def _monde_action_stats_in_memory():
     yield
     stats.clear_memory()
     stats.set_stats_backend(previous)
+
+
+@pytest.fixture(autouse=True)
+def _monde_threshold_learning_in_memory():
+    """Essais et paramètres de seuil : mémoire uniquement, vidée entre tests."""
+    try:
+        import world.threshold_learning as thr
+    except Exception:
+        yield
+        return
+    previous = thr.backend()
+    thr.set_backend("memory")
+    thr.clear_memory()
+    yield
+    thr.clear_memory()
+    thr.set_backend(previous)

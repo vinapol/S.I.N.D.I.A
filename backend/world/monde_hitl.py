@@ -341,6 +341,8 @@ def describe_atom(raw: dict[str, Any]) -> str:
         text = f"événement {args[0]}"
     elif pred == "report" and args:
         text = f"rapport {args[0]}"
+    elif pred == "threshold" and len(args) >= 2:
+        text = f"seuil {args[0]}.{args[1]}"
     else:
         text = f"{pred}({', '.join(args)})" if args else pred
     cmp = raw.get("cmp")
@@ -496,6 +498,47 @@ def _commit(user_id: str, atom: dict[str, Any], *, remove: bool, writers: dict[s
     return {"ok": False, "error": f"écriture inconnue : {kind}"}
 
 
+def _reject_threshold(user_id: str, entry: dict[str, Any]) -> None:
+    """Refus d'``ajuster_seuil`` : préférence seule, valeur active inchangée."""
+    try:
+        from world.threshold_learning import reject_param
+    except Exception:
+        return
+    detail = (entry.get("execution") or {}).get("threshold") or {}
+    payload = (entry.get("execution") or {}).get("payload") or {}
+    action = str(detail.get("action") or payload.get("action") or "")
+    tunable_key = str(
+        detail.get("tunable_key") or payload.get("tunable") or payload.get("tunable_key") or ""
+    )
+    slot = str(detail.get("slot") or payload.get("slot") or "")
+    cmp = str(detail.get("cmp") or payload.get("cmp") or "lt")
+    raw = detail.get("new", payload.get("new"))
+    if not action or not tunable_key or raw is None:
+        for atom in entry.get("add") or []:
+            if str(atom.get("pred") or "") != "threshold":
+                continue
+            args = [str(a) for a in (atom.get("args") or [])]
+            if len(args) >= 2:
+                action, tunable_key = args[0], args[1]
+                cmp = str(atom.get("cmp") or cmp)
+                raw = atom.get("value")
+            break
+    if not action or not tunable_key or raw is None:
+        return
+    try:
+        reject_param(
+            user_id,
+            action,
+            tunable_key,
+            slot=slot,
+            cmp=cmp,
+            value=float(raw),
+            source_proposal_id=str(entry.get("id") or "") or None,
+        )
+    except Exception:
+        return
+
+
 def _prediction_text(prediction: dict | None) -> str:
     if not prediction:
         return ""
@@ -514,14 +557,39 @@ def _stats_for(user_id: str, name: str, execution: dict | None) -> dict | None:
         return None
 
 
-def _learn(user_id: str, name: str, *, accepted: bool, outcome: dict | None = None) -> None:
-    """Statistiques : préférence (Approuver/Refuser) et, si exécuté, modèle + exécution."""
+def _learn(
+    user_id: str,
+    name: str,
+    *,
+    accepted: bool,
+    outcome: dict | None = None,
+    prediction: dict | None = None,
+) -> None:
+    """Statistiques : préférence (Approuver/Refuser) et, si exécuté, modèle + exécution.
+
+    Puis apprentissage de seuils (jamais bloquant ; jamais sur ``ajuster_seuil``).
+    """
     try:
         from world.action_stats import record_decision, record_outcome
 
         record_decision(user_id, name, accepted=accepted)
         if accepted and outcome:
             record_outcome(user_id, name, outcome)
+    except Exception:
+        pass
+    if name == "ajuster_seuil":
+        return
+    if not (accepted and outcome):
+        return
+    try:
+        from world.threshold_learning import maybe_propose_thresholds
+
+        maybe_propose_thresholds(
+            user_id,
+            name,
+            outcome=outcome,
+            prediction=prediction,
+        )
     except Exception:
         return
 
@@ -632,9 +700,11 @@ def decide_proposal(
     if not accept:
         entry["statut"] = "rejected"
         entry["decided_at"] = _now()
+        if entry.get("name") == "ajuster_seuil":
+            _reject_threshold(uid, entry)
         _history.append(dict(entry))
         _persist(entry)
-        _learn(uid, entry["name"], accepted=False)
+        _learn(uid, entry["name"], accepted=False, prediction=entry.get("prediction"))
         return {"ok": True, "statut": "rejected", "proposal": _public(entry)}
 
     graph = _sets(entry.get("symbolic"))
@@ -772,7 +842,13 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     entry["statut"] = "accepted"
     entry["decided_at"] = _now()
     entry["applied"] = results
-    _learn(user_id, entry["name"], accepted=True, outcome=outcome)
+    _learn(
+        user_id,
+        entry["name"],
+        accepted=True,
+        outcome=outcome,
+        prediction=entry.get("prediction"),
+    )
     _history.append(dict(entry))
     _persist(entry)
     out = {

@@ -4,10 +4,78 @@ import {
   listMondeProposals,
   type MondeAtom,
   type MondeProposal,
+  type MondeThresholdDetail,
 } from "../../api/monde";
 import "./MondeProposalModal.css";
 
 type Props = { userId: string };
+
+const CMP_FR: Record<string, string> = {
+  lt: "<",
+  le: "≤",
+  gt: ">",
+  ge: "≥",
+  eq: "=",
+  ne: "≠",
+};
+
+const SLOT_FR: Record<string, string> = {
+  "machine.ram_pct": "RAM utilisée",
+  "machine.cpu_pct": "CPU",
+  "mail.pending_total": "mails en attente",
+};
+
+function thresholdOf(proposal: MondeProposal): MondeThresholdDetail | null {
+  const fromExec = proposal.execution?.threshold;
+  if (fromExec && (fromExec.action || fromExec.new != null)) return fromExec;
+  const payload = proposal.execution?.payload;
+  if (payload && (payload.action || payload.new != null)) {
+    return {
+      action: payload.action,
+      tunable_key: payload.tunable_key ?? payload.tunable,
+      slot: payload.slot,
+      cmp: payload.cmp,
+      old: payload.old,
+      new: payload.new,
+      n_ok_side: payload.n_ok_side,
+      k_ok_side: payload.k_ok_side,
+      n_other: payload.n_other,
+      k_other: payload.k_other,
+      n_trials: payload.n_trials,
+      unit_fr: payload.unit_fr,
+    };
+  }
+  const atom = proposal.add.find((a) => a.pred === "threshold");
+  if (!atom || atom.args.length < 2) return null;
+  return {
+    action: atom.args[0],
+    tunable_key: atom.args[1],
+    cmp: atom.cmp ?? undefined,
+    new: atom.value != null ? Number(atom.value) : null,
+  };
+}
+
+function fmtCount(n: number | null | undefined): string {
+  if (typeof n !== "number") return "—";
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function sideRate(
+  k: number | null | undefined,
+  n: number | null | undefined,
+): string {
+  if (typeof k !== "number" || typeof n !== "number" || n <= 0) return "—";
+  return `${Math.round((100 * k) / n)} % (${fmtCount(k)}/${fmtCount(n)})`;
+}
+
+function thresholdCondition(thr: MondeThresholdDetail): string {
+  const slot = thr.slot ? SLOT_FR[thr.slot] ?? thr.slot : "slot";
+  const op = CMP_FR[thr.cmp ?? "lt"] ?? thr.cmp ?? "<";
+  const unit = thr.unit_fr ? ` ${thr.unit_fr}` : "";
+  const old = thr.old == null ? "∅" : `${thr.old}${unit}`;
+  const next = thr.new == null ? "?" : `${thr.new}${unit}`;
+  return `${thr.action ?? "action"} si ${slot} ${op} ${old} → ${op} ${next}`;
+}
 
 function line(atom: MondeAtom, sign: string): string {
   const args = atom.args.join(", ");
@@ -125,6 +193,9 @@ export function MondeProposalModal({ userId }: Props) {
           : report.status === "model_only"
             ? "Modèle seulement"
             : "Échec";
+    const thresholdCheck = (report.checks ?? []).find((c) =>
+      (c.slot ?? "").startsWith("threshold:"),
+    );
     return (
       <div className="monde-backdrop" role="presentation">
         <div className="monde-dialog" role="alertdialog" aria-label="Résultat de l'action">
@@ -135,6 +206,14 @@ export function MondeProposalModal({ userId }: Props) {
               ? "Aucune commande n'a été lancée sur la machine."
               : "Le monde retient l'état observé, pas la valeur prédite."}
           </p>
+          {thresholdCheck ? (
+            <section className="monde-threshold">
+              <h3>Seuil appliqué</h3>
+              <p>
+                {thresholdCheck.slot} = {thresholdCheck.observed ?? thresholdCheck.expected ?? "—"}
+              </p>
+            </section>
+          ) : null}
           {report.comparison ? (
             <section className="monde-compare" data-class={report.comparison.class}>
               <h3>Prédiction vs réalité</h3>
@@ -190,6 +269,8 @@ export function MondeProposalModal({ userId }: Props) {
 
   if (!current) return null;
 
+  const threshold = current.name === "ajuster_seuil" ? thresholdOf(current) : null;
+
   return (
     <div className="monde-backdrop" role="presentation">
       <div
@@ -208,6 +289,28 @@ export function MondeProposalModal({ userId }: Props) {
             ? "Modèle seulement : aucune commande machine."
             : "Rien n'est lancé tant que vous n'avez pas approuvé."}
         </p>
+        {threshold ? (
+          <section className="monde-threshold">
+            <h3>Proposition de seuil</h3>
+            <p>
+              <strong>Action :</strong> {threshold.action ?? "—"}
+            </p>
+            <p>{thresholdCondition(threshold)}</p>
+            <ul>
+              <li>
+                Côté condition : {sideRate(threshold.k_ok_side, threshold.n_ok_side)}
+              </li>
+              <li>
+                Autre côté : {sideRate(threshold.k_other, threshold.n_other)}
+              </li>
+              <li>Essais : {fmtCount(threshold.n_trials)}</li>
+            </ul>
+            <p className="monde-muted">
+              Modèle seulement : aucune commande n&apos;est lancée, seule la
+              condition de l&apos;action change.
+            </p>
+          </section>
+        ) : null}
         <section>
           <h3>Ce qui sera fait</h3>
           <ul>

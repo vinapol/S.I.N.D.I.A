@@ -61,6 +61,21 @@ export type MondeComparison = {
   predicted?: boolean;
 };
 
+export type MondeThresholdDetail = {
+  action?: string;
+  tunable_key?: string;
+  slot?: string;
+  cmp?: string;
+  old?: number | null;
+  new?: number | null;
+  n_ok_side?: number | null;
+  k_ok_side?: number | null;
+  n_other?: number | null;
+  k_other?: number | null;
+  n_trials?: number | null;
+  unit_fr?: string;
+};
+
 export type MondeProposal = {
   id: string;
   user_id: string;
@@ -77,6 +92,10 @@ export type MondeProposal = {
     model_only?: boolean;
     steps?: string[];
     reversible?: boolean;
+    threshold?: MondeThresholdDetail;
+    payload?: MondeThresholdDetail & {
+      tunable?: string;
+    };
   };
   outcome?: {
     status?: string;
@@ -95,6 +114,27 @@ export type MondeProposal = {
     }>;
     comparison?: MondeComparison;
   } | null;
+};
+
+export type MondeActionModel = {
+  name: string;
+  executor: string;
+  prior: number;
+  horizon_s: number;
+  tunables: Array<{
+    key: string;
+    slot: string;
+    slot_fr?: string;
+    cmp: string;
+    cmp_symbol?: string;
+    default: number | null;
+    min_value: number;
+    max_value: number;
+    unit_fr: string;
+    active?: { value: number; since: number; source_proposal_id?: string | null } | null;
+    rejected?: { value: number; since: number } | null;
+    trials?: { n_trials?: number; k_ok?: number; raw?: number };
+  }>;
 };
 
 export async function listMondeProposals(
@@ -124,4 +164,15 @@ export async function decideMondeProposal(
     throw new Error(body.error || "décision refusée");
   }
   return body;
+}
+
+export async function listMondeModels(
+  userId = DEFAULT_USER_ID,
+): Promise<MondeActionModel[]> {
+  const res = await fetch(
+    `/world/monde/models?user_id=${encodeURIComponent(userId)}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body = await res.json();
+  return Array.isArray(body.models) ? body.models : [];
 }
