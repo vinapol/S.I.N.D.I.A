@@ -156,30 +156,37 @@ export default function VisionLiveScreen() {
           await new Promise((r) => setTimeout(r, 200));
           continue;
         }
-        const shot = await cameraRef.current.takePictureAsync({
-          quality: 0.35,
-          shutterSound: false,
-        });
-        if (!shot?.uri || !alive()) break;
-        const b64 = await readAsStringAsync(shot.uri, {
-          encoding: EncodingType.Base64,
-        });
-        await deleteAsync(shot.uri, { idempotent: true }).catch(() => undefined);
-        if (!alive() || mine.readyState !== WebSocket.OPEN) break;
-        const replied = await new Promise<boolean>((resolve) => {
-          const timer = setTimeout(() => {
-            if (waitRef.current) {
-              waitRef.current = null;
-              resolve(false);
-            }
-          }, 130_000);
-          waitRef.current = (ok: boolean) => {
-            clearTimeout(timer);
-            resolve(ok);
-          };
-          mine?.send(JSON.stringify({ type: 'frame', jpeg_b64: b64 }));
-        });
-        if (!replied || !alive()) break;
+        let shotUri: string | undefined;
+        try {
+          const shot = await cameraRef.current.takePictureAsync({
+            quality: 0.35,
+            shutterSound: false,
+          });
+          shotUri = shot?.uri;
+          if (!shotUri || !alive()) break;
+          const b64 = await readAsStringAsync(shotUri, {
+            encoding: EncodingType.Base64,
+          });
+          if (!alive() || mine.readyState !== WebSocket.OPEN) break;
+          const replied = await new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => {
+              if (waitRef.current) {
+                waitRef.current = null;
+                resolve(false);
+              }
+            }, 130_000);
+            waitRef.current = (ok: boolean) => {
+              clearTimeout(timer);
+              resolve(ok);
+            };
+            mine?.send(JSON.stringify({ type: 'frame', jpeg_b64: b64 }));
+          });
+          if (!replied || !alive()) break;
+        } finally {
+          if (shotUri) {
+            await deleteAsync(shotUri, { idempotent: true }).catch(() => undefined);
+          }
+        }
       }
     } catch (e) {
       if (alive()) {
