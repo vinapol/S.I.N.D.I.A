@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from input.models import client_for
 from input.persona import PERSONA_PROMPT
 
 NARRATE_SYSTEM = """
@@ -236,6 +237,24 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         "list_structured_templates",
         "save_document_text",
         "research_and_document",
+        "revise_structured_document",
+        "secrets_checklist",
+        "backup_sindia_data",
+        "set_day_goal",
+        "increment_day_goal",
+        "day_goal_status",
+        "list_day_opportunities",
+        "pause_day_goal",
+        "resume_day_goal",
+        "decide_next",
+        "decide_status",
+        "agent_tick",
+        "agent_status",
+        "agent_enable",
+        "propose_code_forge_plan",
+        "write_code_plan",
+        "scaffold_user_tool",
+        "reload_user_tools",
     }:
         ready = result.get("reply") or result.get("message")
         if isinstance(ready, str) and ready.strip():
@@ -246,6 +265,29 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         if task == "research_and_document":
             n = int(result.get("sources_count") or 0)
             return f"Recherche documentée ({n} source(s))."
+        if task == "revise_structured_document":
+            return "Document révisé."
+        if task == "secrets_checklist":
+            return "Checklist secrets prête."
+        if task == "backup_sindia_data":
+            return "Backup chiffré prêt."
+        if task in {
+            "set_day_goal",
+            "increment_day_goal",
+            "day_goal_status",
+            "list_day_opportunities",
+            "pause_day_goal",
+            "resume_day_goal",
+        }:
+            return "Mandat de journée mis à jour."
+        if task in {"decide_next", "decide_status"}:
+            return str(result.get("summary") or "Décision enregistrée.")
+        if task in {"agent_tick", "agent_status", "agent_enable"}:
+            return str(
+                result.get("reply")
+                or result.get("summary")
+                or "Mode agent mis à jour."
+            )
         return "Document structuré traité."
 
     if task == "deduce_pair":
@@ -294,6 +336,27 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             f"{more}"
         )
 
+    if task == "read_page":
+        if not result.get("ok"):
+            err = str(result.get("error") or "lecture impossible")
+            return f"Échec : {err}"
+        row = data[0] if isinstance(data, list) and data else None
+        if not isinstance(row, dict):
+            row = result if isinstance(result.get("title"), str) else {}
+        title = (str(row.get("title") or result.get("title") or "").strip()
+                 or "sans titre")
+        url = (str(row.get("url") or result.get("url") or "").strip())
+        text = " ".join(str(row.get("text") or result.get("text") or "").split())
+        excerpt = text[:500].rstrip()
+        if len(text) > 500:
+            excerpt += "…"
+        if not excerpt:
+            head = f"Page lue : {title}"
+            return f"{head} ({url})." if url else f"{head}."
+        if url:
+            return f"Voici « {title} » ({url}) :\n{excerpt}"
+        return f"Voici « {title} » :\n{excerpt}"
+
     if task == "web_search":
         q = (result.get("query") or "").strip()
         if not data:
@@ -320,10 +383,16 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         head = f"Voici {min(count, n)} résultat{'s' if count != 1 else ''}"
         if q:
             head += f" pour « {q} »"
+        prov = (result.get("provider") or "").strip()
+        if prov:
+            head += f" [{prov}]"
         head += " :"
         body = "\n".join(lines)
         if count > n:
             body += f"\n(+{count - n} autres)"
+        hint = result.get("hint")
+        if isinstance(hint, str) and hint.strip():
+            body += f"\n({hint.strip()})"
         # Digests pages lues en chaîne (si présents)
         pages: list[str] = []
         for step in result.get("chain") or []:
@@ -392,7 +461,9 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
                 if ttc is not None
                 else ""
             )
-            items.append(f"{num} → {client}" + (f" ({ttc_s})" if ttc_s else ""))
+            st = (r.get("status") or "").lower()
+            tag = f" [{st}]" if st and st != "archived" else ""
+            items.append(f"{num}{tag} → {client}" + (f" ({ttc_s})" if ttc_s else ""))
         return (
             f"{count} facture{'s' if count > 1 else ''} : "
             + " ; ".join(items)
@@ -407,12 +478,78 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         client = row.get("client_name") or "?"
         ttc = row.get("total_ttc")
         uri = row.get("media_uri") or ""
+        st = row.get("status") or ""
         line = f"Facture {num} — {client}"
+        if st:
+            line += f" [{st}]"
         if ttc is not None:
             line += f" — {float(ttc):.2f} € TTC".replace(".", ",")
         if uri:
             line += f". Fichier : {uri}"
         return line + "."
+    if task == "generate_avoir":
+        num = result.get("invoice_number") or "?"
+        cancelled = result.get("cancelled_invoice") or "?"
+        msg = result.get("message") or (
+            f"Avoir {num} émis — {cancelled} marquée annulée (conservée)."
+        )
+        uri = result.get("media_uri") or ""
+        return msg + (f" PDF : {uri}" if uri else "")
+    if task == "finalize_invoice_draft":
+        num = result.get("invoice_number") or "?"
+        src = result.get("finalized_from") or "?"
+        line = f"Brouillon {src} finalisé → facture immuable {num}."
+        for step in result.get("chain") or []:
+            if not isinstance(step, dict):
+                continue
+            if step.get("tool") == "send_invoice" and step.get("ok"):
+                to = step.get("to") or "?"
+                fac = step.get("invoice_number") or num
+                if step.get("hitl_pending"):
+                    line += f" Envoi à {to} en attente de confirmation HITL."
+                else:
+                    line += f" Envoyée à {to} ({fac})."
+                break
+            if step.get("tool") == "send_invoice" and not step.get("ok"):
+                line += " Envoi mail échoué ou en attente."
+                break
+        return line
+    if task == "send_invoice":
+        num = result.get("invoice_number") or "?"
+        to = result.get("to") or "?"
+        if result.get("pending_send_invoice") or result.get("hitl_pending"):
+            plan_id = result.get("plan_id") or ""
+            line = (
+                f"Facture {num} prête — envoi à {to} en attente de confirmation HITL."
+            )
+            if plan_id:
+                import json as _json
+
+                fence = _json.dumps(
+                    {
+                        "plan_id": plan_id,
+                        "title": f"Envoi {num} → {to}",
+                        "invoice_number": num,
+                        "to": to,
+                        "kind": "mail_invoice",
+                    },
+                    ensure_ascii=False,
+                )
+                return f"{line}\n\n```hitl-doc\n{fence}\n```"
+            return line
+        due = result.get("due_relance_at")
+        extra = f" Relance proposée le {due[:10]}." if due else ""
+        return f"Facture {num} envoyée à {to}.{extra}"
+    if task == "delete_invoice_draft":
+        num = result.get("invoice_number") or "?"
+        return f"Brouillon {num} supprimé."
+    if task == "refuse_invoice_delete":
+        hint = result.get("hint") or "Émets un avoir."
+        return (
+            str(result.get("error") or "Suppression interdite pour une facture émise.")
+            + " "
+            + hint
+        )
     if task == "list_prestations":
         rows = result.get("data") or []
         if not rows:
@@ -460,13 +597,74 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
         ttc = result.get("total_ttc")
         uri = result.get("media_uri") or ""
         warn = result.get("warnings") or []
-        line = (
-            f"Facture originale {num} archivée pour {client} — "
-            f"{ttc:.2f} € TTC".replace(".", ",")
-            if isinstance(ttc, (int, float))
-            else f"Facture originale {num} archivée pour {client}"
+        chain = result.get("chain") or []
+        fin = next(
+            (
+                s
+                for s in chain
+                if isinstance(s, dict)
+                and s.get("tool") == "finalize_invoice_draft"
+                and s.get("ok")
+            ),
+            None,
         )
-        if result.get("sha256"):
+        sent = next(
+            (
+                s
+                for s in chain
+                if isinstance(s, dict) and s.get("tool") == "send_invoice"
+            ),
+            None,
+        )
+        # Multi-instructions : résumer la chaîne BR → FAC → mail
+        if fin:
+            fac = fin.get("invoice_number") or "?"
+            uri = fin.get("media_uri") or uri
+            ttc_bit = (
+                f" — {ttc:.2f} € TTC".replace(".", ",")
+                if isinstance(ttc, (int, float))
+                else ""
+            )
+            line = (
+                f"Facture {fac} émise pour {client}{ttc_bit} "
+                f"(depuis brouillon {num})."
+            )
+            if sent and sent.get("ok") and not sent.get("hitl_pending"):
+                line += f" Envoyée à {sent.get('to') or '?'}."
+            elif sent and (sent.get("hitl_pending") or not sent.get("ok")):
+                line += (
+                    f" Envoi à {sent.get('to') or '?'} "
+                    "en attente de confirmation HITL."
+                    if sent.get("hitl_pending")
+                    else " Envoi mail non finalisé."
+                )
+            num = fac  # fence sur le FAC
+        elif result.get("draft"):
+            line = (
+                f"Brouillon {num} créé pour {client} — "
+                f"{ttc:.2f} € TTC".replace(".", ",")
+                if isinstance(ttc, (int, float))
+                else f"Brouillon {num} créé pour {client}"
+            )
+            line += (
+                " (pas encore une facture : dis « finalise brouillon "
+                f"{num} » pour émettre le FAC immuable)."
+            )
+        elif (result.get("document_kind") or "") == "avoir":
+            line = (
+                f"Avoir {num} archivé pour {client} — "
+                f"{ttc:.2f} € TTC".replace(".", ",")
+                if isinstance(ttc, (int, float))
+                else f"Avoir {num} archivé pour {client}"
+            )
+        else:
+            line = (
+                f"Facture originale {num} archivée pour {client} — "
+                f"{ttc:.2f} € TTC".replace(".", ",")
+                if isinstance(ttc, (int, float))
+                else f"Facture originale {num} archivée pour {client}"
+            )
+        if result.get("sha256") and not fin:
             line += f" (SHA-256 {str(result['sha256'])[:12]}…)"
         if warn:
             line += " (à vérifier : " + " ; ".join(str(w) for w in warn[:3]) + ")"
@@ -477,13 +675,14 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
                 if isinstance(ttc, (int, float))
                 else ""
             )
+            status = "archived" if fin or not result.get("draft") else "draft"
             fence = (
                 f"```invoice\n"
                 f"title: {title}\n"
                 f"number: {num}\n"
                 f"media: {uri}\n"
                 f"client: {client}\n"
-                f"status: archived\n"
+                f"status: {status}\n"
             )
             if ttc_s:
                 fence += f"ttc: {ttc_s} EUR\n"
@@ -497,8 +696,8 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             if isinstance(prest, dict) and (prest.get("id") or prest.get("label")):
                 fence += f"prestation: {prest.get('id') or prest.get('label')}\n"
             fence += "```"
-            return f"{line}.\n\n{fence}"
-        return line + "."
+            return f"{line}.\n\n{fence}" if not line.endswith(".") else f"{line}\n\n{fence}"
+        return line if line.endswith(".") else line + "."
     if task == "analyze_image":
         if result.get("action") == "scene_inventory" or result.get("reply"):
             return str(result.get("reply") or "Scène vide.")
@@ -847,12 +1046,14 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
         seen: set[str] = set()
         uniq: list[str] = []
         for bit in autres:
+            # Dédup sur le contenu hors horodatage, mais on conserve le moment
+            # dans la phrase affichée (« — à 10h00 », « — il y a 5 min »…).
             core = re.sub(r"\s*—\s*(il y a .+|à .+|hier .+|le \d.+)$", "", bit).strip()
             key = re.sub(r"\s+", " ", core.casefold())
             if len(key) < 6 or key in seen:
                 continue
             seen.add(key)
-            uniq.append(core)
+            uniq.append(bit)
         take = 4 if not has_structured else 3
         joined = " ; ".join(uniq[:take])
         if has_structured:
@@ -875,6 +1076,7 @@ def _recall_reply(question: str | None, result: dict[str, Any], now: datetime | 
 # passent par le LLM + vérificateur de chiffres.
 TEMPLATE_TOOLS = {
     "web_search",
+    "read_page",
     "drive_list",
     "sheets_read",
     "sheets_append",
@@ -884,6 +1086,11 @@ TEMPLATE_TOOLS = {
     "get_invoice",
     "list_prestations",
     "generate_invoice_pdf",
+    "generate_avoir",
+    "finalize_invoice_draft",
+    "send_invoice",
+    "delete_invoice_draft",
+    "refuse_invoice_delete",
     "analyze_image",
     "run_python",
     "mcp_list",
@@ -899,6 +1106,21 @@ TEMPLATE_TOOLS = {
     "list_structured_templates",
     "save_document_text",
     "research_and_document",
+    "set_day_goal",
+    "increment_day_goal",
+    "day_goal_status",
+    "list_day_opportunities",
+    "pause_day_goal",
+    "resume_day_goal",
+    "decide_next",
+    "decide_status",
+    "agent_tick",
+    "agent_status",
+    "agent_enable",
+    "propose_code_forge_plan",
+    "write_code_plan",
+    "scaffold_user_tool",
+    "reload_user_tools",
 }
 
 
@@ -978,7 +1200,14 @@ def narrate(
         ready = result.get("reply")
         if isinstance(ready, str) and ready.strip() and result.get("can_offline"):
             return ready.strip()
+        if result.get("immutable") or task == "refuse_invoice_delete":
+            err = str(result.get("error") or "facture immuable")
+            hint = result.get("hint") or ""
+            return f"{err}" + (f" {hint}" if hint else "")
         err = str(result.get("error") or "cause inconnue")
+        hint = result.get("hint")
+        if hint and result.get("blocked"):
+            return f"Échec : {err} ({hint})"
         return f"Échec : {err}"
 
     # Recall : vide → template ; plage → ne garder que les faits dans la fenêtre
@@ -1025,25 +1254,24 @@ def narrate(
     # Recall : timeout court — si Ollama est saturé, repli template
     timeout = 45.0 if task == "recall_memory" else 90.0
     try:
-        from input.ollama_chat import ollama_chat
-
+        client, model = client_for("chitchat")
+        resp = client.chat.completions.create(
+            model=model,
+            temperature=temp,
+            timeout=timeout,
+            messages=[
+                {"role": "system", "content": PERSONA_PROMPT},
+                {"role": "system", "content": NARRATE_SYSTEM},
+                {
+                    "role": "system",
+                    "content": "Résultat outil (JSON) :\n"
+                    + json.dumps(payload, ensure_ascii=False, default=str),
+                },
+                {"role": "user", "content": user_message},
+            ],
+        )
         text = (
-            ollama_chat(
-                [
-                    {"role": "system", "content": PERSONA_PROMPT},
-                    {"role": "system", "content": NARRATE_SYSTEM},
-                    {
-                        "role": "system",
-                        "content": "Résultat outil (JSON) :\n"
-                        + json.dumps(payload, ensure_ascii=False, default=str),
-                    },
-                    {"role": "user", "content": user_message},
-                ],
-                role="chitchat",
-                temperature=temp,
-                think=False,
-                timeout=timeout,
-            ).strip()
+            (resp.choices[0].message.content or "").strip()
             or "…"
         )
         if task is None:

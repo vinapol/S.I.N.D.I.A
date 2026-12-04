@@ -193,6 +193,24 @@ def set_sujets(sujets: list[str] | None) -> dict:
     return status()
 
 
+def focus_day_goal(sujets: list[str] | None) -> dict:
+    """Recentre l'errance sur un DayGoal : sujets, file pending vidée, budget jour reset."""
+    state = _load_state()
+    state["active"] = True
+    state["sujets"] = _norm_sujets(sujets)
+    # Libère la file : les seeds veille bloquaient le seed DayGoal (queue_full)
+    links = list(state.get("web_links") or [])
+    state["web_links"] = [e for e in links if e.get("statut") != "pending"][-40:]
+    today = datetime.now().date().isoformat()
+    state["web_day"] = {"date": today, "done": 0}
+    seed = state.get("search_seed") if isinstance(state.get("search_seed"), dict) else {}
+    seed = dict(seed)
+    seed["last_run"] = None  # prochain tick immédiat
+    state["search_seed"] = seed
+    _save_state(state)
+    return status()
+
+
 def stop() -> dict:
     state = _load_state()
     state["active"] = False
@@ -304,8 +322,17 @@ def step_web(user_id: str = DEFAULT_USER_ID) -> dict:
         and web.get("pending", 0) == 0
         and res.get("completed")
     ):
-        state["active"] = False
-        res["active"] = False
+        # DayGoal actif → rester allumé (search_seed rechargera la file)
+        keep = False
+        try:
+            from world.day_goal import get_day_goal
+
+            keep = bool(get_day_goal(user_id).get("active"))
+        except Exception:
+            keep = False
+        if not keep:
+            state["active"] = False
+            res["active"] = False
     _save_state(state)
     return res
 
@@ -330,15 +357,27 @@ def step(user_id: str = DEFAULT_USER_ID) -> dict:
         # Fichiers OK mais liens web pending → bascule sur errance web
         if web.get("pending", 0) > 0:
             return step_web(user_id=user_id)
-        if state.get("active"):
+        # DayGoal : rester actif pour le prochain tick seed (sinon boucle morte)
+        keep_day = False
+        try:
+            from world.day_goal import get_day_goal
+
+            keep_day = bool(get_day_goal(user_id).get("active"))
+        except Exception:
+            keep_day = False
+        if state.get("active") and not keep_day:
             state["active"] = False
             _save_state(state)
         return {
             "ok": True,
-            "completed": True,
-            "message": "Tous les fichiers ont été explorés.",
+            "completed": not keep_day,
+            "message": (
+                "Mandat actif — en attente du prochain seed web."
+                if keep_day
+                else "Tous les fichiers ont été explorés."
+            ),
             "total_explored": len(explored_set),
-            "active": False,
+            "active": bool(state.get("active")),
             "web": web,
         }
 
@@ -375,12 +414,28 @@ def step(user_id: str = DEFAULT_USER_ID) -> dict:
         if res.get("ok"):
             facts_added += 1
 
-    # 2. Insertion des candidates de relations (pending)
+    # 2. Candidates HITL — uniquement schéma métier (pas AST importe/définit_*).
+    # L'exploration code produisait des milliers de pending inutiles en UI.
     conn = None
     try:
+        from world.graph_feed import is_ast_noise_candidate, is_allowed_candidate
+
         conn = get_connection()
         for cand in knowledge.get("candidates", []):
             try:
+                kind = cand.get("kind") or "pair"
+                gauche = cand.get("gauche") or ""
+                rel = cand.get("rel") or ""
+                droite = cand.get("droite") or ""
+                if is_ast_noise_candidate(kind, gauche, rel, droite):
+                    continue
+                # Héritage de classes (subset Court ⊆ Parent) : utile.
+                # Pairs métier : whitelist graph_feed. AST importe/définit_* déjà exclus.
+                if kind == "subset":
+                    if len(gauche) > 64 or len(droite) > 64:
+                        continue
+                elif not is_allowed_candidate(kind, gauche, rel, droite):
+                    continue
                 row = conn.execute(
                     """
                     INSERT INTO relation_candidates
@@ -392,10 +447,10 @@ def step(user_id: str = DEFAULT_USER_ID) -> dict:
                     """,
                     (
                         user_id,
-                        cand["kind"],
-                        cand["gauche"],
-                        cand.get("rel", ""),
-                        cand["droite"],
+                        kind,
+                        gauche,
+                        rel,
+                        droite,
                         source_tag,
                     ),
                 ).fetchone()

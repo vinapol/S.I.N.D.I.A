@@ -17,11 +17,29 @@ DEFAULT_INTERVAL_S = int(os.getenv("EXPLORATION_INTERVAL_S", "30"))
 _task: asyncio.Task | None = None
 
 
+def _day_goal_wants_run() -> bool:
+    try:
+        from world.day_goal import get_day_goal
+
+        return bool(get_day_goal().get("active"))
+    except Exception:
+        return False
+
+
 async def exploration_loop() -> None:
     """Boucle d'exploration continue à cadence paramétrable."""
     while True:
         try:
-            if engine.is_active():
+            # DayGoal actif même si exploration s'est auto-éteinte (file vide)
+            if not engine.is_active() and _day_goal_wants_run():
+                try:
+                    from world.day_goal import bind_exploration
+
+                    await asyncio.to_thread(bind_exploration)
+                except Exception:
+                    pass
+
+            if engine.is_active() or _day_goal_wants_run():
                 # Seed search autonome (borné) avant de consommer la file
                 try:
                     from exploration.search_seed import maybe_step
@@ -38,7 +56,7 @@ async def exploration_loop() -> None:
                 )
                 if web_pending:
                     await asyncio.to_thread(engine.step_web)
-                else:
+                elif engine.is_active():
                     await asyncio.to_thread(engine.step)
             if engine.is_level2_active():
                 # subprocess isolé : un crash natif du LLM/runner ne tue pas l'API

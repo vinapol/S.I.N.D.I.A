@@ -38,7 +38,8 @@ _PROSPECT_RE = re.compile(
 )
 _CODE_RE = re.compile(
     r"(?i)\b(code|snippet|challenge|explorer?|errance|apprendre|"
-    r"python|algorithme|fonction|react|fichier)\b"
+    r"python|algorithme|fonction|react|fichier|"
+    r"plan\s+de\s+code|outil|scaffold|tool)\b"
 )
 _MACHINE_RE = re.compile(
     r"(?i)\b(cpu|ram|disque|machine|serveur|anomalie\s+machine)\b"
@@ -312,10 +313,45 @@ def _machine_steps(user_id: str, goal: str) -> tuple[list[dict], dict | None]:
 
 
 def _code_steps(goal: str) -> list[dict]:
-    """1–2 pas code : recentrer errance + un challenge."""
+    """1–2 pas code : forge outil / plan md, sinon errance + challenge."""
+    g = goal or ""
+    if re.search(
+        r"(?i)outil|scaffold|plan\s+de\s+code|cr[eé]er?\s+(?:un\s+)?tool|"
+        r"coder?\s+(?:un\s+)?outil",
+        g,
+    ):
+        from world.code_forge import extract_tool_intent
+
+        intent = extract_tool_intent(g)
+        tool = intent["name"]
+        purpose = intent["purpose"]
+        steps = [
+            {
+                "kind": "code_plan",
+                "label": f"Écrire le plan de code pour `{tool}`",
+                "action": {
+                    "type": "code_plan_write",
+                    "name": tool,
+                    "purpose": purpose,
+                    "goal": g[:300],
+                },
+            },
+            {
+                "kind": "scaffold_tool",
+                "label": f"Scaffolder l'outil `tools/user/{tool}.py`",
+                "action": {
+                    "type": "scaffold_tool",
+                    "name": tool,
+                    "purpose": purpose,
+                    "goal": g[:300],
+                },
+            },
+        ]
+        return steps[:MAX_STEPS]
+
     tokens = [
         t
-        for t in re.split(r"[^\w]+", goal.casefold())
+        for t in re.split(r"[^\w]+", g.casefold())
         if len(t) > 2
         and t
         not in {
@@ -463,6 +499,11 @@ def build_steps(user_id: str, goal: str, scenario: str) -> tuple[list[dict], dic
         return _codeur_suivi_steps(g), None
     if re.search(r"(?i)relation_candidates|candidates?\s+pending|consolidation_proposals", g):
         return _relations_review_steps(g), None
+    if re.search(
+        r"(?i)plan\s+de\s+code|scaffold|cr[eé]er?\s+(?:un\s+)?outil|coder?\s+(?:un\s+)?outil",
+        g,
+    ):
+        return _code_steps(g), None
 
     if scenario == "machine":
         return _machine_neutral_steps(), None
@@ -549,6 +590,40 @@ def propose_plan(
 
     proposal = _queue_plan_action(user_id, goal, scenario, monde)
     steps, sim = build_steps(user_id, goal, scenario)
+    # Contrefactuel DigitalState (zéro WRITE) → champ simulation (pas d'étape en plus :
+    # budget MAX_STEPS déjà serré).
+    try:
+        from world.simulate import simulate_digital
+
+        dig = simulate_digital(user_id, text=goal, run_event_rules=True)
+        if dig.get("ok"):
+            sim = {
+                **(sim or {}),
+                "digital": {
+                    "ok": True,
+                    "overrides": dig.get("overrides"),
+                    "delta": dig.get("delta") or dig.get("deltas"),
+                    "vector": dig.get("vector"),
+                    "persisted": False,
+                },
+            }
+            if steps and (dig.get("overrides") or dig.get("delta") or dig.get("deltas")):
+                first = dict(steps[0])
+                first["simulation_hint"] = "impact DigitalState joint (lecture)"
+                steps = [first, *steps[1:]]
+        elif dig.get("error") and not sim:
+            sim = {
+                "digital": {
+                    "ok": False,
+                    "error": dig.get("error"),
+                    "persisted": False,
+                }
+            }
+    except Exception as exc:
+        if not sim:
+            sim = {
+                "digital": {"ok": False, "error": str(exc), "persisted": False}
+            }
     if prior_hint_txt and steps:
         first = dict(steps[0])
         label = first.get("label") or first.get("kind") or ""
@@ -787,6 +862,41 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
             )
             continue
 
+        if atype == "code_plan_write":
+            try:
+                from world.code_forge import write_code_plan
+
+                out = write_code_plan(
+                    user_id,
+                    goal=str(action.get("goal") or step.get("label") or ""),
+                    name=str(action.get("name") or ""),
+                    purpose=str(action.get("purpose") or ""),
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append({"type": atype, **(out if isinstance(out, dict) else {"ok": False})})
+            if out.get("ok"):
+                hints.append(f"Plan écrit : {out.get('path')}")
+            continue
+
+        if atype == "scaffold_tool":
+            try:
+                from world.code_forge import scaffold_user_tool
+
+                out = scaffold_user_tool(
+                    user_id,
+                    name=str(action.get("name") or ""),
+                    purpose=str(action.get("purpose") or ""),
+                    code=str(action.get("code") or ""),
+                    goal=str(action.get("goal") or ""),
+                )
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append({"type": atype, **(out if isinstance(out, dict) else {"ok": False})})
+            if out.get("ok"):
+                hints.append(f"Outil scaffoldé : {out.get('tool')}")
+            continue
+
         if atype == "codeur_suivi_list":
             try:
                 from world.slack_codeur import list_codeur_suivi
@@ -863,16 +973,30 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
             continue
 
         if atype == "mail_send":
+            inv = str(action.get("invoice_number") or "").strip()
             try:
-                from tools.google_api import mail_send
+                if inv or action.get("pending_send_invoice"):
+                    # Facture : rejouer send_invoice (PJ + registre + relance)
+                    from tools.invoice_lifecycle import send_invoice
 
-                out = mail_send(
-                    user_id,
-                    to=str(action.get("to") or ""),
-                    subject=str(action.get("subject") or "(sans objet)"),
-                    body=str(action.get("body") or ""),
-                    hitl_bypass=True,
-                )
+                    out = send_invoice(
+                        user_id,
+                        invoice_number=inv or None,
+                        to=str(action.get("to") or ""),
+                        subject=str(action.get("subject") or "") or None,
+                        body=str(action.get("body") or "") or None,
+                        hitl_bypass=True,
+                    )
+                else:
+                    from tools.google_api import mail_send
+
+                    out = mail_send(
+                        user_id,
+                        to=str(action.get("to") or ""),
+                        subject=str(action.get("subject") or "(sans objet)"),
+                        body=str(action.get("body") or ""),
+                        hitl_bypass=True,
+                    )
             except Exception as exc:
                 out = {"ok": False, "error": str(exc)}
             ok_mail = bool(out.get("ok"))
@@ -881,12 +1005,17 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                     "type": atype,
                     "ok": ok_mail,
                     "error": out.get("error"),
-                    "to": action.get("to"),
+                    "to": action.get("to") or out.get("to"),
+                    "invoice_number": out.get("invoice_number") or inv or None,
                     "hitl_pending": out.get("hitl_pending"),
                 }
             )
             if ok_mail and not out.get("hitl_pending"):
-                hints.append(f"Mail envoyé à {action.get('to')}")
+                num = out.get("invoice_number") or inv
+                if num:
+                    hints.append(f"Facture {num} envoyée à {out.get('to') or action.get('to')}")
+                else:
+                    hints.append(f"Mail envoyé à {action.get('to')}")
             continue
 
         if atype in {"draft_mail", "confirm_mail"}:

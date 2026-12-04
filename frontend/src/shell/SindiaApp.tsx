@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { listInvoices } from "../api/invoices";
 import { patchSessionArtifact, stripSessionArtifact } from "../api/sessions";
 import type { useAppController } from "../hooks/useAppController";
+import { useIsMobileShell } from "../hooks/useMediaQuery";
 import {
   artifactContentKey,
   extractArtifactsFromMessages,
@@ -13,6 +14,8 @@ import {
 } from "../utils/fences";
 import { ChatPanel } from "./ChatPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
+
+type MobilePane = "chat" | "workspace";
 
 const CodeEditorPage = lazy(() =>
   import("./CodeEditorPage").then((m) => ({ default: m.CodeEditorPage })),
@@ -95,6 +98,8 @@ export function SindiaApp({
   a: Ctrl;
   onLogout?: () => void;
 }) {
+  const isMobile = useIsMobileShell();
+  const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
   const [artByScope, setArtByScope] = useState<Record<string, ArtBucket>>(loadArtByScope);
   const [focusArtId, setFocusArtId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -372,11 +377,13 @@ export function SindiaApp({
 
   function askSindia(prompt: string) {
     a.chat.setInput(prompt);
+    if (isMobile) setMobilePane("chat");
   }
 
   function openMailWorkspace(artifactId: string) {
     setFocusArtId(artifactId);
     setFocusNonce((n) => n + 1);
+    if (isMobile) setMobilePane("workspace");
   }
 
   // Reset focus artefact quand on change de projet
@@ -402,6 +409,7 @@ export function SindiaApp({
       /^Un triage est déjà en attente/i.test(text)
     ) {
       setFocusSuiviTriNonce((n) => n + 1);
+      if (isMobile) setMobilePane("workspace");
       return;
     }
     const arts = extractArtifactsFromMessages([last]);
@@ -422,7 +430,7 @@ export function SindiaApp({
       return;
     }
     if (mail) openMailWorkspace(mail.id);
-  }, [a.messages, a.chat.loading]);
+  }, [a.messages, a.chat.loading, isMobile]);
 
   const scopeLabel = a.projects.active
     ? `${a.projects.active.kind === "pro" ? "Pro" : "Code"} · ${a.projects.active.name}`
@@ -463,8 +471,16 @@ export function SindiaApp({
     );
   }
 
+  const appClass = [
+    "app",
+    isMobile ? "app--mobile" : "",
+    isMobile ? `app--mobile-${mobilePane}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className="app" id="app">
+    <div className={appClass} id="app">
       <WorkspacePanel
         documents={a.documents}
         mem={a.mem}
@@ -501,6 +517,7 @@ export function SindiaApp({
         onSendText={(text) => void a.chat.sendText(text)}
         onVoiceCommand={(text) => void a.chat.sendText(text)}
         onOpenMailWorkspace={openMailWorkspace}
+        onDocumentsChanged={() => void a.refresh()}
         onSelectSession={a.selectSession}
         onNewChat={() => void a.onNewChat()}
         onDeleteSession={(id, e) => void a.actions.removeSession(id, e)}
@@ -513,6 +530,26 @@ export function SindiaApp({
             : null
         }
       />
+      {isMobile ? (
+        <nav className="mobile-tabbar" aria-label="Navigation mobile">
+          <button
+            type="button"
+            className={`mobile-tab od-touch${mobilePane === "chat" ? " is-active" : ""}`}
+            aria-current={mobilePane === "chat" ? "page" : undefined}
+            onClick={() => setMobilePane("chat")}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            className={`mobile-tab od-touch${mobilePane === "workspace" ? " is-active" : ""}`}
+            aria-current={mobilePane === "workspace" ? "page" : undefined}
+            onClick={() => setMobilePane("workspace")}
+          >
+            Espace
+          </button>
+        </nav>
+      ) : null}
     </div>
   );
 }

@@ -161,7 +161,7 @@ def test_mcp_save_et_list(cfg_file):
     servers = m.mcp_servers()
     assert servers == [{
         "name": "fetch", "commande": ["uvx", "mcp-server-fetch"],
-        "url": None, "env": {"X": "1"}, "timeout": 30.0,
+        "url": None, "headers": [], "env": {"X": "1"}, "timeout": 30.0,
     }]
 
 
@@ -186,7 +186,7 @@ def test_mcp_save_sans_url_ni_commande(cfg_file):
 
 def test_resolve_server_http():
     spec, timeout = m._resolve_server("d", {"url": "https://exemple.com/mcp", "timeout": 7})
-    assert spec == ("http", "https://exemple.com/mcp")
+    assert spec == ("http", {"url": "https://exemple.com/mcp", "headers": {}})
     assert timeout == 7.0
 
 

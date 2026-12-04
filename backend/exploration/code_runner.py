@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -68,34 +69,59 @@ def run_snippet(
 
     full_script = code + "\n\n" + assertions + "\n"
     start = time.monotonic()
+    proc: subprocess.Popen[str] | None = None
     try:
-        result = subprocess.run(
+        # start_new_session : permet killpg si le timeout ne suffit pas
+        # (sandbox / enfants orphelins type « while True: pass »).
+        proc = subprocess.Popen(
             [sys.executable, "-c", full_script],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_s,
+            start_new_session=True,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+            duration_ms = (time.monotonic() - start) * 1000.0
+            return {
+                "ok": False,
+                "verdict": "failed",
+                "stdout": "",
+                "stderr": f"Délai dépassé ({timeout_s} s).",
+                "duration_ms": round(duration_ms, 1),
+                "forbidden_modules": [],
+            }
         duration_ms = (time.monotonic() - start) * 1000.0
-        passed = result.returncode == 0
+        passed = proc.returncode == 0
         return {
             "ok": passed,
             "verdict": "passed" if passed else "failed",
-            "stdout": result.stdout[:2000],
-            "stderr": result.stderr[:2000],
-            "duration_ms": round(duration_ms, 1),
-            "forbidden_modules": [],
-        }
-    except subprocess.TimeoutExpired:
-        duration_ms = (time.monotonic() - start) * 1000.0
-        return {
-            "ok": False,
-            "verdict": "failed",
-            "stdout": "",
-            "stderr": f"Délai dépassé ({timeout_s} s).",
+            "stdout": (stdout or "")[:2000],
+            "stderr": (stderr or "")[:2000],
             "duration_ms": round(duration_ms, 1),
             "forbidden_modules": [],
         }
     except Exception as exc:
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
         return {
             "ok": False,
             "verdict": "failed",

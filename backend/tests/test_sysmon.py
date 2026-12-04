@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from auth.tokens import issue_token
 from input.narrate import _template_reply
 from main import app
 from tools.sysmon import system_snapshot
 
 client = TestClient(app)
+client.headers.update({"Authorization": f"Bearer {issue_token('moise', ttl_s=3600)}"})
 
 
 def test_system_snapshot_reel():

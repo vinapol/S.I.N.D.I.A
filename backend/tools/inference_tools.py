@@ -114,17 +114,25 @@ def assert_rule(
 
 
 def assert_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
-    """Déclencheur : « quand on parle de condition, tool_name devient utilisable »."""
+    """Déclencheur : « quand on parle de condition, tool_name devient utilisable ».
+
+    Accepte les outils natifs (``TOOL_FUNCS``) et les ids MCP indexés
+    (``mcp.<server>.<tool>``).
+    """
     from tools.registry import TOOL_FUNCS
+    from world.mcp_catalog import parse_mcp_tool_id
 
     tool_name = (tool_name or "").strip()
-    if tool_name not in TOOL_FUNCS:
-        return {
-            "ok": False,
-            "error": f"outil inconnu: {tool_name} — tools possibles : "
-            + ", ".join(sorted(TOOL_FUNCS)),
-        }
-    return add_tool_trigger(user_id, condition, tool_name)
+    if tool_name in TOOL_FUNCS:
+        return add_tool_trigger(user_id, condition, tool_name)
+    parsed = parse_mcp_tool_id(tool_name)
+    if parsed:
+        # Autoriser même si pas encore dans le cache : le trigger sert à l'index
+        return add_tool_trigger(user_id, condition, tool_name)
+    return {
+        "ok": False,
+        "error": f"outil inconnu: {tool_name} — tools natifs ou mcp.<server>.<tool>",
+    }
 
 
 def suggest_tools(user_id: str, message: str) -> dict:
@@ -281,6 +289,14 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
         None, g.get("negatives"),
     )
     base_hit = sub_hit or (element, set_name) in base["instances"]
+    proof: dict = {}
+    if hit and not negated:
+        try:
+            from causality.graph_causal import explain_membership
+
+            proof = explain_membership(user_id, element, set_name)
+        except Exception:
+            proof = {}
     return {
         "ok": True,
         "element": element,
@@ -288,6 +304,14 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
         "belongs": hit,
         "negated": negated,
         "via_rules": bool(hit) and not base_hit,
+        "via_equivalence": bool(
+            (derived.get("equiv_relations") or [])
+            and hit
+            and not base_hit
+        ),
+        "applications": derived.get("applications") or [],
+        "equiv_relations": derived.get("equiv_relations") or [],
+        "proof": proof,
         "derived_sets": sorted(s for x, s in derived["instances"] if x == element),
         "subsets": sorted(derived["subsets"]),
         "given_instances": sorted(g["instances"]),

@@ -35,4 +35,8 @@ google-auth-oauthlib>=1.2
 pytest>=8
 
 # reportlab, python-pptx, python-docx, ddgs, trimesh
+# Vision locale (VISION_BACKEND=yolo) — tire torch.
+ultralytics>=8.3  # détection Live + boxes
+torchvision>=0.20  # NMS requis par ultralytics YOLO
+deep-sort-realtime>=1.3  # tracking IDs stables (YOLO + DeepSORT)
 -r requirements-tools.txt

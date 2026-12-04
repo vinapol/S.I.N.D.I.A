@@ -20,7 +20,7 @@ import { AvatarViewport } from "../components/AvatarViewport/AvatarViewport";
 import { ConvPopover } from "./ConvPopover";
 import { SysPopover } from "./SysPopover";
 
-const AVATAR_FLOAT_KEY = "sindia.avatar.float.v1";
+const AVATAR_FLOAT_KEY = "sindia.avatar.float.v2";
 
 type AvatarFloatState = {
   on: boolean;
@@ -30,12 +30,12 @@ type AvatarFloatState = {
   h: number;
 };
 
-/** Format portrait vertical (≈ 9:16), type téléphone. */
+/** Format portrait vertical (≈ 9:16), type téléphone — skin plus grand. */
 function verticalAvatarSize(): { w: number; h: number } {
-  const w = Math.min(300, Math.max(240, Math.round(window.innerWidth * 0.22)));
+  const w = Math.min(360, Math.max(280, Math.round(window.innerWidth * 0.26)));
   const h = Math.min(
     window.innerHeight - 48,
-    Math.max(420, Math.round(w * (16 / 9))),
+    Math.max(500, Math.round(w * (16 / 9))),
   );
   return { w, h };
 }
@@ -105,6 +105,7 @@ type Props = {
   /** Envoi direct (réveil vocal « SINDIA » + consigne). */
   onVoiceCommand?: (text: string) => void;
   onOpenMailWorkspace?: (artifactId: string) => void;
+  onDocumentsChanged?: () => void;
   onSelectSession: (id: string) => void;
   onNewChat: () => void | Promise<void>;
   onDeleteSession: (id: string, e: MouseEvent) => void;
@@ -153,10 +154,10 @@ export function ChatPanel(p: Props) {
   } | null>(null);
 
   const clampFloatSize = useCallback((w: number, h: number) => {
-    const maxW = Math.min(420, window.innerWidth - 24);
+    const maxW = Math.min(480, window.innerWidth - 24);
     const maxH = window.innerHeight - 24;
-    let nw = Math.min(maxW, Math.max(200, w));
-    let nh = Math.min(maxH, Math.max(320, h));
+    let nw = Math.min(maxW, Math.max(240, w));
+    let nh = Math.min(maxH, Math.max(400, h));
     // Garder un format vertical
     if (nh < nw * 1.15) nh = Math.min(maxH, Math.round(nw * (16 / 9)));
     return { w: Math.round(nw), h: Math.round(nh) };
@@ -726,6 +727,7 @@ export function ChatPanel(p: Props) {
                     msg={msg}
                     onOpenMailWorkspace={p.onOpenMailWorkspace}
                     projectRoot={p.projectRoot}
+                    onDocumentsChanged={p.onDocumentsChanged}
                   />
                 </div>
               ))}

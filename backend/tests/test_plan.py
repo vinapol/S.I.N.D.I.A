@@ -240,6 +240,11 @@ def _recall_mocks(monkeypatch, wide_rows, graph=None):
     )
     if graph is None:
         monkeypatch.setattr(d, "derive_graph", lambda *a, **k: {"ok": False})
+        monkeypatch.setattr(
+            "world.graph_prior.recall_lines",
+            lambda *a, **k: [],
+            raising=False,
+        )
     else:
         monkeypatch.setattr(
             d,
@@ -249,6 +254,16 @@ def _recall_mocks(monkeypatch, wide_rows, graph=None):
                 "new_subsets": [], "new_instances": [], "new_pairs": [],
                 "subsets": [], "instances": graph[0], "pairs": [],
             },
+        )
+        # dispatch._graph_context lit recall_lines (pas derive_graph)
+        lines = [
+            {"content": f"{el} est un(e) {ens}", "source": "graphe"}
+            for el, ens in (graph[0] or [])
+        ]
+        monkeypatch.setattr(
+            "world.graph_prior.recall_lines",
+            lambda *a, **k: lines,
+            raising=False,
         )
 
     def fake_get_tool(name):

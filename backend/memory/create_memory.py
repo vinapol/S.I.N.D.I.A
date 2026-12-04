@@ -4,6 +4,7 @@ from datetime import datetime
 
 from db import get_connection
 from memory.conflicts import detect_and_mark, ensure_source
+from memory.fact_graph_links import commit_graph_for_fact, ensure_table
 from memory.qdrant_store import upsert_fact
 from memory.relations_candidates import propose_candidates
 
@@ -17,6 +18,7 @@ def create_memory(
     valid_from: datetime | None = None,
     valid_until: datetime | None = None,
 ) -> dict:
+    """Graphe d'abord : extract → write graph → fact projection + links."""
     if confiance is None:
         confiance = 1.0
     if not source:
@@ -25,8 +27,15 @@ def create_memory(
         tags = []
     if not 0.0 <= float(confiance) <= 1.0:
         return {"ok": False, "error": "confiance doit être entre 0.0 et 1.0"}
+    content = (content or "").strip()
+    if not content:
+        return {"ok": False, "error": "content vide"}
+
     conn = get_connection()
+    candidats: list[dict] = []
+    graph_commit: dict = {}
     try:
+        ensure_table(conn)
         result = conn.execute(
             """
             INSERT INTO facts (content, tags, user_id, source, confiance, valid_from, valid_until)
@@ -36,24 +45,46 @@ def create_memory(
             """,
             (content, tags, user_id, source, float(confiance), valid_from, valid_until),
         ).fetchone()
-        # Phase 2 : source tracée + détection de conflit (les deux coexistent)
+        fact_id = str(result["id"])
+
         ensure_source(conn, source)
         try:
-            rivals = detect_and_mark(conn, user_id, content, str(result["id"]))
+            rivals = detect_and_mark(conn, user_id, content, fact_id)
         except Exception:
             rivals = []
-        # Auto-alimentation : relations candidates en file de validation
+
+        # 1) Graphe d'abord + ancrage obligatoire
+        graph_commit = commit_graph_for_fact(
+            conn,
+            user_id=user_id,
+            fact_id=fact_id,
+            content=content,
+            source=source,
+            tags=list(tags or []),
+            via="extract",
+            write_graph=True,
+        )
+        if not graph_commit.get("ok"):
+            conn.rollback()
+            return {
+                "ok": False,
+                "error": graph_commit.get("error")
+                or "fait non ancré au graphe",
+            }
+
+        # 2) File HITL pour ambiguïtés / revue (en plus de l'écriture graphe)
         try:
             candidats = propose_candidates(
                 conn,
                 user_id,
-                str(result["id"]),
+                fact_id,
                 content,
                 source,
                 tags=list(tags or []),
             )
         except Exception:
             candidats = []
+
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -61,20 +92,7 @@ def create_memory(
     finally:
         conn.close()
 
-    # Phase 13 — auto-accept post-commit (connexions propres)
-    auto_ids: list[str] = []
-    if candidats:
-        try:
-            from memory.auto_accept import try_auto_accept_relation
-
-            for c in candidats:
-                ar = try_auto_accept_relation(user_id, c["id"])
-                if ar.get("accepted"):
-                    auto_ids.append(c["id"])
-        except Exception:
-            pass
-
-    # Index RAG (best-effort : le fait SQL reste même si Qdrant échoue)
+    # Index RAG (best-effort)
     try:
         upsert_fact(
             fact_id=result["id"],
@@ -89,14 +107,18 @@ def create_memory(
             "rag_warning": str(e),
             "conflits": [str(r["id"]) for r in rivals],
             "candidats": [c["id"] for c in candidats],
-            "auto_accepted": auto_ids,
+            "graph_links": graph_commit.get("links"),
+            "graph_written": graph_commit.get("written"),
         }
 
-    out = {"ok": True, "data": result}
+    out = {
+        "ok": True,
+        "data": result,
+        "graph_links": graph_commit.get("links"),
+        "graph_written": graph_commit.get("written"),
+    }
     if rivals:
         out["conflits"] = [str(r["id"]) for r in rivals]
     if candidats:
         out["candidats"] = [c["id"] for c in candidats]
-    if auto_ids:
-        out["auto_accepted"] = auto_ids
     return out

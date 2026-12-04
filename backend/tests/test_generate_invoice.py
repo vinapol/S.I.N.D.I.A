@@ -31,6 +31,10 @@ def _patch_issuer(gi, monkeypatch, **over):
     base.update(over)
     monkeypatch.setattr(gi, "_issuer_defaults", lambda: dict(base))
     monkeypatch.setattr(gi, "_lookup_entreprise", lambda _s: None)
+    # Isoler les PDF du disque réel (INVOICE_ROOT ≠ MEDIA_ROOT)
+    inv_root = Path(gi.MEDIA_ROOT) / "invoices"
+    inv_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(gi, "INVOICE_ROOT", inv_root)
 
     # Isoler du registre Postgres (CI / machine locale)
     import memory.invoices as inv
@@ -51,6 +55,11 @@ def _patch_issuer(gi, monkeypatch, **over):
             "data": {},
         },
     )
+    # Checklist legacy isolée du Neo4j local (sauf tests graphe dédiés)
+    monkeypatch.setattr(
+        "core.relations_store.get_graph",
+        lambda _uid: {"pairs": set()},
+    )
 
 
 def test_siren_luhn_and_tva():
@@ -68,6 +77,7 @@ def test_generate_invoice_pdf_writes_file(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(gi, "_DEFAULT_TJM", 200.0)
     _patch_issuer(gi, monkeypatch)
 
+    # Par défaut → brouillon BR (pas d'émission FAC directe)
     out = generate_invoice_pdf(
         "moise",
         client_name="ACME SAS",
@@ -75,22 +85,38 @@ def test_generate_invoice_pdf_writes_file(tmp_path: Path, monkeypatch: pytest.Mo
         client_address="1 avenue Client, 69001 Lyon",
         days=3,
         description="Développement application web React et API REST",
-        invoice_number="FAC-TEST-001",
+        invoice_number="BR-TEST-001",
     )
     assert out["ok"] is True
-    assert out["invoice_number"] == "FAC-TEST-001"
-    assert out["archived"] is True
-    assert out["immutable"] is True
+    assert out["invoice_number"] == "BR-TEST-001"
+    assert out["draft"] is True
+    assert out["archived"] is False
+    assert out["immutable"] is False
     assert out["sha256"]
     assert out["total_ht"] == pytest.approx(600.0)
     assert out["total_ttc"] == pytest.approx(600.0)  # franchise 293B
     path = Path(out["path"])
     assert path.is_file()
-    assert "archive" in path.parts
+    assert "drafts" in path.parts
     assert path.stat().st_size > 500
-    assert out["media_uri"].startswith("/media/invoices/moise/archive/")
+    assert out["media_uri"].startswith("/media/invoices/moise/drafts/")
     assert path.read_bytes()[:4] == b"%PDF"
     assert path.with_suffix(".pdf.sha256.json").is_file()
+
+    # Finalisation explicite → FAC immuable
+    fac = generate_invoice_pdf(
+        "moise",
+        client_name="ACME SAS",
+        client_siren="552100554",
+        client_address="1 avenue Client, 69001 Lyon",
+        days=3,
+        description="Développement application web React et API REST",
+        invoice_number="FAC-TEST-001",
+        draft=False,
+    )
+    assert fac["ok"] is True
+    assert fac["immutable"] is True
+    assert "archive" in Path(fac["path"]).parts
 
 
 def test_archive_is_immutable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -105,6 +131,7 @@ def test_archive_is_immutable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         description="Audit technique infrastructure cloud et CI/CD",
         days=1,
         invoice_number="FAC-IMMUT-1",
+        draft=False,
     )
     first = generate_invoice_pdf("moise", **kwargs)
     assert first["ok"] is True
@@ -189,6 +216,7 @@ def test_generate_blocked_without_siren(tmp_path: Path, monkeypatch: pytest.Monk
         days=1,
         description="Prestation de services informatiques et intégration continue",
         force=False,
+        draft=False,
     )
     assert out["ok"] is False
     assert out.get("blocked") is True
@@ -209,6 +237,7 @@ def test_generate_blocked_invalid_client_siren(
         description="Développement module facturation et tests associés",
         days=1,
         force=False,
+        draft=False,
     )
     assert out["ok"] is False
     assert any("SIREN client invalide" in w for w in (out.get("blocking") or []))

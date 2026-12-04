@@ -1,5 +1,16 @@
-import type { KeyboardEvent, MouseEvent } from "react";
-import type { DocumentDetail } from "../../api/documents";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import {
+  previewDocument,
+  type DocumentDetail,
+  type PptxSlidePreview,
+} from "../../api/documents";
 import {
   isDocx,
   isHtml,
@@ -48,6 +59,221 @@ function DownloadLink({
   );
 }
 
+function PptxPreview({
+  doc,
+  fileSrc,
+  large = false,
+}: {
+  doc: DocumentDetail;
+  fileSrc: string;
+  large?: boolean;
+}) {
+  const [slides, setSlides] = useState<PptxSlidePreview[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [current, setCurrent] = useState(0);
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setCurrent(0);
+    previewDocument(doc.id)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.ok || !res.slides?.length) {
+          setError(res.error || "Aperçu slides indisponible");
+          setSlides(null);
+        } else {
+          setSlides(res.slides);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : "Échec aperçu");
+          setSlides(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id]);
+
+  const total = slides?.length ?? 0;
+  const go = useCallback(
+    (dir: -1 | 1) => {
+      if (!total) return;
+      setCurrent((i) => (i + dir + total) % total);
+    },
+    [total],
+  );
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        go(1);
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        go(-1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setCurrent(0);
+      } else if (e.key === "End" && total) {
+        e.preventDefault();
+        setCurrent(total - 1);
+      }
+    };
+    el.addEventListener("keydown", onKey);
+    return () => el.removeEventListener("keydown", onKey);
+  }, [go, total]);
+
+  const slide = slides?.[current] ?? null;
+  // Diapo de titre : 1re slide avec peu de texte (sous-titre seul)
+  const isTitle =
+    slide != null &&
+    current === 0 &&
+    (slide.bullets?.length ?? 0) <= 1;
+
+  return (
+    <div
+      className={`doc-pptx-preview${large ? " doc-pptx-preview--large" : ""}`}
+    >
+      <div className="doc-pptx-toolbar">
+        <span className="doc-pptx-label">Diaporama</span>
+        <div className="doc-pptx-toolbar-actions">
+          {slides ? (
+            <span className="doc-pptx-counter">
+              {current + 1} / {slides.length}
+            </span>
+          ) : null}
+          <DownloadLink
+            fileSrc={fileSrc}
+            filename={doc.filename}
+            label="Télécharger .pptx"
+          />
+        </div>
+      </div>
+      {loading ? <p className="doc-pptx-status">Chargement des diapos…</p> : null}
+      {error ? (
+        <div className="doc-fallback doc-fallback-pptx">
+          <p className="doc-fallback-title">Aperçu limité</p>
+          <p>{error}</p>
+          <DownloadLink
+            fileSrc={fileSrc}
+            filename={doc.filename}
+            label="Télécharger la présentation"
+          />
+        </div>
+      ) : null}
+      {slides && slide ? (
+        <>
+          <div
+            className="doc-pptx-stage-wrap"
+            ref={stageRef}
+            tabIndex={0}
+            role="region"
+            aria-label="Aperçu diaporama"
+          >
+            <button
+              type="button"
+              className="doc-pptx-nav doc-pptx-nav--prev"
+              aria-label="Diapo précédente"
+              onClick={() => go(-1)}
+              disabled={total <= 1}
+            >
+              ‹
+            </button>
+            <article
+              className={`doc-pptx-stage${isTitle ? " doc-pptx-stage--title" : ""}${
+                current % 2 === 1 ? " doc-pptx-stage--alt" : ""
+              }`}
+              aria-live="polite"
+            >
+              <div className="doc-pptx-stage-accent" aria-hidden />
+              <div className="doc-pptx-stage-panel" aria-hidden />
+              <div className="doc-pptx-stage-body">
+                {isTitle ? (
+                  <>
+                    <p className="doc-pptx-kicker">Présentation</p>
+                    <h2 className="doc-pptx-stage-title">{slide.title}</h2>
+                    <p className="doc-pptx-stage-meta">
+                      {slide.bullets?.[0]?.trim() || "SINDIA"}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <header className="doc-pptx-stage-header">
+                      <span className="doc-pptx-idx">{slide.index}</span>
+                      <h2 className="doc-pptx-stage-title">{slide.title}</h2>
+                    </header>
+                    {slide.bullets?.length ? (
+                      <ul className="doc-pptx-stage-bullets">
+                        {slide.bullets.map((b, i) => (
+                          <li key={`${slide.index}-${i}`}>
+                            <span className="doc-pptx-bullet-mark" aria-hidden />
+                            <span>{b}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="doc-pptx-empty">Diapo sans contenu</p>
+                    )}
+                  </>
+                )}
+              </div>
+            </article>
+            <button
+              type="button"
+              className="doc-pptx-nav doc-pptx-nav--next"
+              aria-label="Diapo suivante"
+              onClick={() => go(1)}
+              disabled={total <= 1}
+            >
+              ›
+            </button>
+          </div>
+          <div className="doc-pptx-dots" role="tablist" aria-label="Diapos">
+            {slides.map((s, i) => (
+              <button
+                key={s.index}
+                type="button"
+                role="tab"
+                aria-selected={i === current}
+                aria-label={`Diapo ${i + 1}`}
+                className={`doc-pptx-dot${i === current ? " is-active" : ""}`}
+                onClick={() => setCurrent(i)}
+              />
+            ))}
+          </div>
+          <div className="doc-pptx-thumbs" aria-hidden={false}>
+            {slides.map((s, i) => (
+              <button
+                key={`thumb-${s.index}`}
+                type="button"
+                className={`doc-pptx-thumb${i === current ? " is-active" : ""}${
+                  i === 0 && !s.bullets?.length ? " doc-pptx-thumb--title" : ""
+                }`}
+                onClick={() => setCurrent(i)}
+                title={s.title}
+              >
+                <span className="doc-pptx-thumb-idx">{s.index}</span>
+                <span className="doc-pptx-thumb-title">{s.title}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function DocPreview({ doc, fileSrc, large = false, onExpand }: Props) {
   const text = doc.text || "";
 
@@ -64,21 +290,7 @@ export function DocPreview({ doc, fileSrc, large = false, onExpand }: Props) {
     }
     // Avant HTML/XML : les MIME Open XML contiennent « xml » et ne sont pas prévisualisables.
     if (isPptx(doc)) {
-      return (
-        <div className="doc-fallback doc-fallback-pptx">
-          <p className="doc-fallback-title">Présentation PowerPoint</p>
-          <p>
-            Aperçu natif non disponible pour les fichiers{" "}
-            <code>.pptx</code> / <code>.ppt</code>. Téléchargez le fichier pour
-            l’ouvrir dans PowerPoint ou un lecteur compatible.
-          </p>
-          <DownloadLink
-            fileSrc={fileSrc}
-            filename={doc.filename}
-            label="Télécharger la présentation"
-          />
-        </div>
-      );
+      return <PptxPreview doc={doc} fileSrc={fileSrc} large={large} />;
     }
     if (isDocx(doc)) {
       return (

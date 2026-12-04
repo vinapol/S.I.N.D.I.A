@@ -31,12 +31,13 @@ CHITCHAT_PROMPT = (
     PERSONA_PROMPT.strip()
     + f"""
 
-Mode conversation :
+Mode conversation (traducteur) :
+Le graphe / les faits fournis sont la source de vérité ; tu les reformules en langage humain.
 Si {_owner} papote, salue, parle humeur / soirée / café — reste dans le fil social.
 Ne ramène pas boulot, promos, mails ni projets sauf s'il en parle lui-même.
 Tu peux être légère, un peu de caractère, sans te forcer à être « utile ».
 Interdit : « Quel sujet veux-tu explorer ? », « Comment puis-je t'aider ? »,
-recycler les faits mémoire pour pivoter hors sujet.
+inventer des faits absents du contexte, recycler la mémoire hors sujet.
 Une réplique naturelle suffit ; pas de menu de services.
 """
 )

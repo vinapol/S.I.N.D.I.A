@@ -29,7 +29,7 @@ def _env_flag_on(*names: str, default: str = "0") -> bool:
 # Défaut 0 = comportement historique (save immédiat).
 # HITL_DOCS=1 est un alias (docs + mail via documents.hitl_gate).
 HITL_STRUCTURED_DOCS = _env_flag_on("HITL_STRUCTURED_DOCS", "HITL_DOCS", default="0")
-HITL_STRUCTURED_REPLY = "Plan HITL créé, valide dans Suivi→Plans/Outils."
+HITL_STRUCTURED_REPLY = "Plan HITL créé — Approuver / Modifier ci-dessous (ou Suivi→Plans)."
 
 # Catalogue des types de documents structurés (XML → MD/HTML).
 # « generic » = filet pour tout document hors catalogue.
@@ -296,8 +296,22 @@ def _render_section_md(section: ET.Element) -> list[str]:
                 lines.append("")
         elif name == "item":
             t = _text(child)
-            if t:
-                lines.append(f"- {t}")
+            url = (child.attrib.get("url") or "").strip()
+            title_attr = (child.attrib.get("title") or "").strip()
+            if url:
+                label = title_attr or t.replace(f" — {url}", "").replace(url, "").strip(" —") or t or url
+                lines.append(f"- [{label}]({url})")
+                if t and url not in t and title_attr and t != title_attr:
+                    lines.append(f"  {t}")
+            elif t:
+                # Auto-lien si « Title — https://… »
+                m = re.search(r"(https?://\S+)\s*$", t)
+                if m:
+                    url_m = m.group(1)
+                    label = t[: m.start()].strip(" —–-") or url_m
+                    lines.append(f"- [{label}]({url_m})")
+                else:
+                    lines.append(f"- {t}")
         elif name == "action":
             owner = (child.attrib.get("owner") or "").strip()
             due = (child.attrib.get("due") or "").strip()
@@ -376,6 +390,17 @@ def render_html(root: ET.Element) -> str:
             body_parts.append(f"<h3>{html.escape(line[4:])}</h3>")
         elif line.startswith("- [ ] "):
             body_parts.append(f"<li>{html.escape(line[6:])}</li>")
+        elif line.startswith("- ["):
+            # Markdown link : - [label](url)
+            m = re.match(r"- \[([^\]]+)\]\(([^)]+)\)\s*$", line)
+            if m:
+                label, url = m.group(1), m.group(2)
+                body_parts.append(
+                    f'<li><a href="{html.escape(url, quote=True)}">'
+                    f"{html.escape(label)}</a></li>"
+                )
+            else:
+                body_parts.append(f"<li>{html.escape(line[2:])}</li>")
         elif line.startswith("- "):
             body_parts.append(f"<li>{html.escape(line[2:])}</li>")
         elif line.startswith("**") and line.endswith("**") is False and "**" in line:
@@ -1128,6 +1153,23 @@ def _propose_structured_doc_plan(
     finally:
         conn.close()
 
+    preview_md = ""
+    try:
+        preview_md = render_markdown(ET.fromstring(xml))[:4000]
+    except Exception:
+        preview_md = f"# {title}\n\n(aperçu indisponible)\n"
+    fence_payload = {
+        "plan_id": plan_id,
+        "title": title,
+        "formats": fmt,
+        "doc_type": doc_type,
+        "preview_md": preview_md,
+    }
+    reply = (
+        f"{HITL_STRUCTURED_REPLY}\n\n"
+        f"```hitl-doc\n{json.dumps(fence_payload, ensure_ascii=False)}\n```"
+    )
+
     return {
         "ok": True,
         "hitl_pending": True,
@@ -1157,7 +1199,7 @@ def _propose_structured_doc_plan(
             }
         ],
         "errors": [],
-        "reply": HITL_STRUCTURED_REPLY,
+        "reply": reply,
         "data": {"id": plan_id, "statut": "pending", "goal": goal},
     }
 

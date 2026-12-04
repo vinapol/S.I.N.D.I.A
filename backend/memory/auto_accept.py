@@ -23,6 +23,9 @@ MIN_SUPPORT = int(os.getenv("HITL_AUTO_MIN_SUPPORT", "3"))
 MIN_SOURCE = float(os.getenv("HITL_AUTO_MIN_SOURCE", "0.85"))
 CAUSAL_MIN_OCC = int(os.getenv("HITL_AUTO_CAUSAL_MIN_OCC", "5"))
 CAUSAL_MIN_TAUX = float(os.getenv("HITL_AUTO_CAUSAL_MIN_TAUX", "0.85"))
+# Transitions delta_slots : barre dédiée (ne baisse pas celle des anomalies)
+CAUSAL_TRANSITION_MIN_OCC = int(os.getenv("HITL_AUTO_CAUSAL_TRANSITION_MIN_OCC", "4"))
+CAUSAL_TRANSITION_MIN_TAUX = float(os.getenv("HITL_AUTO_CAUSAL_TRANSITION_MIN_TAUX", "0.80"))
 
 _GENERALIZE_RE = re.compile(r"^consolidation:generalize:(\d+)$")
 
@@ -47,6 +50,8 @@ def status() -> dict[str, Any]:
         "min_source": MIN_SOURCE,
         "causal_min_occ": CAUSAL_MIN_OCC,
         "causal_min_taux": CAUSAL_MIN_TAUX,
+        "causal_transition_min_occ": CAUSAL_TRANSITION_MIN_OCC,
+        "causal_transition_min_taux": CAUSAL_TRANSITION_MIN_TAUX,
         "blocked_ast_rels": sorted(AST_PAIR_RELS),
         "veille_auto_blocked": True,
     }
@@ -116,9 +121,14 @@ def eligible_relation(cand: dict, *, source_confiance: float | None = None) -> b
 def eligible_causal(cand: dict) -> bool:
     if not ACTIVE:
         return False
-    if int(cand.get("occurrences") or 0) < CAUSAL_MIN_OCC:
+    source = str(cand.get("source") or "")
+    if source.startswith("learn:delta_slots"):
+        min_occ, min_taux = CAUSAL_TRANSITION_MIN_OCC, CAUSAL_TRANSITION_MIN_TAUX
+    else:
+        min_occ, min_taux = CAUSAL_MIN_OCC, CAUSAL_MIN_TAUX
+    if int(cand.get("occurrences") or 0) < min_occ:
         return False
-    if float(cand.get("taux") or 0) < CAUSAL_MIN_TAUX:
+    if float(cand.get("taux") or 0) < min_taux:
         return False
     if cand.get("ever_rejected"):
         return False
@@ -232,7 +242,7 @@ def try_auto_accept_causal(user_id: str, candidate_id: str) -> dict[str, Any]:
     try:
         cand = conn.execute(
             """
-            SELECT id, user_id, metrique_a, metrique_b, occurrences, taux, statut
+            SELECT id, user_id, metrique_a, metrique_b, occurrences, taux, statut, source
             FROM causal_candidates
             WHERE user_id = %s AND id = %s
             """,

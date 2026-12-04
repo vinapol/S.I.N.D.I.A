@@ -39,6 +39,15 @@ AUTO_SAFE_TOOLS = frozenset(
         "desktop_notify",
         "ensure_world_plan",
         "ensure_daily_objectives",
+        "set_day_goal",
+        "increment_day_goal",
+        "day_goal_status",
+        "list_day_opportunities",
+        "decide_next",
+        "decide_status",
+        "agent_tick",
+        "agent_status",
+        "agent_enable",
         "system_stats",
     }
 )
@@ -437,12 +446,32 @@ def _verifier_predictions(conn, user_id: str, clock: Horloge | None, now: dateti
 
 
 def verifier_contenu(conn, user_id: str, verification: dict) -> str:
-    """Vérification déterministe d'une prédiction sur les dernières mesures.
+    """Vérification déterministe d'une prédiction.
 
-    Formats : {type: metrique_inf | metrique_sup, metrique, seuil}.
+    Formats :
+      {type: metrique_inf | metrique_sup, metrique, seuil} — table mesures
+      {type: slot_sup | slot_inf, slot_id, seuil} — DigitalState (lecture)
     Sans format connu → indeterminee (la confiance ne bouge pas).
     """
     t = verification.get("type")
+    if t in {"slot_sup", "slot_inf"}:
+        try:
+            from world.continuous import get_cached_state
+            from world.digital_state import build_digital_state
+
+            state = get_cached_state(user_id) or build_digital_state(user_id)
+            sid = str(verification.get("slot_id") or verification.get("metrique") or "")
+            slot = ((state.get("slots") or {}).get(sid) or {})
+            raw = slot.get("value")
+            if raw is None:
+                return "indeterminee"
+            valeur = float(raw)
+            seuil = float(verification.get("seuil") or 0.0)
+            if t == "slot_inf":
+                return "correcte" if valeur <= seuil else "fausse"
+            return "correcte" if valeur >= seuil else "fausse"
+        except Exception:
+            return "indeterminee"
     if t not in {"metrique_inf", "metrique_sup"}:
         return "indeterminee"
     row = conn.execute(

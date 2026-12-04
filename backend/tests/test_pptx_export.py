@@ -71,10 +71,10 @@ def test_collect_slides_from_xml():
     root = ET.fromstring(_PRESENTATION_XML.strip())
     slides = _collect_slides(root)
     assert len(slides) >= 2
-    titles = [t for t, _ in slides]
+    titles = [s["title"] for s in slides]
     assert "Contexte" in titles
     assert "Suite" in titles
-    bullets_ctx = dict(slides)["Contexte"]
+    bullets_ctx = next(s["bullets"] for s in slides if s["title"] == "Contexte")
     assert any("Point A" in b for b in bullets_ctx)
 
 

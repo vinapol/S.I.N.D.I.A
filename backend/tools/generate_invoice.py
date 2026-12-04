@@ -28,6 +28,16 @@ MEDIA_ROOT = Path(os.getenv("MEDIA_PATH", str(_BACKEND / "data" / "media")))
 if not MEDIA_ROOT.is_absolute():
     MEDIA_ROOT = (_BACKEND / MEDIA_ROOT).resolve()
 
+# Factures hors MEDIA (ex. …/sindia-data/invoices) — URI publique reste /media/invoices/…
+_default_inv = Path(
+    os.getenv("SINDIA_DATA_DIR") or (MEDIA_ROOT.parent.parent)
+) / "invoices"
+INVOICE_ROOT = Path(
+    os.getenv("INVOICE_PATH") or os.getenv("INVOICES_PATH") or str(_default_inv)
+)
+if not INVOICE_ROOT.is_absolute():
+    INVOICE_ROOT = (_BACKEND / INVOICE_ROOT).resolve()
+
 _SIREN_RE = re.compile(r"\b(\d{9})\b")
 _SIRET_RE = re.compile(r"\b(\d{14})\b")
 _CP_RE = re.compile(r"\b\d{5}\b")
@@ -128,7 +138,7 @@ def _address_complete(addr: str | None) -> bool:
 
 def _description_detailed(desc: str | None) -> bool:
     d = (desc or "").strip()
-    if len(d) < 40:
+    if not d:
         return False
     # Trop générique : « Prestation — 4 jour(s)-homme »
     if re.fullmatch(
@@ -136,7 +146,12 @@ def _description_detailed(desc: str | None) -> bool:
         d,
     ):
         return False
-    return True
+    if re.fullmatch(r"(?i)prestation(?:\s+de\s+services?)?", d):
+        return False
+    # Objet explicite (ex. « contrat SDR — forfait … ») : seuil souple
+    if len(d) >= 12 and not re.match(r"(?i)^prestation\b", d):
+        return True
+    return len(d) >= 40
 
 
 def _lookup_entreprise(siren: str) -> dict[str, str] | None:
@@ -434,6 +449,29 @@ def _archive_write(path: Path, pdf_bytes: bytes) -> dict[str, str]:
     return meta
 
 
+def _draft_write(path: Path, pdf_bytes: bytes) -> dict[str, str]:
+    """Écrit / écrase un PDF brouillon (modifiable, pas d'immutabilité)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for p in (path, path.with_suffix(path.suffix + ".sha256.json")):
+        if p.exists():
+            try:
+                p.chmod(0o644)
+            except OSError:
+                pass
+            p.unlink(missing_ok=True)
+    digest = hashlib.sha256(pdf_bytes).hexdigest()
+    path.write_bytes(pdf_bytes)
+    meta = {
+        "sha256": digest,
+        "bytes": str(len(pdf_bytes)),
+        "archived_at": date.today().isoformat(),
+        "status": "draft",
+    }
+    meta_path = path.with_suffix(path.suffix + ".sha256.json")
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return meta
+
+
 def generate_invoice_pdf(
     user_id: str = DEFAULT_USER_ID,
     *,
@@ -452,9 +490,19 @@ def generate_invoice_pdf(
     tva_rate: float | None = None,
     notes: str | None = None,
     force: bool = False,
+    draft: bool = True,
+    tjm: float | None = None,
+    unit_price_ht: float | None = None,
+    amount_ht: float | None = None,
+    document_kind: str | None = None,
+    credit_of: str | None = None,
     **_extra,
 ) -> dict[str, Any]:
-    """Crée une facture PDF finale sous MEDIA_PATH/invoices/{user}/archive/…"""
+    """Crée une facture PDF.
+
+    Par défaut : brouillon ``BR-…`` (écrasable). L'émission ``FAC-…`` immuable
+    passe par ``draft=False`` (finalisation) ou un avoir. Jamais de suppression d'émis.
+    """
     uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     issuer = _issuer_defaults()
     client = (client_name or "Client").strip() or "Client"
@@ -463,6 +511,27 @@ def generate_invoice_pdf(
     c_tva = (client_tva or "").strip()
     desc_in = (description or "").strip()
     prestation_in = (prestation or _extra.get("prestation_id") or "").strip() or None
+
+    def _as_price(*vals: Any) -> float | None:
+        for v in vals:
+            if v is None or v == "":
+                continue
+            try:
+                n = float(str(v).replace(",", ".").replace("€", "").strip())
+            except Exception:
+                continue
+            if n > 0:
+                return n
+        return None
+
+    price_override = _as_price(
+        unit_price_ht,
+        tjm,
+        _extra.get("unit_price_ht"),
+        _extra.get("tjm"),
+        _extra.get("prix"),
+    )
+    forfait_ht = _as_price(amount_ht, _extra.get("amount_ht"), _extra.get("total_ht"))
 
     blob = " ".join(
         str(x)
@@ -518,9 +587,29 @@ def generate_invoice_pdf(
         if am and _address_complete(am.group(1)):
             c_addr = am.group(1).strip(" .,;")
 
+    kind = (document_kind or _extra.get("document_kind") or "").strip().lower()
+    if credit_of or kind == "avoir":
+        kind = "avoir"
+    is_avoir = kind == "avoir"
+
+    # Nouvelle facture = toujours brouillon, sauf finalisation explicite (draft=False)
+    # ou avoir (document émis).
+    if "draft" in _extra:
+        draft_flag = bool(_extra.get("draft"))
+    else:
+        draft_flag = bool(draft)
+    if is_avoir:
+        draft_flag = False
+    # force = by-pass checklist uniquement — jamais d'émission FAC directe
     force_flag = bool(force) or bool(
-        re.search(r"(?i)\b(?:force|brouillon|draft)\b", blob)
+        re.search(
+            r"(?i)\b(?:force|r[eé]g[eé]n[eè]r\w*|refaire|recommenc\w*)\b",
+            blob,
+        )
     )
+    if draft_flag:
+        # Sur brouillon, « force » ne sert qu'à ignorer la checklist (déjà non bloquante)
+        force_flag = False
 
     franchise = _is_franchise(issuer.get("tva") or "")
     issuer_ok = _siren_luhn_ok(issuer.get("siren") or "") if issuer.get("siren") else False
@@ -559,7 +648,32 @@ def generate_invoice_pdf(
             unit_tjm = float(resolved.get("tjm") or _DEFAULT_TJM)
         except Exception:
             unit_tjm = _DEFAULT_TJM
-        if days is not None and not re.search(r"(?i)\bjour", nature):
+        # Prix chat / tool prioritaire sur catalogue / .env
+        if not price_override and blob:
+            m_pu = re.search(
+                r"(?:(?:\btjm\b|\bà)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:€|eur)?"
+                r"|(\d+(?:[.,]\d+)?)\s*(?:€|eur)\s*(?:ht\s*)?/\s*(?:jours?|jh|j\b))",
+                blob,
+                re.I,
+            )
+            if m_pu:
+                price_override = _as_price(m_pu.group(1) or m_pu.group(2))
+            if not forfait_ht:
+                m_fo = re.search(
+                    r"(?i)\b(?:forfait|total|montant)\s*[:=]?\s*"
+                    r"(\d+(?:[.,]\d+)?)\s*(?:€|eur)?",
+                    blob,
+                )
+                if m_fo:
+                    forfait_ht = _as_price(m_fo.group(1))
+        if price_override:
+            unit_tjm = float(price_override)
+        if forfait_ht and (days is None or qty == 1.0):
+            # Forfait = 1 ligne au montant HT donné
+            qty = 1.0
+            unit_tjm = float(forfait_ht)
+            desc = f"{nature} — forfait {_euro(unit_tjm)} HT"
+        elif days is not None and not re.search(r"(?i)\bjour", nature):
             desc = (
                 f"{nature} — {qty:g} jour(s)-homme à {_euro(unit_tjm)} HT / jour"
             )
@@ -570,7 +684,9 @@ def generate_invoice_pdf(
         else:
             desc = nature
             if days is not None and not re.search(r"(?i)\bjour", desc):
-                desc = f"{desc} — {qty:g} jour(s)-homme"
+                desc = f"{desc} — {qty:g} jour(s)-homme à {_euro(unit_tjm)} HT / jour"
+            elif price_override and not re.search(r"(?i)\d[\d\s.,]*\s*€", desc):
+                desc = f"{desc} — {_euro(unit_tjm)} HT / jour"
         parsed = [
             {
                 "description": desc,
@@ -597,23 +713,74 @@ def generate_invoice_pdf(
 
     line_desc = " | ".join(str(ln["description"]) for ln in parsed)
 
-    warnings = _checklist_warnings(
-        issuer,
-        client_siren=c_siren,
-        client_address=c_addr,
-        description=line_desc,
-        issuer_siren_ok=issuer_ok or not bool(issuer.get("siren")),
-        client_siren_ok=client_ok or not bool(c_siren),
-    )
-    # Si SIREN présent mais invalide, forcer le flag ok à False dans checklist
-    if issuer.get("siren") and not issuer_ok:
-        pass  # déjà dans warnings
-    if c_siren and not client_ok:
-        pass
+    # Snapshot + checklist graphe (pairs mentionne) ; legacy si graphe vide
+    from world.invoice_graph_check import InvoiceSnapshot, evaluate_invoice_mentions
 
-    gaps = _blocking_gaps(warnings)
-    if gaps and not force_flag:
+    try:
+        _issued_preview = (
+            date.fromisoformat(issue_date) if issue_date else date.today()
+        )
+    except Exception:
+        _issued_preview = date.today()
+    try:
+        _service_preview = (
+            date.fromisoformat(service_date) if service_date else _issued_preview
+        )
+    except Exception:
+        _service_preview = _issued_preview
+    _due_preview = _issued_preview + timedelta(
+        days=max(0, int(due_days if due_days is not None else 30))
+    )
+    _qty = sum(float(ln.get("quantity") or 0) for ln in parsed) or None
+    _pu = float(parsed[0]["unit_price_ht"]) if parsed else None
+    _ht = sum(
+        float(ln.get("quantity") or 0) * float(ln.get("unit_price_ht") or 0)
+        for ln in parsed
+    )
+    _tva_amt = sum(
+        float(ln.get("quantity") or 0)
+        * float(ln.get("unit_price_ht") or 0)
+        * (float(ln.get("tva_rate") or 0) / 100.0)
+        for ln in parsed
+    )
+    snap = InvoiceSnapshot(
+        issuer_name=issuer.get("name") or "",
+        issuer_siren=issuer.get("siren") or "",
+        issuer_siret=issuer.get("siret") or "",
+        issuer_address=issuer.get("address") or "",
+        issuer_forme=issuer.get("forme") or "",
+        issuer_tva=issuer.get("tva") or "",
+        issuer_siren_ok=issuer_ok if issuer.get("siren") else False,
+        client_name=client or "",
+        client_siren=c_siren or "",
+        client_address=c_addr or "",
+        client_tva=c_tva or "",
+        client_siren_ok=client_ok if c_siren else False,
+        description=line_desc,
+        quantity=_qty,
+        unit_price_ht=_pu,
+        total_ht=_ht if parsed else None,
+        total_tva=_tva_amt if parsed else None,
+        total_ttc=(_ht + _tva_amt) if parsed else None,
+        tva_rate=rate if not franchise else 0.0,
+        issue_date=_issued_preview.isoformat(),
+        service_date=_service_preview.isoformat(),
+        due_date=_due_preview.isoformat(),
+        invoice_number=(invoice_number or "").strip(),
+        franchise=franchise,
+        has_penalties=True,  # PDF FR inclut toujours les mentions légales
+        has_indemnite_40=True,
+        has_escompte=True,
+        lines=list(parsed),
+    )
+    graph_check = evaluate_invoice_mentions(uid, snap)
+    warnings = list(graph_check.get("warnings") or [])
+    gaps = list(graph_check.get("blocking") or [])
+    # Brouillon : on émet quand même (warnings conservés). Force : by-pass.
+    if gaps and not force_flag and not draft_flag:
         hint_parts = []
+        if graph_check.get("hint"):
+            hint_parts.append(str(graph_check["hint"]))
         if any("Adresse postale émetteur" in g for g in gaps):
             hint_parts.append("renseigne INVOICE_ISSUER_ADDRESS dans .env")
         if any("Adresse postale du client" in g for g in gaps):
@@ -622,14 +789,24 @@ def generate_invoice_pdf(
             hint_parts.append("détaille la prestation (prestation: …)")
         if any("SIREN" in g for g in gaps):
             hint_parts.append("vérifie les SIREN (9 chiffres, clé valide)")
+        detail = " ; ".join(gaps[:3])
         return {
             "ok": False,
             "blocked": True,
-            "error": "Checklist facture incomplète — mentions obligatoires manquantes.",
+            "error": (
+                "Checklist facture incomplète — "
+                + (detail or "mentions obligatoires manquantes.")
+            ),
             "warnings": warnings,
             "blocking": gaps,
+            "graph_checklist": {
+                "source": graph_check.get("source"),
+                "required_count": graph_check.get("required_count"),
+                "missing": graph_check.get("missing"),
+                "unmapped": graph_check.get("unmapped"),
+            },
             "hint": " ; ".join(hint_parts)
-            or "Complète les mentions ou dis « brouillon ».",
+            or "Complète les mentions ou dis « brouillon » (provisoire).",
             "issuer_siren": issuer.get("siren") or None,
         }
 
@@ -647,8 +824,8 @@ def generate_invoice_pdf(
         serviced = issued
     due = issued + timedelta(days=max(0, int(due_days if due_days is not None else 30)))
 
-    # N° déjà référencé dans le registre → bloquer (sauf force → nouveau n°)
-    if invoice_number and str(invoice_number).strip() and not force_flag:
+    # N° déjà référencé → bloquer (sauf force → nouveau n°, ou brouillon réécriture)
+    if invoice_number and str(invoice_number).strip() and not force_flag and not draft_flag:
         try:
             from memory.invoices import number_exists
 
@@ -658,28 +835,52 @@ def generate_invoice_pdf(
                     "blocked": True,
                     "error": (
                         f"N° {str(invoice_number).strip()} déjà enregistré "
-                        "dans le registre."
+                        "dans le registre (immuable)."
                     ),
                     "invoice_number": str(invoice_number).strip(),
-                    "hint": "Consulte-le (`montre facture FAC-…`) ou génère sans n° forcé.",
+                    "hint": (
+                        "Consulte-le, ou annule via un avoir "
+                        "(« avoir pour FAC-… »). Pas de suppression."
+                    ),
                 }
         except Exception:
             pass
 
-    number = _invoice_number(
-        uid,
-        None if force_flag and invoice_number else invoice_number,
-        when=issued,
-    )
-    # force + n° déjà pris → allouer un nouveau
-    if force_flag and invoice_number:
-        try:
-            from memory.invoices import number_exists
+    if draft_flag:
+        if invoice_number and str(invoice_number).strip().upper().startswith("BR-"):
+            number = str(invoice_number).strip()
+        else:
+            try:
+                from memory.invoices import allocate_draft_number
 
-            if number_exists(uid, str(invoice_number).strip()):
-                number = _invoice_number(uid, None, when=issued)
-        except Exception:
-            pass
+                number = allocate_draft_number(uid, when=issued)
+            except Exception:
+                number = f"BR-{issued.strftime('%Y%m')}-{uuid4().hex[:4].upper()}"
+    elif is_avoir:
+        if invoice_number and str(invoice_number).strip().upper().startswith("AVOIR-"):
+            number = str(invoice_number).strip()
+        else:
+            try:
+                from memory.invoices import allocate_avoir_number
+
+                number = allocate_avoir_number(uid, when=issued)
+            except Exception:
+                number = f"AVOIR-{issued.strftime('%Y%m')}-{uuid4().hex[:4].upper()}"
+    else:
+        number = _invoice_number(
+            uid,
+            None if force_flag and invoice_number else invoice_number,
+            when=issued,
+        )
+        # force + n° déjà pris → allouer un nouveau FAC (jamais écraser)
+        if force_flag and invoice_number:
+            try:
+                from memory.invoices import number_exists
+
+                if number_exists(uid, str(invoice_number).strip()):
+                    number = _invoice_number(uid, None, when=issued)
+            except Exception:
+                pass
 
     rows_calc: list[dict[str, Any]] = []
     total_ht = 0.0
@@ -714,28 +915,37 @@ def generate_invoice_pdf(
             "hint": "pip install reportlab",
         }
 
-    out_dir = MEDIA_ROOT / "invoices" / uid / "archive"
+    sub = "drafts" if draft_flag else "archive"
+    out_dir = INVOICE_ROOT / uid / sub
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_num = re.sub(r"[^A-Za-z0-9._\-]+", "_", number)[:80]
     path = out_dir / f"{safe_num}.pdf"
-    rel = f"invoices/{uid}/archive/{path.name}"
+    rel = f"invoices/{uid}/{sub}/{path.name}"
     media_uri = f"/media/{rel}"
 
-    if path.exists() and not force_flag:
+    if not draft_flag and path.exists() and not force_flag:
         return {
             "ok": False,
             "blocked": True,
             "error": f"Facture {number} déjà archivée (inaltérable).",
             "media_uri": media_uri,
             "path": str(path),
-            "hint": "Utilise un autre n° ou consulte l'archive existante.",
+            "hint": "Pas de suppression : consulte l'archive ou émets un avoir.",
         }
-    if path.exists() and force_flag:
-        # Jamais écraser : nouveau n° séquentiel
-        number = _invoice_number(uid, None, when=issued)
+    if not draft_flag and path.exists() and force_flag:
+        # Jamais écraser un original : nouveau n° séquentiel
+        if is_avoir:
+            try:
+                from memory.invoices import allocate_avoir_number
+
+                number = allocate_avoir_number(uid, when=issued)
+            except Exception:
+                number = _invoice_number(uid, None, when=issued)
+        else:
+            number = _invoice_number(uid, None, when=issued)
         safe_num = re.sub(r"[^A-Za-z0-9._\-]+", "_", number)[:80]
         path = out_dir / f"{safe_num}.pdf"
-        rel = f"invoices/{uid}/archive/{path.name}"
+        rel = f"invoices/{uid}/{sub}/{path.name}"
         media_uri = f"/media/{rel}"
 
     styles = getSampleStyleSheet()
@@ -771,8 +981,21 @@ def generate_invoice_pdf(
         bottomMargin=16 * mm,
     )
     story: list[Any] = []
-    story.append(Paragraph("FACTURE", title_style))
+    if draft_flag:
+        doc_title = "BROUILLON — FACTURE"
+    elif is_avoir:
+        doc_title = "AVOIR"
+    else:
+        doc_title = "FACTURE"
+    story.append(Paragraph(doc_title, title_style))
     story.append(Paragraph(f"N° <b>{number}</b>", body))
+    if credit_of:
+        story.append(
+            Paragraph(
+                f"Avoir relatif à la facture <b>{str(credit_of).strip()}</b>",
+                body,
+            )
+        )
     story.append(
         Paragraph(
             f"Date d'émission : {issued.isoformat()}<br/>"
@@ -874,8 +1097,15 @@ def generate_invoice_pdf(
     if notes:
         story.append(Paragraph("Notes", h_style))
         story.append(Paragraph(str(notes), small))
-    if warnings and force_flag:
-        story.append(Paragraph("Mentions à vérifier (émission forcée)", h_style))
+    if warnings and (force_flag or draft_flag):
+        story.append(
+            Paragraph(
+                "Mentions à vérifier (brouillon)"
+                if draft_flag
+                else "Mentions à vérifier (émission forcée)",
+                h_style,
+            )
+        )
         story.append(
             Paragraph("<br/>".join(f"• {w}" for w in warnings), small)
         )
@@ -883,7 +1113,7 @@ def generate_invoice_pdf(
     doc.build(story)
     pdf_bytes = buf.getvalue()
     try:
-        meta = _archive_write(path, pdf_bytes)
+        meta = _draft_write(path, pdf_bytes) if draft_flag else _archive_write(path, pdf_bytes)
     except FileExistsError as exc:
         return {
             "ok": False,
@@ -891,7 +1121,15 @@ def generate_invoice_pdf(
             "error": str(exc),
             "media_uri": media_uri,
             "path": str(path),
+            "hint": "Pas de suppression d'une facture émise — utilise un avoir.",
         }
+
+    status_val = "draft" if draft_flag else "archived"
+    doc_label = (
+        "Brouillon"
+        if draft_flag
+        else ("Avoir" if is_avoir else "Facture")
+    )
 
     document_id: str | None = None
     try:
@@ -902,7 +1140,7 @@ def generate_invoice_pdf(
             path.name,
             pdf_bytes,
             mime_type="application/pdf",
-            title=f"Facture {number} — {client}",
+            title=f"{doc_label} {number} — {client}",
         )
         if saved.get("ok") and isinstance(saved.get("data"), dict):
             document_id = str(saved["data"].get("id") or "") or None
@@ -912,6 +1150,17 @@ def generate_invoice_pdf(
     invoice_id: str | None = None
     try:
         from memory.invoices import register_invoice
+
+        meta_extra: dict[str, Any] = {
+            "categorie_operation": "prestation_services",
+            "warnings": warnings,
+            "document_kind": "avoir" if is_avoir else ("draft" if draft_flag else "invoice"),
+        }
+        if credit_of:
+            meta_extra["credit_of"] = str(credit_of).strip()
+        if chosen_prestation:
+            meta_extra["prestation_id"] = chosen_prestation.get("id")
+            meta_extra["prestation_label"] = chosen_prestation.get("label")
 
         reg = register_invoice(
             uid,
@@ -945,20 +1194,9 @@ def generate_invoice_pdf(
                 "media_uri": media_uri,
                 "document_id": document_id,
                 "sha256": meta.get("sha256"),
-                "status": "archived",
+                "status": status_val,
                 "franchise_293b": franchise,
-                "meta": {
-                    "categorie_operation": "prestation_services",
-                    "warnings": warnings,
-                    **(
-                        {
-                            "prestation_id": chosen_prestation.get("id"),
-                            "prestation_label": chosen_prestation.get("label"),
-                        }
-                        if chosen_prestation
-                        else {}
-                    ),
-                },
+                "meta": meta_extra,
             },
         )
         if reg.get("ok"):
@@ -969,8 +1207,13 @@ def generate_invoice_pdf(
     try:
         from memory.create_memory import create_memory
 
+        verb = (
+            "brouillon enregistré"
+            if draft_flag
+            else ("avoir archivé" if is_avoir else "archivée")
+        )
         create_memory(
-            f"Facture {number} archivée pour {client} — {_euro(total_ttc)} TTC "
+            f"{doc_label} {number} {verb} pour {client} — {_euro(total_ttc)} TTC "
             f"(media:{media_uri} sha256:{meta.get('sha256', '')[:16]}…"
             + (f" id:{invoice_id}" if invoice_id else "")
             + (f" doc:{document_id}" if document_id else "")
@@ -978,7 +1221,7 @@ def generate_invoice_pdf(
             tags=[
                 "facture",
                 "invoice",
-                "archive",
+                "draft" if draft_flag else "archive",
                 f"media:{media_uri}",
                 f"ref:{number}",
                 number,
@@ -999,8 +1242,10 @@ def generate_invoice_pdf(
         "media_uri": media_uri,
         "document_id": document_id,
         "sha256": meta.get("sha256"),
-        "archived": True,
-        "immutable": True,
+        "archived": not draft_flag,
+        "immutable": not draft_flag,
+        "draft": draft_flag,
+        "credit_of": str(credit_of).strip() if credit_of else None,
         "registered": bool(invoice_id),
         "client": client,
         "client_address": c_addr,
@@ -1015,9 +1260,17 @@ def generate_invoice_pdf(
         "franchise_293b": franchise,
         "tjm": _DEFAULT_TJM,
         "warnings": warnings,
+        "graph_checklist": {
+            "source": graph_check.get("source"),
+            "required_count": graph_check.get("required_count"),
+            "missing": graph_check.get("missing"),
+            "unmapped": graph_check.get("unmapped"),
+            "hint": graph_check.get("hint"),
+        },
         "issue_date": issued.isoformat(),
         "due_date": due.isoformat(),
         "categorie_operation": "prestation_services",
         "format": "pdf",
-        "status": "archived",
+        "status": status_val,
+        "document_kind": "avoir" if is_avoir else ("draft" if draft_flag else "invoice"),
     }

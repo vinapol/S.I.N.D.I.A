@@ -33,7 +33,7 @@ TEXT          ?= Bonjour, je suis SINDIA.
 # 1 seul worker : obligatoire avec --reload ; aussi avec libs natives (TTS/STT).
 UVICORN_WORKERS ?= 1
 
-.PHONY: help dev setup backend frontend mobile desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
+.PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
 
 help: ## Affiche cette aide
@@ -61,6 +61,7 @@ setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
 	@-$(PY) -m pip install -r $(BACKEND)/requirements-voice.txt
 	@$(PY) -m pip install pocket-tts --extra-index-url https://download.pytorch.org/whl/cpu
 	@cd $(FRONTEND) && npm install
+	@cd $(MOBILE) && npm install
 	@$(MAKE) -s env
 	@echo "→ Prêt. Lance tout avec : make dev"
 
@@ -72,6 +73,16 @@ backend: ## Lance l'API seule (uvicorn --reload, 1 worker implicite, $(BACKEND_H
 backend-watch: ## API stable + auto-relance après crash natif (nuit / L2) — sans --reload, workers=$(UVICORN_WORKERS)
 	UVICORN_WORKERS=$(UVICORN_WORKERS) ./scripts/backend-watch.sh
 
+backend-restart: ## Tue uvicorn (:$(BACKEND_PORT)) pour que backend-watch recharge code + .env
+	@echo "[restart] kill uvicorn / port $(BACKEND_PORT)…"
+	@pkill -f "uvicorn main:app --host" >/dev/null 2>&1 || true
+	@fuser -k $(BACKEND_PORT)/tcp >/dev/null 2>&1 || true
+	@for i in 1 2 3 4 5 6 7 8 9 10; do \
+		curl -sf --max-time 1 http://127.0.0.1:$(BACKEND_PORT)/health >/dev/null 2>&1 && echo "[restart] OK" && exit 0; \
+		sleep 1; \
+	done; \
+	echo "[restart] pas encore up — lance \`make backend-watch\` si besoin"; exit 1
+
 frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
@@ -80,8 +91,11 @@ desktop: ## App desktop Tauri (réutilise Vite sur $(FRONTEND_PORT) s'il tourne 
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		FRONTEND_HOST=127.0.0.1 FRONTEND_PORT=$(FRONTEND_PORT) npm run desktop
 
-mobile: ## Lance l'app mobile (Expo, QR du LAN ; a = émulateur, i = iOS)
-	cd $(MOBILE) && exec env -u CI script -qec "npx expo start" /dev/null
+mobile-env: ## Écrit EXPO_PUBLIC_API_BASE (IPv4 LAN) dans mobile/.env
+	./scripts/mobile-lan-env.sh
+
+mobile: mobile-env ## Lance l'app mobile (Expo --lan ; a = émulateur, i = iOS)
+	cd $(MOBILE) && exec env -u CI script -qec "npx expo start --lan" /dev/null
 
 speak: ## Synthétise TEXT avec Pocket TTS (make speak TEXT="...")
 	@cd $(BACKEND) && ../$(PY) -c 'from voice.tts import speak; print(speak("$(TEXT)"))'
@@ -111,6 +125,9 @@ banner: ## Affiche les adresses de démarrage
 	@echo "  └──────────────────────────────────────────────────┘"
 	@echo "  S.I.N.D.I.A  →  http://localhost:$(FRONTEND_PORT)"
 	@echo "  API          →  $(BACKEND_URL)   (docs : $(BACKEND_URL)/docs)"
+	@LAN_API=$$(./scripts/mobile-lan-env.sh --print 2>/dev/null || true); \
+	if [ -n "$$LAN_API" ]; then echo "  Mobile LAN   →  $$LAN_API"; \
+	else echo "  Mobile LAN   →  (IPv4 LAN indisponible)"; fi
 	@echo "  Postgres     →  127.0.0.1:5433  (sindia/sindia)"
 	@echo "  Qdrant       →  http://127.0.0.1:6335"
 	@echo "  Neo4j        →  http://127.0.0.1:7474  (neo4j/sindia)"
@@ -158,6 +175,7 @@ health: ## Ping rapide des ports locaux
 	@echo -n "Qdrant   : " && curl -sf http://127.0.0.1:6335/readyz >/dev/null && echo OK || echo KO
 	@echo -n "Neo4j    : " && curl -sf http://127.0.0.1:7474 >/dev/null && echo OK || echo KO
 	@echo -n "Redis    : " && $(COMPOSE) exec -T redis redis-cli ping 2>/dev/null || echo KO
+	@echo -n "API      : " && curl -sf http://127.0.0.1:$(BACKEND_PORT)/health >/dev/null && echo OK || echo KO
 
 pull: ## Tire les images Docker
 	$(COMPOSE) pull

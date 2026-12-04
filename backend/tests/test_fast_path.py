@@ -32,6 +32,17 @@ def test_fast_path_salutations():
     assert i2 == "CHITCHAT"
 
 
+def test_fast_path_write_reply_skips_llm_parse():
+    msg = (
+        "Mission santé HDS avec IA.\n"
+        "écris une réponse qui correspond au profile de techer jean sébastien"
+    )
+    out = fast_path(msg)
+    assert out is not None
+    assert out[0] == "CHITCHAT"
+    assert "HDS" in (out[1].get("content") or "")
+
+
 def test_fast_path_journal_causal():
     i, p = fast_path("pourquoi tu me parles de charge CPU ?")
     assert i == "JOURNAL_CAUSAL"

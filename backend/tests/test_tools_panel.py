@@ -7,11 +7,13 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from auth.tokens import issue_token
 from core import dispatch
 from main import app
 from tools import registry
 
 client = TestClient(app)
+client.headers.update({"Authorization": f"Bearer {issue_token('moise', ttl_s=3600)}"})
 
 
 def test_catalogue_complet_et_actifs_par_defaut(tmp_path: Path, monkeypatch):

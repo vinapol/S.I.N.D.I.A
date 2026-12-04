@@ -19,20 +19,21 @@ def test_extract_filters_covered_and_noise():
             "url": "https://example.com/gmail",
         },
         {
-            "title": "Whisper speech-to-text for agents",
-            "snippet": "Open source STT transcription tool for AI bots",
-            "url": "https://example.com/whisper",
+            # Domaines hors registre (whisper/pdf OCR déjà couverts)
+            "title": "Mastodon bot connector for agents",
+            "snippet": "Post and read mastodon timelines via API integration",
+            "url": "https://example.com/mastodon",
         },
         {
-            "title": "PDF OCR invoice extractor library",
-            "snippet": "OCR PDF documents and parse invoices",
-            "url": "https://example.com/pdf",
+            "title": "RSS podcast feed reader library",
+            "snippet": "Parse podcast RSS feeds for AI assistants",
+            "url": "https://example.com/rss",
         },
     ]
     cands = te.extract_candidates(hits, existing=existing)
     slugs = {c["name_slug"] for c in cands}
-    assert any("whisper" in s or "speech" in s or "transcri" in s for s in slugs) or any(
-        "pdf" in s or "ocr" in s for s in slugs
+    assert any("mastodon" in s for s in slugs) or any(
+        "rss" in s or "podcast" in s for s in slugs
     )
     # gmail déjà couvert par registre → pas dans candidats
     assert not any("gmail" in s for s in slugs)
@@ -53,9 +54,10 @@ def test_explore_dry_run_no_propose(monkeypatch):
             "count": 1,
             "data": [
                 {
-                    "title": "GitHub API automation for agents",
-                    "snippet": "Create issues via github integration",
-                    "url": "https://example.com/gh",
+                    # Hors couverture registre (github_rest / weather déjà là)
+                    "title": "LinkedIn outreach connector for agents",
+                    "snippet": "linkedin integration plugin to draft posts",
+                    "url": "https://example.com/li",
                 }
             ],
         }

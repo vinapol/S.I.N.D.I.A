@@ -329,6 +329,31 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
         finally:
             conn2.close()
         return {**res, "candidate_id": candidate_id}
+
+    # Propager l'ancrage fait ↔ graphe si fact_id connu
+    if cand.get("fact_id"):
+        try:
+            from memory.fact_graph_links import ensure_table, upsert_link
+
+            conn_l = get_connection()
+            try:
+                ensure_table(conn_l)
+                upsert_link(
+                    conn_l,
+                    fact_id=str(cand["fact_id"]),
+                    user_id=user_id,
+                    kind=cand["kind"],
+                    gauche=cand.get("gauche") or "",
+                    rel=cand.get("rel") or "",
+                    droite=cand.get("droite") or "",
+                    via="accept",
+                )
+                conn_l.commit()
+            finally:
+                conn_l.close()
+        except Exception:
+            pass
+
     out_data = {
         "id": candidate_id,
         "statut": "accepted",
