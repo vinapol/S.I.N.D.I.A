@@ -1,26 +1,29 @@
-"""Registre d'exécuteurs réels pour les actions du monde commun.
+"""Registre d'exécuteurs pour les actions dont SINDIA est la cause.
 
-Chaque exécuteur décrit, avant approbation, ce qui sera fait (processus,
-mails, commande). ``run`` n'est appelé qu'après Approuver. Ensuite on relit
-l'état réel et on le compare aux atomes ``add``. En cas d'écart, le monde
-retient la valeur observée.
+Chaque exécuteur a ``preview`` / ``run`` / ``observe``. ``run`` n'est appelé
+qu'après Approuver. Le popup liste le geste exact (fait, mail, chemin,
+commande). Ensuite on relit l'état réel et on le compare aux atomes ``add``.
+En cas d'écart, le monde retient l'observation.
 
-Aucun exécuteur ne tue un processus. Sans geste sûr, l'action reste
+CPU, RAM et batterie sont des observations. Elles ne sont pas des cibles
+d'action : pas de ``renice``, pas de ``gc`` présenté comme un effet.
+
+Sans geste sûr, ou sans l'intégration déjà présente, l'action reste
 ``model_only``.
 """
 
 from __future__ import annotations
 
-import gc
-import os
+import hashlib
+import re
+import shutil
+from pathlib import Path
 from typing import Any, Callable
 
-from core.compare import holds_number
-
-_FORBIDDEN_NAMES = frozenset({"systemd", "init", "kthreadd", "ksoftirqd"})
-_REDUCTION_SLOTS = frozenset(
-    {"machine.cpu_pct", "machine.ram_pct", "mail.utile_pending"}
+_MACHINE_ACTIONS = frozenset(
+    {"reduire_cpu", "reduire_ram", "verifier_batterie", "traiter_mails"}
 )
+_COUNTS = re.compile(r"^passed=\d+ failed=\d+$")
 
 
 def _model_only(name: str, steps: list[str], *, why: str) -> dict[str, Any]:
@@ -29,209 +32,668 @@ def _model_only(name: str, steps: list[str], *, why: str) -> dict[str, Any]:
         "real": False,
         "model_only": True,
         "reversible": False,
+        "delegate_graph": False,
         "why": why,
         "steps": steps,
         "targets": [],
         "before": {},
+        "payload": {},
     }
 
 
-def pick_cpu_target() -> dict[str, Any] | None:
-    """Processus le plus gourmand en CPU, hors pid 1 et hors SINDIA."""
-    import psutil
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
 
-    me = os.getpid()
-    best: tuple[float, dict[str, Any]] | None = None
-    for proc in psutil.process_iter(["pid", "name"]):
-        info = proc.info or {}
-        pid = int(info.get("pid") or 0)
-        name = str(info.get("name") or "?")
-        if pid <= 1 or pid == me or name in _FORBIDDEN_NAMES:
+
+def _notes_root() -> Path:
+    return (_repo_root() / "data" / "notes").resolve()
+
+
+def _reports_root() -> Path:
+    return (_repo_root() / "data" / "reports").resolve()
+
+
+def _under(path: Path, root: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        root = root.resolve()
+    except OSError:
+        return False
+    return resolved == root or root in resolved.parents
+
+
+def resolve_allowed(rel: str, *, kind: str) -> Path | None:
+    """Chemin sous ``data/notes`` ou ``data/reports``. Refuse ``..`` et le reste du disque."""
+    text = (rel or "").strip()
+    if not text or text.startswith("/") or "\\" in text:
+        return None
+    parts = Path(text).parts
+    if not parts or any(part in {"..", ""} for part in parts):
+        return None
+    root = _notes_root() if kind == "notes" else _reports_root()
+    path = (root / text).resolve()
+    if not _under(path, root) or path == root:
+        return None
+    return path
+
+
+def fingerprint(content: str) -> str:
+    data = content.encode("utf-8")
+    return f"sha256:{hashlib.sha256(data).hexdigest()} size:{len(data)}"
+
+
+def _fact_key(pred: str, left: str, right: str) -> str:
+    return f"{pred}:{left}:{right}"
+
+
+def _symbolic_facts(atoms: list[dict] | None) -> list[tuple[str, str, str]]:
+    out = []
+    for atom in atoms or []:
+        if str(atom.get("domain") or "") != "symbolic":
             continue
-        try:
-            cpu = float(proc.cpu_percent(interval=None) or 0.0)
-            nice = int(proc.nice())
-        except Exception:
-            continue
-        row = {
-            "pid": pid,
-            "name": name[:40],
-            "cpu": round(cpu, 1),
-            "nice": nice,
-            "new_nice": min(19, nice + 5),
-        }
-        if best is None or cpu > best[0]:
-            best = (cpu, row)
-    return None if best is None else best[1]
+        pred = str(atom.get("pred") or "")
+        args = [str(a) for a in (atom.get("args") or [])]
+        if pred in {"in", "subset", "not_in", "not_subset"} and len(args) == 2:
+            out.append((pred, args[0], args[1]))
+    return out
 
 
-def apply_renice(target: dict[str, Any]) -> dict[str, Any]:
-    """Baisse le nice de 5, plafonné à 19. Ne termine jamais le processus."""
-    import psutil
+def _assert_fact(user_id: str, kind: str, left: str, right: str, source: str | None) -> dict:
+    from tools.inference_tools import assert_instance, assert_negative, assert_subset
 
-    pid = int(target["pid"])
-    if pid <= 1 or pid == os.getpid():
-        raise RuntimeError(f"pid refusé : {pid}")
-    proc = psutil.Process(pid)
-    name = str(proc.name())
-    if name in _FORBIDDEN_NAMES:
-        raise RuntimeError(f"processus protégé : {name}")
-    old = int(proc.nice())
-    new = min(19, old + 5)
-    proc.nice(new)
-    return {"pid": pid, "name": name[:40], "old_nice": old, "new_nice": new}
+    if kind == "in":
+        return assert_instance(user_id, left, right, media_uri=source or None)
+    if kind == "subset":
+        return assert_subset(user_id, left, right)
+    if kind == "not_in":
+        return assert_negative(user_id, "not_instance", left, right)
+    if kind == "not_subset":
+        return assert_negative(user_id, "not_subset", left, right)
+    return {"ok": False, "error": f"fait non écrit : {kind}"}
 
 
-def read_sysmon() -> dict[str, Any]:
-    from tools.sysmon import system_snapshot
+def _read_fact(user_id: str, kind: str, left: str, right: str) -> str | None:
+    """Source observée, ``1`` si le fait est là sans source, ``None`` s'il est absent."""
+    if kind == "in":
+        from core.relations_store import read_instance_source
 
-    snap = system_snapshot()
-    return {
-        "machine.cpu_pct": snap.get("cpu_pct"),
-        "machine.ram_pct": snap.get("ram_pct"),
-    }
+        return read_instance_source(user_id, left, right)
+    from core.relations_store import get_graph
+
+    try:
+        graph = get_graph(user_id)
+    except Exception:
+        return None
+    if kind == "subset":
+        return "1" if (left, right) in set(graph.get("subsets") or ()) else None
+    if kind == "not_in":
+        hit = ("not_instance", left, right) in set(graph.get("negatives") or ())
+        return "1" if hit else None
+    if kind == "not_subset":
+        hit = ("not_subset", left, right) in set(graph.get("negatives") or ())
+        return "1" if hit else None
+    return None
 
 
-def _preview_cpu(user_id: str) -> dict[str, Any]:
-    del user_id
-    target = pick_cpu_target()
-    before = read_sysmon()
-    if not target:
+def _search(user_id: str, query: str) -> dict:
+    from tools.web_search import web_search
+
+    return web_search(user_id, query, max_results=3, skip_rewrite=True)
+
+
+def _preview_fact(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+    facts = _symbolic_facts(ctx.get("add"))
+    if not facts:
         return _model_only(
-            "reduire_cpu",
-            ["Aucune cible CPU sûre (pid 1 et SINDIA exclus). Aucun renice, aucun kill."],
-            why="pas de processus éligible",
+            name,
+            ["Fait illisible. Aucun assert n'est appelé."],
+            why="fait absent",
         )
-    step = (
-        f"renice +5 sur {target['name']} pid {target['pid']} "
-        f"(nice {target['nice']} → {target['new_nice']}). "
-        "Aucun processus n'est tué. Réversible : remettre l'ancien nice."
-    )
+    kind, left, right = facts[0]
+    source = "hitl:owner"
+    steps = [
+        f"assert_{'instance' if kind == 'in' else 'subset' if kind == 'subset' else 'negative'}"
+        f"({left}, {right}) pour {user_id}. "
+        "Le garde-fou refuse une contradiction ∈/∉ ou ⊆/⊄. "
+        "Réversible : retrait du même fait."
+    ]
+    if name == "verifier_fait":
+        if kind != "in":
+            return _model_only(
+                name,
+                ["La vérification web attache une source sur une appartenance « est un ». Aucune recherche."],
+                why="pas une appartenance",
+            )
+        hit = _search(user_id, f"{left} {right}")
+        rows = list(hit.get("data") or []) if hit.get("ok") else []
+        url = ""
+        title = ""
+        if rows:
+            url = str(rows[0].get("url") or "").strip()
+            title = str(rows[0].get("title") or "").strip()
+        if not url:
+            return _model_only(
+                name,
+                [f"Recherche « {left} {right} » sans source. Le fait n'est pas écrit."],
+                why="pas de source",
+            )
+        source = f"web:{url}"
+        steps = [
+            f"web_search « {left} {right} » → {title or url}. "
+            f"Puis assert_instance({left}, {right}, media_uri={source}). "
+            "Rien n'est écrit si le garde-fou refuse."
+        ]
+    bound = {
+        "domain": "symbolic",
+        "pred": kind,
+        "args": [left, right],
+        "value": source if kind == "in" else "1",
+        "cmp": None,
+        "high": None,
+    }
     return {
-        "executor": "reduire_cpu",
+        "executor": name,
         "real": True,
         "model_only": False,
         "reversible": True,
-        "steps": [step],
-        "targets": [target],
-        "before": before,
-    }
-
-
-def _run_cpu(plan: dict[str, Any]) -> dict[str, Any]:
-    targets = plan.get("targets") or []
-    if not targets:
-        return {"ok": False, "error": "aucune cible"}
-    done = apply_renice(targets[0])
-    return {"ok": True, "renice": done, "killed": False}
-
-
-def _preview_ram(user_id: str) -> dict[str, Any]:
-    del user_id
-    return {
-        "executor": "reduire_ram",
-        "real": True,
-        "model_only": False,
-        "reversible": False,
-        "steps": [
-            f"gc.collect() dans le processus SINDIA pid {os.getpid()} seulement. "
-            "Aucun autre processus n'est touché. Aucun kill."
-        ],
-        "targets": [{"pid": os.getpid(), "name": "sindia"}],
-        "before": read_sysmon(),
-    }
-
-
-def _run_ram(plan: dict[str, Any]) -> dict[str, Any]:
-    del plan
-    collected = gc.collect()
-    return {"ok": True, "collected": collected, "pid": os.getpid(), "killed": False}
-
-
-def _list_utiles(user_id: str) -> dict[str, Any]:
-    from session.mail_triage import list_pending
-
-    return list_pending(user_id, limit=8)
-
-
-def _mark_utile(gmail_id: str) -> dict[str, Any]:
-    from tools.google_api import mail_mark_utile
-
-    return mail_mark_utile(gmail_id)
-
-
-def _mail_brief(user_id: str) -> dict[str, Any]:
-    from session.mail_triage import brief
-
-    return brief(user_id)
-
-
-def _preview_mail(user_id: str) -> dict[str, Any]:
-    pending = _list_utiles(user_id)
-    if not pending.get("ok") and pending.get("error"):
-        return _model_only(
-            "traiter_mails",
-            ["File mail illisible. Aucun appel Gmail. Effet modèle seulement."],
-            why=str(pending.get("error")),
-        )
-    utiles = [
-        {
-            "gmail_id": i.get("gmail_id"),
-            "from": i.get("from_addr") or "",
-            "subject": i.get("subject") or "(sans objet)",
-        }
-        for i in (pending.get("data") or [])
-        if i.get("guess") == "utile" and i.get("gmail_id")
-    ]
-    if not utiles:
-        return _model_only(
-            "traiter_mails",
-            ["Aucun mail classé « utile » en attente. Aucun appel Gmail."],
-            why="rien à étiqueter",
-        )
-    steps = [
-        f"Label SINDIA/Utile (reste en boîte, pas d'archive) : {row['from']} — {row['subject']} (id {row['gmail_id']})"
-        for row in utiles
-    ]
-    before = {}
-    try:
-        brief = _mail_brief(user_id)
-        before["mail.utile_pending"] = brief.get("utile")
-    except Exception:
-        pass
-    return {
-        "executor": "traiter_mails",
-        "real": True,
-        "model_only": False,
-        "reversible": False,
+        "delegate_graph": True,
         "steps": steps,
-        "targets": utiles,
-        "before": before,
+        "targets": [{"kind": kind, "left": left, "right": right, "source": source}],
+        "before": {},
+        "payload": {"kind": kind, "left": left, "right": right, "source": source},
+        "bound_add": [bound],
+    }
+
+
+def _run_fact(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    res = _assert_fact(
+        str(plan.get("user_id") or ""),
+        str(payload.get("kind") or ""),
+        str(payload.get("left") or ""),
+        str(payload.get("right") or ""),
+        payload.get("source"),
+    )
+    return {"ok": bool(res.get("ok")), "result": res, "error": res.get("error")}
+
+
+def _observe_fact(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    kind = str(payload.get("kind") or "")
+    left = str(payload.get("left") or "")
+    right = str(payload.get("right") or "")
+    seen = _read_fact(str(plan.get("user_id") or ""), kind, left, right)
+    if seen is None:
+        return {}
+    if kind == "in":
+        return {_fact_key(kind, left, right): seen or ""}
+    return {_fact_key(kind, left, right): seen}
+
+
+def _list_mail(user_id: str, kind: str) -> dict[str, Any]:
+    if kind == "classer":
+        from session.mail_triage import list_pending
+
+        res = list_pending(user_id, limit=5)
+        rows = []
+        for row in res.get("data") or []:
+            rows.append(
+                {
+                    "id": str(row.get("gmail_id") or row.get("id") or ""),
+                    "item_id": str(row.get("id") or ""),
+                    "from": str(row.get("from_addr") or ""),
+                    "subject": str(row.get("subject") or ""),
+                    "guess": str(row.get("guess") or ""),
+                }
+            )
+        return {"ok": bool(res.get("ok", True)), "data": [r for r in rows if r["item_id"]], "error": res.get("error")}
+    from tools.google_api import mail_list
+
+    res = mail_list(user_id, query="in:inbox", max_results=5)
+    rows = []
+    for row in res.get("data") or []:
+        rows.append(
+            {
+                "id": str(row.get("id") or ""),
+                "from": str(row.get("from") or row.get("sender") or ""),
+                "subject": str(row.get("subject") or ""),
+                "labels": list(row.get("label_ids") or row.get("labels") or []),
+            }
+        )
+    return {"ok": bool(res.get("ok")), "data": [r for r in rows if r["id"]], "error": res.get("error")}
+
+
+def _apply_mail(kind: str, row: dict, extra: str) -> dict[str, Any]:
+    if kind == "classer":
+        from session.mail_triage import set_guess
+
+        return set_guess(str(row.get("user_id") or ""), str(row.get("item_id") or ""), extra)
+    if kind == "archiver":
+        from tools.google_api import mail_archive
+
+        return mail_archive(str(row.get("id") or ""))
+    from tools.google_api import mail_ensure_label, mail_mark_utile, mail_modify
+
+    label = extra or "SINDIA/Utile"
+    if label == "SINDIA/Utile":
+        return mail_mark_utile(str(row.get("id") or ""), label_name=label)
+    ensured = mail_ensure_label(label)
+    if not ensured.get("ok"):
+        return ensured
+    return mail_modify(str(row.get("id") or ""), add_labels=[str(ensured.get("id") or "")])
+
+
+def _read_mail(kind: str, row: dict) -> str | None:
+    if kind == "classer":
+        from session.mail_triage import list_pending
+
+        res = list_pending(str(row.get("user_id") or ""), limit=30)
+        want = str(row.get("item_id") or "")
+        for item in res.get("data") or []:
+            if str(item.get("id") or "") == want:
+                return f"guess:{item.get('guess') or ''}"
+        return None
+    from tools.google_api import mail_state
+
+    state = mail_state(str(row.get("id") or ""))
+    if not state.get("ok"):
+        return None
+    names = [str(n) for n in (state.get("label_names") or [])]
+    if kind == "archiver":
+        return "archived" if "INBOX" not in names else "inbox"
+    label = str(row.get("label") or "SINDIA/Utile")
+    return f"label:{label}" if label in names else "absent"
+
+
+def _preview_mail(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+    kind = {"classer_mails": "classer", "archiver_mails": "archiver", "etiqueter_mails": "etiqueter"}[name]
+    guess = "utile"
+    label = "SINDIA/Utile"
+    for atom in ctx.get("add") or []:
+        if str(atom.get("pred") or "") == "mail" and atom.get("value"):
+            raw = str(atom.get("value"))
+            if raw.startswith("guess:"):
+                guess = raw.split(":", 1)[1] or guess
+            if raw.startswith("label:"):
+                label = raw.split(":", 1)[1] or label
+    listed = _list_mail(user_id, kind)
+    rows = list(listed.get("data") or [])
+    if not listed.get("ok") or not rows:
+        return _model_only(
+            name,
+            ["Aucun message listé. Aucun label, aucune archive, aucun classement."],
+            why=str(listed.get("error") or "liste vide"),
+        )
+    steps = []
+    targets = []
+    bound = []
+    for row in rows[:5]:
+        who = row.get("from") or "?"
+        subject = row.get("subject") or "(sans objet)"
+        mid = row.get("id") or row.get("item_id")
+        if kind == "classer":
+            step = (
+                f"set_guess({row.get('item_id')}) de « {guess} » sur « {subject} » "
+                f"de {who} (id {mid}). Ancien guess : {row.get('guess') or '—'}. "
+                "Réversible : set_guess remet l'ancien. Pas d'envoi, pas d'archive."
+            )
+            expected = f"guess:{guess}"
+        elif kind == "archiver":
+            step = (
+                f"mail_archive({mid}) « {subject} » de {who}. "
+                "Retire INBOX et pose SINDIA/Pub. "
+                "Réversible : mail_modify remet INBOX. Pas d'envoi, pas de suppression."
+            )
+            expected = "archived"
+        else:
+            step = (
+                f"label {label} sur « {subject} » de {who} (id {mid}) via mail_mark_utile "
+                "ou mail_modify. Le message reste en boîte. "
+                "Réversible : mail_modify retire ce label. Pas d'envoi."
+            )
+            expected = f"label:{label}"
+        steps.append(step)
+        targets.append({**row, "user_id": user_id, "guess": guess, "label": label})
+        bound.append(
+            {
+                "domain": "digital",
+                "pred": "mail",
+                "args": [str(mid)],
+                "value": expected,
+                "cmp": None,
+                "high": None,
+            }
+        )
+    return {
+        "executor": name,
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": steps,
+        "targets": targets,
+        "before": {},
+        "payload": {"kind": kind, "guess": guess, "label": label},
+        "bound_add": bound,
     }
 
 
 def _run_mail(plan: dict[str, Any]) -> dict[str, Any]:
-    labeled = []
+    payload = plan.get("payload") or {}
+    kind = str(payload.get("kind") or "")
+    extra = str(payload.get("guess") if kind == "classer" else payload.get("label") or "")
+    done = []
     errors = []
     for row in plan.get("targets") or []:
-        mid = str(row.get("gmail_id") or "")
-        if not mid:
-            continue
-        res = _mark_utile(mid)
-        if res.get("ok"):
-            labeled.append(mid)
-        else:
-            errors.append(f"{mid}: {res.get('error')}")
-    return {"ok": not errors, "labeled": labeled, "errors": errors, "killed": False}
+        res = _apply_mail(kind, row, extra)
+        done.append({"id": row.get("id") or row.get("item_id"), "ok": bool(res.get("ok"))})
+        if not res.get("ok"):
+            errors.append(str(res.get("error") or "mail refusé"))
+    return {"ok": not errors and bool(done), "done": done, "error": "; ".join(errors)}
 
 
 def _observe_mail(plan: dict[str, Any]) -> dict[str, Any]:
-    user_id = str(plan.get("user_id") or "default")
-    try:
-        brief = _mail_brief(user_id)
-        return {"mail.utile_pending": brief.get("utile")}
-    except Exception:
+    kind = str((plan.get("payload") or {}).get("kind") or "")
+    out: dict[str, Any] = {}
+    for row in plan.get("targets") or []:
+        seen = _read_mail(kind, row)
+        mid = str(row.get("id") or row.get("item_id") or "")
+        if mid and seen is not None:
+            out[f"mail:{mid}"] = seen
+    return out
+
+
+def _write_text(path: Path, content: str) -> dict[str, Any]:
+    if not _under(path, _notes_root()) and not _under(path, _reports_root()):
+        return {"ok": False, "error": "hors dossiers autorisés"}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return {"ok": True, "path": str(path), "bytes": path.stat().st_size}
+
+
+def _read_text(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    if not _under(path, _notes_root()) and not _under(path, _reports_root()):
+        return None
+    return path.read_text(encoding="utf-8")
+
+
+def _move_path(src: Path, dest: Path) -> dict[str, Any]:
+    if not _under(src, _notes_root()) or not _under(dest, _notes_root()):
+        return {"ok": False, "error": "déplacement hors data/notes"}
+    if not src.is_file():
+        return {"ok": False, "error": "source absente"}
+    if dest.exists():
+        return {"ok": False, "error": "destination déjà là"}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src), str(dest))
+    return {"ok": True, "path": str(dest)}
+
+
+def _digest(source_name: str, text: str) -> str:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    head = " ".join(lines[:5])[:400]
+    return f"Résumé de {source_name}\nCaractères : {len(text)}\n{head}\n"
+
+
+def _preview_note(user_id: str, ctx: dict) -> dict[str, Any]:
+    del user_id
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
+    if not atom:
+        return _model_only("creer_note", ["Note sans chemin. Aucun fichier."], why="chemin absent")
+    rel = str((atom.get("args") or [""])[0])
+    content = str(atom.get("value") or "")
+    path = resolve_allowed(rel, kind="notes")
+    if path is None or not content.strip():
+        return _model_only(
+            "creer_note",
+            [f"Chemin refusé ou contenu vide ({rel}). Écriture limitée à data/notes. Aucun fichier."],
+            why="chemin refusé",
+        )
+    mark = fingerprint(content if content.endswith("\n") else content + "\n")
+    body = content if content.endswith("\n") else content + "\n"
+    return {
+        "executor": "creer_note",
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": [
+            f"Créer {path} ({mark}). "
+            "Réversible : le fichier peut être renommé ensuite dans data/notes. "
+            "Aucune suppression."
+        ],
+        "targets": [{"path": str(path)}],
+        "before": {},
+        "payload": {"path": str(path), "content": body, "mark": mark},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "file",
+                "args": [str(path)],
+                "value": mark,
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _run_note(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    return _write_text(Path(str(payload.get("path") or "")), str(payload.get("content") or ""))
+
+
+def _preview_move(user_id: str, ctx: dict) -> dict[str, Any]:
+    del user_id
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
+    if not atom:
+        return _model_only("deplacer_fichier", ["Déplacement sans chemins."], why="chemins absents")
+    dest_rel = str((atom.get("args") or [""])[0])
+    raw = str(atom.get("value") or "")
+    src_rel = raw.split(":", 1)[1] if raw.startswith("from:") else ""
+    src = resolve_allowed(src_rel, kind="notes")
+    dest = resolve_allowed(dest_rel, kind="notes")
+    if src is None or dest is None:
+        return _model_only(
+            "deplacer_fichier",
+            [f"Refusé : {src_rel or '?'} → {dest_rel or '?'}. Les deux chemins doivent rester dans data/notes."],
+            why="hors data/notes",
+        )
+    text = _read_text(src)
+    if text is None:
+        return _model_only(
+            "deplacer_fichier",
+            [f"{src} introuvable. Aucun déplacement."],
+            why="source absente",
+        )
+    mark = fingerprint(text)
+    return {
+        "executor": "deplacer_fichier",
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": [
+            f"Déplacer {src} → {dest} ({mark}). "
+            "Réversible : le chemin inverse. Aucune suppression hors de ce déplacement."
+        ],
+        "targets": [{"src": str(src), "dest": str(dest)}],
+        "before": {},
+        "payload": {"src": str(src), "dest": str(dest), "mark": mark},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "file",
+                "args": [str(dest)],
+                "value": mark,
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _run_move(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    return _move_path(Path(str(payload.get("src") or "")), Path(str(payload.get("dest") or "")))
+
+
+def _preview_summary(user_id: str, ctx: dict) -> dict[str, Any]:
+    del user_id
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
+    if not atom:
+        return _model_only("resumer_document", ["Résumé sans document."], why="chemin absent")
+    rel = str((atom.get("args") or [""])[0])
+    src = resolve_allowed(rel, kind="notes") or resolve_allowed(rel, kind="reports")
+    if src is None:
+        return _model_only(
+            "resumer_document",
+            [f"{rel} hors data/notes et data/reports. Aucun résumé."],
+            why="chemin refusé",
+        )
+    text = _read_text(src)
+    if text is None:
+        return _model_only(
+            "resumer_document",
+            [f"{src} introuvable. Aucun résumé."],
+            why="document absent",
+        )
+    body = _digest(src.name, text)
+    dest = resolve_allowed(f"{src.stem}.resume.txt", kind="notes")
+    if dest is None:
+        return _model_only("resumer_document", ["Nom de résumé refusé."], why="chemin refusé")
+    mark = fingerprint(body)
+    return {
+        "executor": "resumer_document",
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": [
+            f"Lire {src} et écrire {dest} ({mark}). "
+            "Résumé déterministe (taille + extrait), sans modèle. Aucune suppression."
+        ],
+        "targets": [{"path": str(dest), "source": str(src)}],
+        "before": {},
+        "payload": {"path": str(dest), "content": body, "mark": mark},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "file",
+                "args": [str(dest)],
+                "value": mark,
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _observe_file(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    path = Path(str(payload.get("path") or payload.get("dest") or ""))
+    text = _read_text(path)
+    if text is None:
         return {}
+    out = {f"file:{path}": fingerprint(text)}
+    src = payload.get("src")
+    if src and Path(str(src)).exists():
+        out[f"file:{path}"] = "source-encore-la"
+    return out
+
+
+def _calendar_ready() -> tuple[bool, str]:
+    from tools.google_api import GOOGLE_INTEGRATIONS, CREDENTIALS_FILE, TOKEN_FILE
+
+    if not GOOGLE_INTEGRATIONS:
+        return False, "GOOGLE_INTEGRATIONS=0"
+    if not CREDENTIALS_FILE.is_file() and not TOKEN_FILE.is_file():
+        return False, "pas de credentials Google"
+    return True, ""
+
+
+def _calendar_create(user_id: str, title: str, start: str) -> dict[str, Any]:
+    from tools.google_api import agenda_create
+
+    return agenda_create(user_id, title, start)
+
+
+def _calendar_seen(user_id: str, title: str, start: str) -> bool:
+    from tools.google_api import agenda_list
+
+    listed = agenda_list(user_id, days=30, from_date=start[:10] if len(start) >= 10 else None)
+    if not listed.get("ok"):
+        return False
+    for row in listed.get("data") or []:
+        if str(row.get("summary") or "") == title and str(row.get("start") or "").startswith(start[:16]):
+            return True
+        if str(row.get("summary") or "") == title and str(row.get("start") or "").startswith(start[:10]):
+            return True
+    return False
+
+
+def _preview_event(user_id: str, ctx: dict) -> dict[str, Any]:
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "event"), None)
+    if not atom:
+        return _model_only(
+            "creer_rappel",
+            ["Titre ou heure ISO absents. agenda_create n'est pas appelé."],
+            why="horaire absent",
+        )
+    title = str((atom.get("args") or [""])[0]).strip()
+    start = str(atom.get("value") or "").strip()
+    ready, why = _calendar_ready()
+    if not ready or not title or not start:
+        return _model_only(
+            "creer_rappel",
+            [f"Agenda indisponible ({why or 'titre ou heure manquants'}). Aucun événement."],
+            why=why or "horaire absent",
+        )
+    return {
+        "executor": "creer_rappel",
+        "real": True,
+        "model_only": False,
+        "reversible": False,
+        "delegate_graph": False,
+        "steps": [
+            f"agenda_create({user_id}, {title!r}, {start!r}) sur l'agenda Google déjà configuré. "
+            "Pas d'autre calendrier."
+        ],
+        "targets": [{"title": title, "start": start}],
+        "before": {},
+        "payload": {"title": title, "start": start},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "event",
+                "args": [title],
+                "value": start,
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _run_event(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    res = _calendar_create(
+        str(plan.get("user_id") or ""),
+        str(payload.get("title") or ""),
+        str(payload.get("start") or ""),
+    )
+    return {"ok": bool(res.get("ok")), "result": res, "error": res.get("error")}
+
+
+def _observe_event(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    title = str(payload.get("title") or "")
+    start = str(payload.get("start") or "")
+    if not _calendar_seen(str(plan.get("user_id") or ""), title, start):
+        return {}
+    return {f"event:{title}": start}
 
 
 def _explore_status() -> dict[str, Any]:
@@ -243,36 +705,47 @@ def _explore_status() -> dict[str, Any]:
 def _explore_start(targets: list[str] | None) -> dict[str, Any]:
     from exploration.engine import start
 
-    return start(targets=targets)
+    return start(targets)
 
 
-def _preview_code(user_id: str) -> dict[str, Any]:
-    del user_id
-    targets: list[str] = []
+def _preview_code(user_id: str, ctx: dict) -> dict[str, Any]:
+    del user_id, ctx
     try:
         st = _explore_status()
-        targets = list(st.get("targets") or [])
-    except Exception:
-        st = {}
-    shown = ", ".join(targets[:4]) or "périmètre courant de l'exploration"
+    except Exception as exc:
+        return _model_only("explorer_code", [f"Exploration indisponible : {exc}"], why="status")
+    targets = [str(t) for t in (st.get("targets") or st.get("sujets") or [])][:4]
+    shown = ", ".join(targets) or "périmètre courant de l'exploration"
     return {
         "executor": "explorer_code",
         "real": True,
         "model_only": False,
         "reversible": True,
+        "delegate_graph": False,
         "steps": [
             f"exploration.engine.start() sur {shown}. "
             "Réversible : exploration.engine.stop(). Aucun fichier n'est supprimé."
         ],
         "targets": targets,
         "before": {"code.exploration_active": "1" if st.get("active") else "0"},
+        "payload": {"targets": targets},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "slot",
+                "args": ["code.exploration_active"],
+                "value": "1",
+                "cmp": "eq",
+                "high": None,
+            }
+        ],
     }
 
 
 def _run_code(plan: dict[str, Any]) -> dict[str, Any]:
-    targets = plan.get("targets") or None
-    res = _explore_start(targets if targets else None)
-    return {"ok": bool(res.get("ok", True)), "status": res, "killed": False}
+    targets = (plan.get("payload") or {}).get("targets") or None
+    res = _explore_start(targets if isinstance(targets, list) else None)
+    return {"ok": True, "result": res}
 
 
 def _observe_code(plan: dict[str, Any]) -> dict[str, Any]:
@@ -284,107 +757,237 @@ def _observe_code(plan: dict[str, Any]) -> dict[str, Any]:
     return {"code.exploration_active": "1" if st.get("active") else "0"}
 
 
-def _preview_battery(user_id: str) -> dict[str, Any]:
-    del user_id
-    return _model_only(
-        "verifier_batterie",
-        [
-            "Aucun capteur batterie : sysmon n'expose pas battery_pct. "
-            "Aucune commande. Effet modèle seulement."
-        ],
-        why="pas de capteur batterie",
+def _run_pytest(path: Path) -> dict[str, Any]:
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(path), "-q", "--tb=no"],
+        cwd=str(_repo_root()),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
+    text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    passed = re.search(r"(\d+)\s+passed", text)
+    failed = re.search(r"(\d+)\s+failed", text)
+    return {
+        "ok": True,
+        "passed": int(passed.group(1)) if passed else 0,
+        "failed": int(failed.group(1)) if failed else 0,
+        "returncode": proc.returncode,
+    }
 
 
-def _observe_sysmon(plan: dict[str, Any]) -> dict[str, Any]:
-    del plan
-    try:
-        return read_sysmon()
-    except Exception:
+def _preview_tests(user_id: str, ctx: dict) -> dict[str, Any]:
+    del user_id
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "report"), None)
+    rel = str((atom.get("args") or [""])[0]) if atom else ""
+    root = _repo_root()
+    if not rel or rel.startswith("/") or ".." in Path(rel).parts:
+        target = None
+    else:
+        target = (root / rel).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            target = None
+    if target is None or not target.is_file() or not target.name.startswith("test_"):
+        return _model_only(
+            "lancer_tests",
+            ["Précisez un fichier test_*.py dans le dépôt. pytest n'est pas lancé."],
+            why="fichier de test absent",
+        )
+    report_rel = f"pytest-{target.stem}.txt"
+    report = resolve_allowed(report_rel, kind="reports")
+    if report is None:
+        return _model_only("lancer_tests", ["Rapport hors data/reports."], why="chemin refusé")
+    return {
+        "executor": "lancer_tests",
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": [
+            f"pytest {target.relative_to(root)} --tb=no, puis écrire {report} "
+            "avec les comptes passed et failed. Aucune autre commande."
+        ],
+        "targets": [{"test": str(target), "report": str(report)}],
+        "before": {},
+        "payload": {"test": str(target), "report": str(report)},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "report",
+                "args": [str(report)],
+                "value": "passed=* failed=*",
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _run_tests(plan: dict[str, Any]) -> dict[str, Any]:
+    payload = plan.get("payload") or {}
+    counted = _run_pytest(Path(str(payload.get("test") or "")))
+    body = f"passed={counted.get('passed', 0)} failed={counted.get('failed', 0)}\n"
+    written = _write_text(Path(str(payload.get("report") or "")), body)
+    written["counts"] = body.strip()
+    return written
+
+
+def _observe_tests(plan: dict[str, Any]) -> dict[str, Any]:
+    path = Path(str((plan.get("payload") or {}).get("report") or ""))
+    text = _read_text(path)
+    if text is None:
         return {}
+    line = text.strip().splitlines()[0] if text.strip() else ""
+    return {f"report:{path}": line}
 
 
-_PREVIEW: dict[str, Callable[[str], dict[str, Any]]] = {
-    "reduire_cpu": _preview_cpu,
-    "reduire_ram": _preview_ram,
-    "traiter_mails": _preview_mail,
-    "explorer_code": _preview_code,
-    "verifier_batterie": _preview_battery,
-}
-_RUN: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
-    "reduire_cpu": _run_cpu,
-    "reduire_ram": _run_ram,
-    "traiter_mails": _run_mail,
-    "explorer_code": _run_code,
-}
-_OBSERVE: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
-    "reduire_cpu": _observe_sysmon,
-    "reduire_ram": _observe_sysmon,
-    "traiter_mails": _observe_mail,
-    "explorer_code": _observe_code,
-}
+_Preview = Callable[[str, dict], dict[str, Any]]
+_Run = Callable[[dict[str, Any]], dict[str, Any]]
+_Observe = Callable[[dict[str, Any]], dict[str, Any]]
+
+_REGISTRY: dict[str, tuple[_Preview, _Run, _Observe]] = {}
 
 
-def register_executor(
-    name: str,
-    *,
-    preview: Callable[[str], dict[str, Any]],
-    run: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
-    observe: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
-) -> None:
-    """Point d'extension (futures actions, domaine physique)."""
-    _PREVIEW[name] = preview
-    if run is not None:
-        _RUN[name] = run
-    if observe is not None:
-        _OBSERVE[name] = observe
+def register_executor(name: str, preview: _Preview, run: _Run, observe: _Observe) -> None:
+    """Branche une action future, y compris un domaine physique, sur le même triplet."""
+    _REGISTRY[name] = (preview, run, observe)
 
 
 def known_executors() -> list[str]:
-    return sorted(_PREVIEW)
+    _install()
+    return sorted(_REGISTRY)
 
 
-def preview_for(name: str, user_id: str) -> dict[str, Any]:
-    fn = _PREVIEW.get(name)
-    if fn is None:
+def _wrap(fn: Callable[[str, dict], dict[str, Any]]) -> _Preview:
+    return fn
+
+
+def _install() -> None:
+    if _REGISTRY:
+        return
+
+    def preview_named(name: str) -> _Preview:
+        def _preview(user_id: str, ctx: dict) -> dict[str, Any]:
+            return fn_table[name](name, user_id, ctx)
+
+        return _preview
+
+    fn_table: dict[str, Callable[..., dict]] = {}
+
+    def add(name: str, preview: Callable[..., dict], run: _Run, observe: _Observe) -> None:
+        fn_table[name] = preview
+        register_executor(name, preview_named(name), run, observe)
+
+    add("ajouter_fait", _preview_fact, _run_fact, _observe_fact)
+    add("corriger_fait", _preview_fact, _run_fact, _observe_fact)
+    add("verifier_fait", _preview_fact, _run_fact, _observe_fact)
+    add("classer_mails", _preview_mail, _run_mail, _observe_mail)
+    add("archiver_mails", _preview_mail, _run_mail, _observe_mail)
+    add("etiqueter_mails", _preview_mail, _run_mail, _observe_mail)
+
+    def _note(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_note(user_id, ctx)
+
+    def _move(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_move(user_id, ctx)
+
+    def _summary(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_summary(user_id, ctx)
+
+    def _event(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_event(user_id, ctx)
+
+    def _code(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_code(user_id, ctx)
+
+    def _tests(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_tests(user_id, ctx)
+
+    add("creer_note", _note, _run_note, _observe_file)
+    add("deplacer_fichier", _move, _run_move, _observe_file)
+    add("resumer_document", _summary, _run_note, _observe_file)
+    add("creer_rappel", _event, _run_event, _observe_event)
+    add("explorer_code", _code, _run_code, _observe_code)
+    add("lancer_tests", _tests, _run_tests, _observe_tests)
+
+
+def preview_for(name: str, user_id: str, context: dict | None = None) -> dict[str, Any]:
+    _install()
+    ctx = dict(context or {})
+    if name in _MACHINE_ACTIONS:
         return _model_only(
             name,
-            [f"Pas d'exécuteur pour {name}. Effet modèle seulement."],
+            [
+                "CPU, RAM et batterie sont des observations, pas des effets. "
+                "Aucun renice, aucun gc, aucune commande machine."
+            ],
+            why="métrique machine",
+        )
+    row = _REGISTRY.get(name)
+    if row is None:
+        return _model_only(
+            name,
+            [f"Pas d'exécuteur pour {name}. Aucune commande."],
             why="exécuteur absent",
         )
-    plan = fn(user_id)
-    plan["user_id"] = user_id
+    try:
+        plan = row[0](user_id, ctx)
+    except Exception as exc:
+        return _model_only(name, [f"Aperçu indisponible : {exc}. Aucune commande."], why="aperçu")
+    plan.setdefault("executor", name)
     return plan
 
 
-def _judge(add: list[dict], observed: dict[str, Any], before: dict[str, Any]) -> list[dict]:
+def _slot_of(atom: dict) -> str | None:
+    pred = str(atom.get("pred") or "")
+    args = [str(a) for a in (atom.get("args") or [])]
+    domain = str(atom.get("domain") or "")
+    if pred == "slot" and args:
+        return args[0]
+    if domain == "symbolic" and pred in {"in", "subset", "not_in", "not_subset"} and len(args) == 2:
+        return _fact_key(pred, args[0], args[1])
+    if pred in {"file", "mail", "event", "report"} and args:
+        return f"{pred}:{args[0]}"
+    return None
+
+
+def _matches(observed: Any, expected: Any) -> bool:
+    if expected in (None, ""):
+        return observed not in (None, "")
+    text = "" if observed is None else str(observed)
+    want = str(expected)
+    if want == "passed=* failed=*":
+        return _COUNTS.match(text) is not None
+    return text == want
+
+
+def _judge(add: list[dict], observed: dict[str, Any]) -> list[dict]:
     checks = []
-    for atom in add:
-        if str(atom.get("domain") or "") != "digital" or str(atom.get("pred")) != "slot":
+    for atom in add or []:
+        slot = _slot_of(atom)
+        if slot is None:
             continue
-        args = atom.get("args") or []
-        if not args:
-            continue
-        slot = str(args[0])
-        op = str(atom.get("cmp") or "eq")
-        if op == "eq" and slot in _REDUCTION_SLOTS:
-            op = "le"
-        raw = observed.get(slot)
-        ok = raw is not None and holds_number(raw, op, atom.get("value"), atom.get("high"))
-        improved = False
-        if not ok and slot in _REDUCTION_SLOTS and raw is not None and before.get(slot) is not None:
-            try:
-                improved = float(raw) < float(before[slot])
-            except (TypeError, ValueError):
-                improved = False
+        seen = observed.get(slot)
+        expected = atom.get("value")
         checks.append(
             {
                 "slot": slot,
-                "expected": atom.get("value"),
-                "observed": None if raw is None else str(raw),
-                "cmp": op,
-                "ok": bool(ok),
-                "improved": improved,
+                "expected": expected,
+                "observed": None if seen is None else str(seen),
+                "cmp": "eq",
+                "ok": _matches(seen, expected),
             }
         )
     return checks
@@ -393,31 +996,30 @@ def _judge(add: list[dict], observed: dict[str, Any], before: dict[str, Any]) ->
 def _status_of(checks: list[dict], *, model_only: bool) -> str:
     if model_only:
         return "model_only"
-    if not checks:
+    if not checks or not all(c["ok"] for c in checks):
+        if any(c["ok"] for c in checks):
+            return "partial"
         return "failed"
-    if all(c["ok"] for c in checks):
-        return "success"
-    if any(c["ok"] or c.get("improved") for c in checks):
-        return "partial"
-    return "failed"
+    return "success"
 
 
 def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
     """Appelé seulement après Approuver."""
+    _install()
     plan = dict(entry.get("execution") or {})
     name = str(plan.get("executor") or entry.get("name") or "")
     plan["user_id"] = entry.get("user_id")
-    if plan.get("model_only") or not plan.get("real"):
+    if name in _MACHINE_ACTIONS or plan.get("model_only") or not plan.get("real"):
         return {
             "status": "model_only",
             "real": False,
-            "checks": _judge(entry.get("add") or [], {}, plan.get("before") or {}),
-            "notes": list(plan.get("steps") or []),
+            "checks": [],
+            "notes": list(plan.get("steps") or ["Aucune commande."]),
             "applied_observed": [],
             "run": None,
         }
-    runner = _RUN.get(name)
-    if runner is None:
+    row = _REGISTRY.get(name)
+    if row is None:
         return {
             "status": "model_only",
             "real": False,
@@ -427,38 +1029,30 @@ def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
             "run": None,
         }
     try:
-        run = runner(plan)
+        run = row[1](plan)
     except Exception as exc:
-        run = {"ok": False, "error": str(exc), "killed": False}
-    observed = {}
-    observer = _OBSERVE.get(name)
-    if observer is not None:
-        try:
-            observed = observer(plan) or {}
-        except Exception:
-            observed = {}
-    checks = _judge(entry.get("add") or [], observed, plan.get("before") or {})
+        run = {"ok": False, "error": str(exc)}
+    try:
+        observed = row[2](plan) or {}
+    except Exception:
+        observed = {}
+    checks = _judge(entry.get("add") or [], observed)
     status = _status_of(checks, model_only=False)
-    if run.get("killed"):
+    if run.get("ok") is False:
         status = "failed"
-    applied = [
-        {"slot": key, "value": None if val is None else str(val)}
-        for key, val in observed.items()
-    ]
     notes = list(plan.get("steps") or [])
     if run.get("error"):
         notes.append(str(run["error"]))
-    if run.get("renice"):
-        done = run["renice"]
-        notes.append(
-            f"nice {done.get('old_nice')} → {done.get('new_nice')} "
-            f"sur {done.get('name')} pid {done.get('pid')}"
-        )
+    if run.get("counts"):
+        notes.append(str(run["counts"]))
     return {
         "status": status,
         "real": True,
         "checks": checks,
         "notes": notes,
-        "applied_observed": applied,
+        "applied_observed": [
+            {"slot": key, "value": None if val is None else str(val)}
+            for key, val in observed.items()
+        ],
         "run": {k: v for k, v in run.items() if k != "status"},
     }

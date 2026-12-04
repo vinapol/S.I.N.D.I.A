@@ -1,8 +1,10 @@
-"""Exécuteurs : mockés, jamais de kill, monde = état observé."""
+"""Exécuteurs : effets mockés, métriques machine hors cible, monde = observation."""
 
 from __future__ import annotations
 
-from world.executors import apply_renice, execute_and_verify, known_executors
+from pathlib import Path
+
+from world.executors import execute_and_verify, known_executors, preview_for
 from world.monde import Action, Atom, assemble
 from world.monde_hitl import clear_proposals, decide_proposal, set_queue_backend, submit_action
 from world.plan_actions import action_for_goal
@@ -14,237 +16,297 @@ def setup_function():
 
 
 def _writers():
-    def ok(*_a, **_k):
-        return {"ok": True}
+    calls = []
 
-    return {name: ok for name in (
-        "add_instance", "add_subset", "add_negative", "add_pair",
-        "delete_instance", "delete_subset", "delete_pair",
-    )}
+    def wrap(name):
+        def _fn(*args, **kwargs):
+            calls.append(name)
+            return {"ok": True}
+
+        return _fn
+
+    writers = {
+        name: wrap(name)
+        for name in (
+            "add_instance", "add_subset", "add_negative", "add_pair",
+            "delete_instance", "delete_subset", "delete_pair",
+        )
+    }
+    writers["calls"] = calls
+    return writers
 
 
-def test_registry_covers_planner_actions():
+def test_registry_drops_machine_actions():
     names = set(known_executors())
-    for action in (
-        "verifier_batterie",
-        "reduire_cpu",
-        "reduire_ram",
-        "traiter_mails",
-        "explorer_code",
+    for gone in ("reduire_cpu", "reduire_ram", "verifier_batterie", "traiter_mails"):
+        assert gone not in names
+    for kept in (
+        "ajouter_fait", "corriger_fait", "verifier_fait",
+        "classer_mails", "archiver_mails", "etiqueter_mails",
+        "creer_note", "deplacer_fichier", "resumer_document",
+        "creer_rappel", "explorer_code", "lancer_tests",
     ):
-        assert action in names
+        assert kept in names
 
 
-def test_renice_refuses_pid_one():
-    try:
-        apply_renice({"pid": 1, "name": "init"})
-        raised = False
-    except RuntimeError:
-        raised = True
-    assert raised
-
-
-def test_source_never_kills():
-    from pathlib import Path
-
+def test_source_never_kills_or_renices():
     import world.executors as ex
 
     text = Path(ex.__file__).read_text(encoding="utf-8")
-    assert ".kill(" not in text
-    assert ".terminate(" not in text
+    for token in (
+        ".kill(", ".terminate(", "gc.collect(", "proc.nice", "psutil",
+        "os.remove", ".unlink(", "rmtree",
+    ):
+        assert token not in text
 
 
-def test_cpu_lists_process_then_keeps_observed(monkeypatch):
+def test_machine_goals_are_not_actions():
+    assert action_for_goal("baisser le cpu", "organisation") is None
+    assert action_for_goal("libérer la mémoire vive", "organisation") is None
+    assert action_for_goal("vérifier la batterie", "organisation") is None
+    plan = preview_for("reduire_cpu", "u")
+    assert plan["model_only"] is True
+    out = execute_and_verify({"name": "reduire_cpu", "user_id": "u", "execution": plan, "add": []})
+    assert out["status"] == "model_only"
+    assert out["run"] is None
+
+
+def test_fact_is_asserted_with_source_and_not_via_generic_writer(monkeypatch):
+    seen = {}
+
+    def fake_assert(user_id, kind, left, right, source):
+        seen["call"] = (user_id, kind, left, right, source)
+        return {"ok": True}
+
+    monkeypatch.setattr("world.executors._assert_fact", fake_assert)
+    monkeypatch.setattr("world.executors._read_fact", lambda *a: "hitl:owner")
+    action = action_for_goal("ajouter le fait Platon est un humain", "organisation")
+    queued = submit_action("ada", action, assemble())
+    assert "assert_instance(platon, humain)" in queued["proposal"]["summary"]
+    assert "contradiction" in queued["proposal"]["summary"]
+    writers = _writers()
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=writers)
+    assert seen["call"] == ("ada", "in", "platon", "humain", "hitl:owner")
+    assert writers["calls"] == []
+    assert decided["outcome"]["status"] == "success"
+    assert decided["outcome"]["checks"][0]["observed"] == "hitl:owner"
+
+
+def test_contradiction_is_refused_before_assert(monkeypatch):
+    called = []
     monkeypatch.setattr(
-        "world.executors.pick_cpu_target",
-        lambda: {"pid": 4242, "name": "chrome", "cpu": 90.0, "nice": 0, "new_nice": 5},
+        "world.executors._assert_fact",
+        lambda *a, **k: called.append(a) or {"ok": True},
     )
-    calls = {"n": 0}
-
-    def snap():
-        calls["n"] += 1
-        cpu = 91 if calls["n"] == 1 else 88
-        return {"machine.cpu_pct": cpu, "machine.ram_pct": 40}
-
-    monkeypatch.setattr("world.executors.read_sysmon", snap)
-    seen = []
-
-    def fake_renice(target):
-        seen.append(dict(target))
-        return {"pid": 4242, "name": "chrome", "old_nice": 0, "new_nice": 5}
-
-    monkeypatch.setattr("world.executors.apply_renice", fake_renice)
-    monde = assemble(
-        digital={
-            "slots": {
-                "machine.cpu_pct": {"id": "machine.cpu_pct", "value": 95, "confidence": 1}
-            }
-        }
-    )
-    action = action_for_goal("baisser le cpu", "organisation")
-    queued = submit_action("u", action, monde)
-    summary = queued["proposal"]["summary"]
-    assert "chrome" in summary and "pid 4242" in summary
-    assert "Aucun processus n'est tué" in summary
-    decided = decide_proposal("u", queued["proposal"]["id"], accept=True, writers=_writers())
-    assert seen and seen[0]["pid"] == 4242
-    outcome = decided["outcome"]
-    assert outcome["status"] == "partial"
-    assert outcome["real"] is True
-    assert outcome["run"]["killed"] is False
-    observed = outcome["applied_observed"]
-    assert observed[0]["slot"] == "machine.cpu_pct"
-    assert observed[0]["value"] == "88"
+    monde = assemble(graph={"negatives": {("not_instance", "platon", "humain")}})
+    action = action_for_goal("ajouter le fait Platon est un humain", "organisation")
+    queued = submit_action("ada", action, monde)
+    assert queued["queued"] is False
+    assert called == []
 
 
-def test_battery_is_model_only(monkeypatch):
-    called = {"renice": 0}
+def test_verify_fact_attaches_search_source(monkeypatch):
     monkeypatch.setattr(
-        "world.executors.apply_renice",
-        lambda _t: called.__setitem__("renice", called["renice"] + 1),
-    )
-    monde = assemble(
-        digital={
-            "slots": {
-                "machine.battery_pct": {
-                    "id": "machine.battery_pct",
-                    "value": 40,
-                    "confidence": 1,
-                }
-            }
-        }
-    )
-    action = action_for_goal("vérifier la batterie", "organisation")
-    queued = submit_action("u", action, monde)
-    assert queued["proposal"]["execution"]["model_only"] is True
-    assert "Aucune commande" in queued["proposal"]["summary"]
-    decided = decide_proposal("u", queued["proposal"]["id"], accept=True, writers=_writers())
-    assert decided["outcome"]["status"] == "model_only"
-    assert decided["outcome"]["applied_observed"] == []
-    assert called["renice"] == 0
-
-
-def test_mail_labels_only_listed_messages(monkeypatch):
-    monkeypatch.setattr(
-        "world.executors._list_utiles",
-        lambda _uid: {
+        "world.executors._search",
+        lambda user_id, query: {
             "ok": True,
-            "data": [
-                {
-                    "guess": "utile",
-                    "gmail_id": "m1",
-                    "from_addr": "facturation@client.fr",
-                    "subject": "Facture mars",
-                }
-            ],
+            "data": [{"title": "Platon", "url": "https://exemple.test/platon"}],
         },
     )
+    seen = {}
+
+    def fake_assert(*args):
+        seen["call"] = args
+        return {"ok": True}
+
+    monkeypatch.setattr("world.executors._assert_fact", fake_assert)
     monkeypatch.setattr(
-        "world.executors._mail_brief",
-        lambda _uid: {"utile": 0},
+        "world.executors._read_fact",
+        lambda *a: "web:https://exemple.test/platon",
     )
-    marked: list[str] = []
+    action = action_for_goal("vérifier le fait Platon est un humain", "organisation")
+    queued = submit_action("ada", action, assemble())
+    assert "https://exemple.test/platon" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert seen["call"][4] == "web:https://exemple.test/platon"
+    assert decided["outcome"]["status"] == "success"
+
+
+def test_verify_without_source_does_not_write(monkeypatch):
+    monkeypatch.setattr("world.executors._search", lambda *a, **k: {"ok": True, "data": []})
+    called = []
     monkeypatch.setattr(
-        "world.executors._mark_utile",
-        lambda mid: marked.append(mid) or {"ok": True},
+        "world.executors._assert_fact",
+        lambda *a, **k: called.append(a) or {"ok": True},
     )
-    monde = assemble(
-        digital={
-            "slots": {
-                "mail.utile_pending": {
-                    "id": "mail.utile_pending",
-                    "value": 2,
-                    "confidence": 1,
-                }
-            }
-        }
+    action = action_for_goal("vérifier le fait Platon est un humain", "organisation")
+    queued = submit_action("ada", action, assemble())
+    assert queued["proposal"]["execution"]["model_only"] is True
+    decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert called == []
+
+
+def test_mail_lists_messages_and_reject_does_nothing(monkeypatch):
+    monkeypatch.setattr(
+        "world.executors._list_mail",
+        lambda user_id, kind: {
+            "ok": True,
+            "data": [{
+                "id": "m1",
+                "item_id": "row-1",
+                "from": "ada@exemple.test",
+                "subject": "Facture mars",
+                "guess": "incertain",
+            }],
+        },
+    )
+    applied = []
+    monkeypatch.setattr(
+        "world.executors._apply_mail",
+        lambda kind, row, extra: applied.append((kind, row["item_id"], extra)) or {"ok": True},
+    )
+    action = action_for_goal("classer les mails comme utiles", "mail")
+    queued = submit_action("ada", action, assemble())
+    summary = queued["proposal"]["summary"]
+    assert "Facture mars" in summary
+    assert "ada@exemple.test" in summary
+    assert "row-1" in summary
+    assert "set_guess" in summary
+    decide_proposal("ada", queued["proposal"]["id"], accept=False, writers=_writers())
+    assert applied == []
+
+
+def test_archive_uses_mail_archive_on_listed_ids(monkeypatch):
+    monkeypatch.setattr(
+        "world.executors._list_mail",
+        lambda user_id, kind: {
+            "ok": True,
+            "data": [{"id": "m9", "from": "bob@exemple.test", "subject": "Pub", "labels": ["INBOX"]}],
+        },
+    )
+    applied = []
+    monkeypatch.setattr(
+        "world.executors._apply_mail",
+        lambda kind, row, extra: applied.append(kind) or {"ok": True},
+    )
+    monkeypatch.setattr("world.executors._read_mail", lambda kind, row: "archived")
+    action = action_for_goal("archiver les mails", "mail")
+    queued = submit_action("ada", action, assemble())
+    assert "mail_archive(m9)" in queued["proposal"]["summary"]
+    assert "Pas d'envoi" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert applied == ["archiver"]
+    assert decided["outcome"]["status"] == "success"
+    assert decided["outcome"]["checks"][0]["observed"] == "archived"
+
+
+def test_note_preview_names_path_and_keeps_observed_hash(monkeypatch):
+    stored = {}
+
+    def write(path, content):
+        stored[str(path)] = content
+        return {"ok": True, "path": str(path)}
+
+    monkeypatch.setattr("world.executors._write_text", write)
+    monkeypatch.setattr("world.executors._read_text", lambda path: stored.get(str(path)))
+    action = action_for_goal("créer une note courses : lait et pain", "organisation")
+    queued = submit_action("ada", action, assemble())
+    summary = queued["proposal"]["summary"]
+    assert "courses.txt" in summary
+    assert "data/notes" in summary
+    assert "Aucune suppression" in summary
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert decided["outcome"]["status"] == "success"
+    assert decided["outcome"]["checks"][0]["observed"] == decided["outcome"]["checks"][0]["expected"]
+    assert stored
+
+
+def test_move_outside_notes_is_model_only(monkeypatch):
+    called = []
+    monkeypatch.setattr(
+        "world.executors._move_path",
+        lambda src, dest: called.append((src, dest)) or {"ok": True},
     )
     action = Action(
-        "traiter_mails",
-        preconditions=(
-            Atom("digital", "slot", ("mail.utile_pending",), "0", cmp="gt"),
-        ),
-        add=(Atom("digital", "slot", ("mail.utile_pending",), "0"),),
+        "deplacer_fichier",
+        add=(Atom("digital", "file", ("../../etc/passwd",), "from:secret.txt"),),
     )
-    queued = submit_action("u", action, monde)
-    assert "Facture mars" in queued["proposal"]["summary"]
-    assert "m1" in queued["proposal"]["summary"]
-    decided = decide_proposal("u", queued["proposal"]["id"], accept=True, writers=_writers())
-    assert marked == ["m1"]
+    queued = submit_action("ada", action, assemble())
+    assert queued["proposal"]["execution"]["model_only"] is True
+    decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert called == []
+
+
+def test_calendar_without_integration_is_model_only(monkeypatch):
+    monkeypatch.setattr("world.executors._calendar_ready", lambda: (False, "GOOGLE_INTEGRATIONS=0"))
+    called = []
+    monkeypatch.setattr(
+        "world.executors._calendar_create",
+        lambda *a, **k: called.append(a) or {"ok": True},
+    )
+    action = action_for_goal("rappel standup 2026-12-05T09:00", "organisation")
+    queued = submit_action("ada", action, assemble())
+    assert queued["proposal"]["execution"]["model_only"] is True
+    assert "Aucun événement" in queued["proposal"]["summary"]
+    decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert called == []
+
+
+def test_calendar_creates_only_the_named_event(monkeypatch):
+    monkeypatch.setattr("world.executors._calendar_ready", lambda: (True, ""))
+    monkeypatch.setattr(
+        "world.executors._calendar_create",
+        lambda user_id, title, start: {"ok": True, "title": title, "start": start},
+    )
+    monkeypatch.setattr("world.executors._calendar_seen", lambda *a, **k: True)
+    action = action_for_goal("rappel standup 2026-12-05T09:00", "organisation")
+    queued = submit_action("ada", action, assemble())
+    assert "agenda_create" in queued["proposal"]["summary"]
+    assert "standup" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
     assert decided["outcome"]["status"] == "success"
-    assert decided["outcome"]["applied_observed"][0]["value"] == "0"
-
-
-def test_reject_does_not_run(monkeypatch):
-    monkeypatch.setattr(
-        "world.executors.pick_cpu_target",
-        lambda: {"pid": 7, "name": "chrome", "cpu": 1, "nice": 0, "new_nice": 5},
-    )
-    monkeypatch.setattr(
-        "world.executors.read_sysmon",
-        lambda: {"machine.cpu_pct": 91, "machine.ram_pct": 10},
-    )
-    ran = {"n": 0}
-    monkeypatch.setattr(
-        "world.executors.apply_renice",
-        lambda _t: ran.__setitem__("n", ran["n"] + 1),
-    )
-    monde = assemble(
-        digital={
-            "slots": {
-                "machine.cpu_pct": {"id": "machine.cpu_pct", "value": 95, "confidence": 1}
-            }
-        }
-    )
-    action = action_for_goal("cpu élevé", "organisation")
-    queued = submit_action("u", action, monde)
-    decide_proposal("u", queued["proposal"]["id"], accept=False, writers=_writers())
-    assert ran["n"] == 0
+    assert decided["outcome"]["checks"][0]["observed"] == "2026-12-05T09:00"
 
 
 def test_explore_starts_only_on_approve(monkeypatch):
-    state = {"active": False, "targets": ["backend"]}
+    state = {"active": False}
 
-    def status():
-        return {"ok": True, "active": state["active"], "targets": state["targets"]}
+    monkeypatch.setattr(
+        "world.executors._explore_status",
+        lambda: {"active": state["active"], "targets": ["backend"]},
+    )
 
-    def start(targets=None):
-        assert targets == ["backend"]
+    def start(targets):
         state["active"] = True
-        return {"ok": True, "active": True}
+        return {"ok": True, "targets": targets}
 
-    monkeypatch.setattr("world.executors._explore_status", status)
     monkeypatch.setattr("world.executors._explore_start", start)
-    monde = assemble()
     action = action_for_goal("explorer le code", "code")
-    queued = submit_action("u", action, monde)
+    queued = submit_action("ada", action, assemble())
     assert state["active"] is False
     assert "exploration.engine.start()" in queued["proposal"]["summary"]
-    decided = decide_proposal("u", queued["proposal"]["id"], accept=True, writers=_writers())
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
     assert state["active"] is True
     assert decided["outcome"]["status"] == "success"
 
 
-def test_ram_collects_only_in_process(monkeypatch):
-    monkeypatch.setattr(
-        "world.executors.read_sysmon",
-        lambda: {"machine.cpu_pct": 10, "machine.ram_pct": 92},
+def test_pytest_report_records_counts(monkeypatch):
+    stored = {}
+
+    def write(path, content):
+        stored[str(path)] = content
+        return {"ok": True}
+
+    monkeypatch.setattr("world.executors._run_pytest", lambda path: {"ok": True, "passed": 4, "failed": 1})
+    monkeypatch.setattr("world.executors._write_text", write)
+    monkeypatch.setattr("world.executors._read_text", lambda path: stored.get(str(path)))
+    action = action_for_goal(
+        "lancer les tests backend/tests/test_compare.py",
+        "code",
     )
-    monkeypatch.setattr("world.executors.gc.collect", lambda: 3)
-    monde = assemble(
-        digital={
-            "slots": {
-                "machine.ram_pct": {"id": "machine.ram_pct", "value": 95, "confidence": 1}
-            }
-        }
-    )
-    action = action_for_goal("libérer la mémoire vive", "organisation")
-    queued = submit_action("u", action, monde)
-    assert "Aucun kill" in queued["proposal"]["summary"]
-    assert "SINDIA" in queued["proposal"]["summary"]
-    decided = decide_proposal("u", queued["proposal"]["id"], accept=True, writers=_writers())
-    assert decided["outcome"]["status"] == "failed"
-    ram = next(
-        row for row in decided["outcome"]["applied_observed"] if row["slot"] == "machine.ram_pct"
-    )
-    assert ram["value"] == "92"
+    queued = submit_action("ada", action, assemble())
+    assert "pytest backend/tests/test_compare.py" in queued["proposal"]["summary"]
+    assert "passed" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert decided["outcome"]["status"] == "success"
+    assert decided["outcome"]["checks"][0]["observed"] == "passed=4 failed=1"

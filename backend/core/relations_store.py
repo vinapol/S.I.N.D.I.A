@@ -206,6 +206,35 @@ def bump_instance(
         conn.close()
 
 
+def read_instance_source(user_id: str, element: str, set_name: str) -> str | None:
+    """Source (``media_uri``) de element ∈ set_name.
+
+    ``None`` si l'arête n'existe pas. Chaîne vide si elle existe sans source.
+    """
+    element, set_name = norm_symbol(element), norm_symbol(set_name)
+    if not element or not set_name:
+        return None
+    if vers_neo4j():
+        return None
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT media_uri FROM relation_instances
+            WHERE user_id = %s AND element = %s AND set_name = %s
+            """,
+            (user_id, element, set_name),
+        ).fetchone()
+        if not row:
+            return None
+        raw = row["media_uri"] if isinstance(row, dict) else row[0]
+        return "" if raw is None else str(raw)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
 def get_instance_poids(
     user_id: str, element: str, set_name: str
 ) -> float | None:

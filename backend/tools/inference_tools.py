@@ -24,8 +24,15 @@ def assert_subset(user_id: str, child: str, parent: str) -> dict:
     return add_subset(user_id, child, parent)
 
 
-def assert_instance(user_id: str, element: str, set_name: str) -> dict:
-    return add_instance(user_id, element, set_name)
+def assert_instance(
+    user_id: str,
+    element: str,
+    set_name: str,
+    *,
+    media_uri: str | None = None,
+) -> dict:
+    """element ∈ set_name. ``media_uri`` attache une source (web, HITL)."""
+    return add_instance(user_id, element, set_name, media_uri=media_uri)
 
 
 def assert_set_op(

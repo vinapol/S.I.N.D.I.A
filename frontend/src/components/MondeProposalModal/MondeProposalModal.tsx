@@ -39,7 +39,15 @@ function line(atom: MondeAtom, sign: string): string {
     }
     return `${sign} ${head} ${op[atom.cmp] ?? atom.cmp} ${atom.value ?? ""}`;
   }
-  if (atom.value != null && atom.pred === "slot") {
+  if (
+    atom.value != null &&
+    (atom.pred === "slot" ||
+      atom.pred === "file" ||
+      atom.pred === "mail" ||
+      atom.pred === "event" ||
+      atom.pred === "report" ||
+      atom.domain === "symbolic")
+  ) {
     return `${sign} ${head} = ${atom.value}`;
   }
   return `${sign} ${head}`;

@@ -458,6 +458,39 @@ def mail_archive(message_id: str, *, add_label_name: str | None = "SINDIA/Pub") 
     return mail_modify(message_id, add_labels=add_ids or None, remove_labels=["INBOX"])
 
 
+def mail_state(message_id: str) -> dict:
+    """Lecture seule : ids et noms de labels d'un message. Ne crée rien."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    mid = (message_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "message_id requis"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        msg = (
+            service.users()
+            .messages()
+            .get(userId="me", id=mid, format="minimal")
+            .execute()
+        )
+        listed = service.users().labels().list(userId="me").execute()
+        id_to_name = {
+            lab.get("id"): lab.get("name") or ""
+            for lab in (listed.get("labels") or [])
+        }
+        ids = list(msg.get("labelIds") or [])
+        names = [id_to_name.get(i, i) for i in ids]
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="lecture mail"),
+            "id": mid,
+        }
+    return {"ok": True, "id": mid, "label_ids": ids, "label_names": names}
+
+
 def mail_mark_utile(message_id: str, *, label_name: str = "SINDIA/Utile") -> dict:
     """Garde en boîte + label utile."""
     lab = mail_ensure_label(label_name)
