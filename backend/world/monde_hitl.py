@@ -324,6 +324,14 @@ def describe_atom(raw: dict[str, Any]) -> str:
         text = " ≡ ".join(args)
     elif pred == "slot" and args:
         text = args[0]
+    elif pred == "file" and args:
+        text = f"fichier {args[0]}"
+    elif pred == "mail" and args:
+        text = f"mail {args[0]}"
+    elif pred == "event" and args:
+        text = f"événement {args[0]}"
+    elif pred == "report" and args:
+        text = f"rapport {args[0]}"
     else:
         text = f"{pred}({', '.join(args)})" if args else pred
     cmp = raw.get("cmp")
@@ -332,7 +340,9 @@ def describe_atom(raw: dict[str, Any]) -> str:
         if str(cmp) == "range":
             return f"{text} {op} {raw.get('value')} et {raw.get('high')}"
         return f"{text} {op} {raw.get('value')}"
-    if raw.get("value") is not None and pred == "slot":
+    if raw.get("value") is not None and (
+        pred in {"slot", "file", "mail", "event", "report"} or domain == "symbolic"
+    ):
         return f"{text} = {raw.get('value')}"
     return text
 
@@ -490,7 +500,13 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
     try:
         from world.executors import preview_for
 
-        execution = preview_for(action.name, uid)
+        execution = preview_for(
+            action.name,
+            uid,
+            {"add": add, "delete": delete, "preconditions": pre},
+        )
+        if execution.get("bound_add"):
+            add = list(execution["bound_add"])
     except Exception as exc:
         execution = {
             "executor": action.name,
@@ -622,6 +638,9 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
             _physical.append({"user_id": user_id, "atom": atom, "at": _now()})
             results.append({"ok": True, "physical": True})
             continue
+        if domain == "symbolic" and (entry.get("execution") or {}).get("delegate_graph"):
+            # L'exécuteur appelle assert_* (source comprise, refus de contradiction).
+            continue
         if domain == "digital" and real_exec:
             # La valeur prédite n'est pas écrite : on posera l'état observé.
             continue
@@ -672,4 +691,27 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     }
     if entry.get("outcome"):
         out["outcome"] = entry["outcome"]
+        undo = entry["outcome"].get("undo") if isinstance(entry["outcome"], dict) else None
+        if entry["outcome"].get("status") == "success" and isinstance(undo, dict):
+            inverse = _enqueue_inverse_move(user_id, undo)
+            if inverse and inverse.get("queued"):
+                out["undo_proposal"] = inverse.get("proposal")
     return out
+
+
+def _enqueue_inverse_move(user_id: str, undo: dict) -> dict[str, Any] | None:
+    """Met le déplacement inverse en attente, pour un clic d'annulation."""
+    src_rel = str(undo.get("src_rel") or "").strip()
+    dest_rel = str(undo.get("dest_rel") or "").strip()
+    if not src_rel or not dest_rel:
+        return None
+    from world.monde import assemble
+
+    action = Action(
+        "deplacer_fichier",
+        add=(Atom("digital", "file", (dest_rel,), f"from:{src_rel}", high="undo"),),
+    )
+    try:
+        return submit_action(user_id, action, assemble())
+    except Exception:
+        return None

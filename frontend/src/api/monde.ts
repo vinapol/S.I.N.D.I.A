@@ -29,6 +29,8 @@ export type MondeProposal = {
     status?: string;
     real?: boolean;
     notes?: string[];
+    event_id?: string;
+    sources?: Array<{ url?: string; domain?: string; title?: string }>;
     checks?: Array<{
       slot: string;
       expected?: string | null;

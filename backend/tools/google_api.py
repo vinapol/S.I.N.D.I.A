@@ -191,6 +191,7 @@ def agenda_list(user_id: str, days: int = 1, from_date: str | None = None) -> di
             "end": (it.get("end") or {}).get("dateTime")
             or (it.get("end") or {}).get("date"),
             "location": it.get("location") or "",
+            "id": it.get("id") or "",
         }
         for it in res.get("items", [])
     ]
@@ -253,10 +254,62 @@ def agenda_create(
     return {
         "ok": True,
         "user_id": user_id,
+        "id": created.get("id") or "",
         "title": created.get("summary") or title,
         "start": created_start,
         "link": created.get("htmlLink") or "",
     }
+
+
+def agenda_get(user_id: str, event_id: str) -> dict:
+    """Lit un événement par id. ``found`` est faux s'il n'est plus dans l'agenda."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    eid = (event_id or "").strip()
+    if not eid:
+        return {"ok": False, "error": "id d'événement requis"}
+    service, err = _get_service("calendar", "v3")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        ev = service.events().get(calendarId=CALENDAR_ID, eventId=eid).execute()
+    except Exception as e:
+        text = str(e).lower()
+        if "404" in text or "not found" in text or "notfound" in text:
+            return {"ok": True, "user_id": user_id, "id": eid, "found": False}
+        return {"ok": False, "error": _friendly_google_error(e, what="lecture agenda"), "id": eid}
+    if (ev.get("status") or "") == "cancelled":
+        return {"ok": True, "user_id": user_id, "id": eid, "found": False}
+    start = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date") or ""
+    return {
+        "ok": True,
+        "user_id": user_id,
+        "found": True,
+        "id": ev.get("id") or eid,
+        "title": ev.get("summary") or "",
+        "start": start,
+    }
+
+
+def agenda_delete(user_id: str, event_id: str) -> dict:
+    """Supprime un événement par id. Ne touche pas aux autres."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    eid = (event_id or "").strip()
+    if not eid:
+        return {"ok": False, "error": "id d'événement requis"}
+    service, err = _get_service("calendar", "v3")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        service.events().delete(calendarId=CALENDAR_ID, eventId=eid).execute()
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="suppression agenda"),
+            "id": eid,
+        }
+    return {"ok": True, "user_id": user_id, "id": eid}
 
 
 # ------------------------------------------------------------------------ mail
@@ -456,6 +509,39 @@ def mail_archive(message_id: str, *, add_label_name: str | None = "SINDIA/Pub") 
         if lab.get("id"):
             add_ids.append(str(lab["id"]))
     return mail_modify(message_id, add_labels=add_ids or None, remove_labels=["INBOX"])
+
+
+def mail_state(message_id: str) -> dict:
+    """Lecture seule : ids et noms de labels d'un message. Ne crée rien."""
+    if not GOOGLE_INTEGRATIONS:
+        return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
+    mid = (message_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "message_id requis"}
+    service, err = _get_service("gmail", "v1")
+    if service is None:
+        return {"ok": False, "error": err}
+    try:
+        msg = (
+            service.users()
+            .messages()
+            .get(userId="me", id=mid, format="minimal")
+            .execute()
+        )
+        listed = service.users().labels().list(userId="me").execute()
+        id_to_name = {
+            lab.get("id"): lab.get("name") or ""
+            for lab in (listed.get("labels") or [])
+        }
+        ids = list(msg.get("labelIds") or [])
+        names = [id_to_name.get(i, i) for i in ids]
+    except Exception as e:
+        return {
+            "ok": False,
+            "error": _friendly_google_error(e, what="lecture mail"),
+            "id": mid,
+        }
+    return {"ok": True, "id": mid, "label_ids": ids, "label_names": names}
 
 
 def mail_mark_utile(message_id: str, *, label_name: str = "SINDIA/Utile") -> dict:

@@ -168,10 +168,13 @@ préconditions, effets, boutons Approuver et Refuser. On ne le ferme pas
 en cliquant à côté.
 
 Le planificateur (`propose_plan`) tente d'abord une `Action` via
-`action_for_goal` (seuils cpu / ram / batterie / mails, exploration de code)
-et `submit_action`. Si les préconditions ne tiennent pas, ou si le but ne
-se traduit pas, le scénario regex est enregistré comme avant. Rien n'est
-appliqué sans Approuver dans le popup.
+`action_for_goal` et `submit_action`. Si le but ne se traduit pas, le
+scénario regex est enregistré comme avant. Rien n'est appliqué sans
+Approuver dans le popup.
+
+CPU, RAM et batterie restent des lectures (`DigitalState`, sysmon). Elles
+peuvent servir de contexte. Elles ne sont pas des effets : `reduire_cpu`,
+`reduire_ram` et `verifier_batterie` ne sont plus des actions.
 
 La file est la table `monde_proposals` (migration `0028`, colonnes
 d'exécution `0029`, aussi dans `schema.sql`). Sans Postgres, elle reste en
@@ -181,20 +184,28 @@ mémoire. Avec Postgres, une proposition `pending` survit au redémarrage.
 
 `world/executors.py` est un registre (`preview` / `run` / `observe`,
 `register_executor` pour la suite, y compris le domaine physique).
-`run` n'est appelé qu'après Approuver. Le popup liste les pas concrets
-avant ça. Après coup, on relit l'état réel et on le compare aux atomes
-`add` (un plafond `70` sur cpu, ram ou mails se lit `≤`). Le monde reçoit
-la valeur observée, pas la valeur prédite. Le résultat
-(`success` / `partial` / `failed` / `model_only`) revient dans la réponse
-d'approbation et s'affiche dans le popup.
+`run` n'est appelé qu'après Approuver. Le popup liste le geste exact.
+Ensuite on relit l'état réel et on le compare aux atomes `add`. Le monde
+retient l'observation. Le résultat (`success` / `partial` / `failed` /
+`model_only`) s'affiche dans le popup.
 
-| Action | Geste réel | Réversible | Sinon |
-|--------|------------|------------|--------|
-| `reduire_cpu` | `renice +5` sur le processus le plus CPU (pas pid 1, pas SINDIA) | oui, ancien nice noté | jamais de kill |
-| `reduire_ram` | `gc.collect()` dans le seul processus SINDIA | non | jamais de kill |
-| `traiter_mails` | label `SINDIA/Utile` sur les mails « utile » listés, ils restent en boîte | non (label) | pas d'archive, pas d'envoi |
-| `explorer_code` | `exploration.engine.start()` | `stop()` | aucun fichier supprimé |
-| `verifier_batterie` | rien | — | `model_only` : sysmon n'a pas de batterie |
+Les effets sont des gestes dont SINDIA est la cause. Une métrique machine
+n'en est pas un.
+
+| Action | Geste réel | Observation | Sinon |
+|--------|------------|-------------|--------|
+| `ajouter_fait` / `corriger_fait` | `assert_instance`, `assert_subset` ou `assert_negative` (refus si contradiction) | le fait est dans le graphe ; une appartenance porte la source `hitl:owner` | — |
+| `verifier_fait` | `web_search`, jusqu'à 3 domaines distincts, puis `assert_instance` avec ces URL dans `media_uri` | le fait porte toute la liste | sans URL : `model_only`, rien n'est écrit |
+| `classer_mails` | `set_guess` sur les messages listés | `guess:` relu | liste vide : `model_only` |
+| `archiver_mails` | `mail_archive` sur les ids listés | `INBOX` absent (`mail_state`) | pas d'envoi ; retour en boîte par `mail_modify` |
+| `etiqueter_mails` | `mail_mark_utile` ou `mail_modify` | le nom du label est relu | le message reste en boîte |
+| `creer_note` | fichier sous `data/notes`, `projet/…` ou `SINDIA_FILE_ROOTS` | chemin, sha256 et taille | `..`, absolu ou lien sortant : refus |
+| `deplacer_fichier` | `shutil.move` dans ces dossiers | l'arrivée a la même empreinte | succès : le déplacement inverse est enfilé. L'annulation ne ré-enfile pas |
+| `resumer_document` | extrait déterministe (taille + premières lignes), écrit à côté | empreinte du résumé | pas d'appel à un modèle |
+| `creer_rappel` | `agenda_create` si Google est déjà configuré | l'événement est relu ; le résultat porte son id | sinon `model_only` |
+| `supprimer_rappel` | `agenda_delete` sur cet id | l'événement n'est plus listé | id inconnu ou agenda absent : `model_only` |
+| `explorer_code` | `exploration.engine.start()` | `status().active` | `stop()` pour revenir en arrière |
+| `lancer_tests` | `pytest` sur un fichier `test_*.py` du dépôt | le rapport `data/reports` contient `passed` et `failed` | pas d'autre commande |
 
 ## Ce qui reste
 
@@ -212,14 +223,10 @@ d'approbation et s'affiche dans le popup.
   reste-t-il une vue pure ?
 - Un slot approuvé dans le popup met à jour le cache `DigitalState` seulement
   si le cache est déjà là. Faut-il une table durable pour ces décisions ?
-- `action_for_goal` ne couvre que cpu, ram, batterie, mail et code. Faut-il
-  l'étendre au reste des scénarios regex ?
-- `reduire_ram` ne fait qu'un `gc.collect()` local : le plafond 70 échoue
-  presque toujours. Faut-il le laisser `model_only` tant qu'il n'y a pas de
-  geste sûr sur un autre processus ?
-- Le succès CPU est « observé ≤ 70 ». Un simple `renice +5` donne souvent
-  `partial`. Faut-il juger « a baissé » plutôt qu'un plafond fixe ?
-- Le label `SINDIA/Utile` n'est pas retiré automatiquement. Est-ce assez
-  réversible, ou le popup doit-il proposer le retrait ?
-- La batterie reste `model_only` : aucun capteur dans sysmon. Un domaine
-  physique branché plus tard via `register_executor` pourra la remplacer.
+- `action_for_goal` couvre faits, mails, notes, agenda, exploration et
+  pytest. Faut-il y ajouter le reste des scénarios regex (rédiger un mail,
+  prospection) ?
+- Le résumé de document reste un extrait, pour que l'empreinte soit
+  déterministe. Faut-il un modèle plus tard ?
+- L'annulation d'un déplacement ne propose pas un troisième aller-retour.
+  Faut-il enchaîner quand même ?
