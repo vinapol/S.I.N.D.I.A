@@ -1,6 +1,6 @@
 # Tool requests — file d'attente
 
-> Regénéré automatiquement (2026-11-26 13:50 UTC). **6** demande(s) `pending` / `approved`.
+> Regénéré automatiquement (2026-12-03 15:25 UTC). **7** demande(s) `pending` / `approved`.
 
 Ouvre ce fichier de temps en temps, implémente, puis `POST /assist/tools/requests/{id}/fulfill`.
 
@@ -8,12 +8,66 @@ Ouvre ce fichier de temps en temps, implémente, puis `POST /assist/tools/reques
 
 ## Index
 
-1. [`ocr_pdf`](#ocr_pdf) — prio 5 — `0e768fb9-443d-47e8-a712-8ef480f38796`
-2. [`pdf_adobe`](#pdf_adobe) — prio 5 — `e7120179-da7d-4fa6-adfb-cc75b8bae1c7`
-3. [`speech_text`](#speech_text) — prio 5 — `8112a78b-484a-4e78-8d84-4d192d6479cb`
-4. [`whisper_speech`](#whisper_speech) — prio 5 — `b201efce-6dd0-4ecd-8f7f-6ad965653c6a`
-5. [`github_rest`](#github_rest) — prio 5 — `7638cfd3-7d24-4d06-82c6-103e751c19fe`
-6. [`weather_free`](#weather_free) — prio 5 — `e0166e6f-ee9d-4cf3-95f5-9e546237939d`
+1. [`aucun_tool`](#aucun_tool) — prio 8 — `929e0a20-c4c3-4cdb-bc77-11d0e2870106`
+2. [`ocr_pdf`](#ocr_pdf) — prio 5 — `0e768fb9-443d-47e8-a712-8ef480f38796`
+3. [`pdf_adobe`](#pdf_adobe) — prio 5 — `e7120179-da7d-4fa6-adfb-cc75b8bae1c7`
+4. [`speech_text`](#speech_text) — prio 5 — `8112a78b-484a-4e78-8d84-4d192d6479cb`
+5. [`whisper_speech`](#whisper_speech) — prio 5 — `b201efce-6dd0-4ecd-8f7f-6ad965653c6a`
+6. [`github_rest`](#github_rest) — prio 5 — `7638cfd3-7d24-4d06-82c6-103e751c19fe`
+7. [`weather_free`](#weather_free) — prio 5 — `e0166e6f-ee9d-4cf3-95f5-9e546237939d`
+
+---
+
+# Tool request — `aucun_tool`
+
+- **id**: `929e0a20-c4c3-4cdb-bc77-11d0e2870106`
+- **user_id**: `moise`
+- **priority**: 8
+- **source**: `missing_tool`
+- **statut**: `pending`
+
+## Intent
+
+Implémenter l'outil `aucun_tool` manquant au registre
+
+## Why
+
+Dispatch a cité `aucun_tool` absent de TOOL_FUNCS. msg: q
+
+## Args schema
+
+```json
+{
+  "type": "object",
+  "required": [
+    "user_id"
+  ],
+  "properties": {
+    "query": {
+      "type": "string"
+    },
+    "user_id": {
+      "type": "string"
+    }
+  }
+}
+```
+
+## Context
+
+```json
+{
+  "message": "q",
+  "tool_name": "aucun_tool"
+}
+```
+
+## Cursor checklist
+
+1. Implémenter la fonction dans `backend/tools/`
+2. L'ajouter à `TOOL_FUNCS` + `TOOL_META` dans `tools/registry.py`
+3. Appeler `POST /assist/tools/requests/929e0a20-c4c3-4cdb-bc77-11d0e2870106/fulfill` avec `tool_name` + `conditions`
+4. La file globale se met à jour dans `tool_requests/PENDING.md`
 
 ---
 

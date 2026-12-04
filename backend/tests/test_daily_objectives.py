@@ -28,6 +28,7 @@ def test_pack_includes_business_and_self(monkeypatch):
 def test_ensure_idempotent(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "ACTIVE", True)
     monkeypatch.setattr(daily, "VEILLE_ACTIVE", False)
+    monkeypatch.setattr(daily, "SIGNAL_GATE", False)  # ancien comportement
     monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily.json")
     monkeypatch.setattr(
         "world.briefing.announce_daily_pack",
@@ -66,9 +67,74 @@ def test_ensure_idempotent(monkeypatch, tmp_path):
     assert len(calls) == n * 2
 
 
+def test_signal_gate_skips_empty_work(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "ACTIVE", True)
+    monkeypatch.setattr(daily, "VEILLE_ACTIVE", False)
+    monkeypatch.setattr(daily, "SIGNAL_GATE", True)
+    monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily_gate.json")
+    monkeypatch.setattr(
+        "world.briefing.announce_daily_pack",
+        lambda *a, **k: {"ok": True, "hitl": k.get("hitl_created")},
+    )
+    monkeypatch.setattr(
+        "world.simulate.simulate_digital",
+        lambda *a, **k: {"ok": True, "timeline": [], "event_rules": {"n_fired": 0}},
+    )
+    monkeypatch.setattr(daily, "count_open_plans", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        daily,
+        "goal_signal",
+        lambda goal, uid: {"need": False, "signal": 0, "kind": "none"},
+    )
+    calls = []
+    monkeypatch.setattr(
+        "tools.notify.ensure_world_plan",
+        lambda *a, **k: calls.append(k) or {"ok": True, "data": {"id": "x"}},
+    )
+    out = daily.ensure_daily_objectives("moise")
+    assert out["ok"] is True
+    assert calls == []
+    assert out["plans"] == []
+    assert len(out["checklist"]) == len(out["goals"])
+    assert all(c.get("skipped") for c in out["checklist"])
+
+
+def test_signal_gate_creates_only_needed(monkeypatch, tmp_path):
+    monkeypatch.setattr(daily, "ACTIVE", True)
+    monkeypatch.setattr(daily, "VEILLE_ACTIVE", False)
+    monkeypatch.setattr(daily, "SIGNAL_GATE", True)
+    monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily_need.json")
+    monkeypatch.setattr(
+        "world.briefing.announce_daily_pack",
+        lambda *a, **k: {"ok": True},
+    )
+    monkeypatch.setattr(
+        "world.simulate.simulate_digital",
+        lambda *a, **k: {"ok": True, "timeline": [], "event_rules": {"n_fired": 0}},
+    )
+    monkeypatch.setattr(daily, "count_open_plans", lambda *a, **k: 1)
+
+    def fake_sig(goal, uid):
+        need = "codeur" in goal.casefold() or "slack" in goal.casefold()
+        return {"need": need, "signal": 2 if need else 0, "kind": "codeur"}
+
+    monkeypatch.setattr(daily, "goal_signal", fake_sig)
+    calls = []
+    monkeypatch.setattr(
+        "tools.notify.ensure_world_plan",
+        lambda uid, goal="", **kw: calls.append(goal)
+        or {"ok": True, "data": {"id": f"p-{len(calls)}"}},
+    )
+    out = daily.ensure_daily_objectives("moise")
+    assert len(calls) == 1
+    assert "Codeur" in calls[0] or "Slack" in calls[0]
+    assert len(out["plans"]) == 1
+
+
 def test_ensure_seeds_veille(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "ACTIVE", True)
     monkeypatch.setattr(daily, "VEILLE_ACTIVE", True)
+    monkeypatch.setattr(daily, "SIGNAL_GATE", False)
     monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily.json")
     monkeypatch.setattr(
         "tools.notify.ensure_world_plan",
@@ -102,6 +168,7 @@ def test_ensure_seeds_veille(monkeypatch, tmp_path):
 def test_ensure_runs_counterfactual_before_plans(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "ACTIVE", True)
     monkeypatch.setattr(daily, "VEILLE_ACTIVE", False)
+    monkeypatch.setattr(daily, "SIGNAL_GATE", False)
     monkeypatch.setattr(daily, "_STATE_PATH", tmp_path / "daily_cf.json")
     monkeypatch.setattr(
         "world.briefing.announce_daily_pack",

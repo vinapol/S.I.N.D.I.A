@@ -70,6 +70,7 @@ def test_learn_from_context(monkeypatch):
         bumps.append((element, set_name, delta))
         return {"ok": True, "element": element, "set_name": set_name, "delta": delta}
 
+    monkeypatch.setattr(cl, "CODE_LEARN_ACTIVE", True)
     monkeypatch.setattr(cl, "bump_instance", fake_bump)
 
     out = cl.learn_from_context(

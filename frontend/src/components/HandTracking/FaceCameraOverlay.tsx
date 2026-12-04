@@ -9,6 +9,7 @@ import {
   assertFaceSeen,
   enrollFaceAndLinkGraph,
 } from "../../lib/faceTracking/linkFaceToGraph";
+import { recordPresenceFact } from "../../lib/faceTracking/presenceFacts";
 import { isVoiceOn, speakText } from "../../api/voice";
 import "./HandCameraOverlay.css";
 
@@ -182,6 +183,24 @@ export function FaceCameraOverlay({
       .then(() => onGraphLinkedRef.current?.())
       .catch(() => undefined);
   }, [enabled, frame.match, frame.present, frame.landmarks]);
+
+  // Présence continue : faits present/absent (anti-spam), hors DigitalState
+  useEffect(() => {
+    if (!enabled) return;
+    if (frame.present && frame.match) {
+      const p = frame.match.profile;
+      void recordPresenceFact({
+        present: true,
+        name: p.name,
+        element: p.element,
+      }).catch(() => undefined);
+      return;
+    }
+    if (!frame.present && lastGreetedRef.current) {
+      const name = lastGreetedRef.current;
+      void recordPresenceFact({ present: false, name }).catch(() => undefined);
+    }
+  }, [enabled, frame.present, frame.match]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

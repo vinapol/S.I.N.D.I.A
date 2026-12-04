@@ -265,12 +265,16 @@ def test_fill_relations_persist_creates_candidates_pending():
 # ---------------------------------------------------------------- Endpoints API
 
 def test_api_memory_ingest(monkeypatch):
-    import main as main_mod
+    import sys
+
+    from auth.tokens import issue_token
     from fastapi.testclient import TestClient
     from main import app
 
+    # `__init__` réexporte la fonction `memory_ingest` → pas `import module as …`
+    mod = sys.modules["api.handlers.memory.memory_ingest"]
     monkeypatch.setattr(
-        main_mod,
+        mod,
         "ingest_text",
         lambda user_id, texte, source="doc", titre=None, tags=None, max_faits=200: {
             "ok": True,
@@ -281,6 +285,7 @@ def test_api_memory_ingest(monkeypatch):
     )
 
     client = TestClient(app)
+    client.headers.update({"Authorization": f"Bearer {issue_token('moise', ttl_s=3600)}"})
     resp = client.post(
         "/memory/ingest",
         json={
@@ -298,12 +303,15 @@ def test_api_memory_ingest(monkeypatch):
 
 
 def test_api_documents_ingest(monkeypatch):
-    import main as main_mod
+    import sys
+
+    from auth.tokens import issue_token
     from fastapi.testclient import TestClient
     from main import app
 
+    mod = sys.modules["api.handlers.documents.documents_ingest"]
     monkeypatch.setattr(
-        main_mod,
+        mod,
         "read_document",
         lambda user_id, document_id: {
             "ok": True,
@@ -316,7 +324,7 @@ def test_api_documents_ingest(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        main_mod,
+        mod,
         "ingest_text",
         lambda user_id, texte, source="doc", titre=None, tags=None, max_faits=200: {
             "ok": True,
@@ -326,6 +334,7 @@ def test_api_documents_ingest(monkeypatch):
     )
 
     client = TestClient(app)
+    client.headers.update({"Authorization": f"Bearer {issue_token('moise', ttl_s=3600)}"})
     resp = client.post("/documents/doc-123/ingest?user_id=moise")
     assert resp.status_code == 200
     data = resp.json()

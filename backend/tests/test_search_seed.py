@@ -158,6 +158,11 @@ def test_step_skips_when_queue_full(monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "_STATE_FILE", tmp_path / "exploration_state.json")
     monkeypatch.setenv("WEB_SEARCH_SEED_AUTO", "1")
     monkeypatch.setattr(search_seed, "PENDING_CAP", 5)
+    # Sans DayGoal : queue_full reste un skip dur
+    monkeypatch.setattr(
+        "world.day_goal.get_day_goal",
+        lambda user_id="moise": {"ok": True, "active": False},
+    )
 
     engine.start()
     state = engine._load_state()

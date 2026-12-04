@@ -10,10 +10,12 @@ from exploration import relevance as relevance_mod
 from exploration.web_wander import MAX_QUEUE, enqueue_links, normalize_url, web_stats
 from core.identity import DEFAULT_USER_ID
 
-SEED_INTERVAL_S = int(os.getenv("WEB_SEARCH_SEED_INTERVAL_S", "120") or "120")
-MAX_PER_TICK = int(os.getenv("WEB_SEARCH_SEED_MAX_PER_TICK", "5") or "5")
-MAX_QUERIES = int(os.getenv("WEB_SEARCH_SEED_MAX_QUERIES", "3") or "3")
+SEED_INTERVAL_S = int(os.getenv("WEB_SEARCH_SEED_INTERVAL_S", "600") or "600")
+MAX_PER_TICK = int(os.getenv("WEB_SEARCH_SEED_MAX_PER_TICK", "3") or "3")
+MAX_QUERIES = int(os.getenv("WEB_SEARCH_SEED_MAX_QUERIES", "1") or "1")
 PENDING_CAP = int(os.getenv("WEB_SEARCH_SEED_PENDING_CAP", "12") or "12")
+# Plafond Serper/DDGS par jour calendaire (crédits API)
+DAILY_QUERIES_MAX = int(os.getenv("WEB_SEARCH_SEED_DAILY_QUERIES", "36") or "36")
 
 
 def _env_on(name: str, default: str = "1") -> bool:
@@ -42,6 +44,7 @@ def _seed_bucket(state: dict) -> dict[str, Any]:
             "last_error": None,
             "last_queries": [],
             "history": [],
+            "day": None,
         }
         state["search_seed"] = seed
     seed.setdefault("queries", 0)
@@ -53,8 +56,19 @@ def _seed_bucket(state: dict) -> dict[str, Any]:
     return seed
 
 
+def _seed_day(seed: dict[str, Any]) -> dict[str, Any]:
+    """Compteur requêtes du jour (UTC date)."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    day = seed.get("day")
+    if not isinstance(day, dict) or day.get("date") != today:
+        day = {"date": today, "queries": 0}
+        seed["day"] = day
+    day.setdefault("queries", 0)
+    return day
+
+
 def collect_topics(state: dict, user_id: str = DEFAULT_USER_ID) -> list[str]:
-    """Sujets exploration + thèmes + mots-clés veille + projet actif."""
+    """DayGoal actif d'abord, puis sujets exploration + thèmes + veille + projet."""
     out: list[str] = []
 
     def _add(items: Any) -> None:
@@ -63,6 +77,12 @@ def collect_topics(state: dict, user_id: str = DEFAULT_USER_ID) -> list[str]:
             if t and t.casefold() not in {x.casefold() for x in out}:
                 out.append(t)
 
+    try:
+        from world.day_goal import active_topics
+
+        _add(active_topics(user_id))
+    except Exception:
+        pass
     _add(state.get("sujets"))
     try:
         from session.themes import load_themes, load_veille
@@ -186,15 +206,56 @@ def step(
     if not force and not _env_on("WEB_SEARCH_SEED_AUTO", "1"):
         return {"ok": True, "skipped": True, "reason": "disabled", "search_seed": dict(seed)}
 
-    web = web_stats(st)
-    pending = int(web.get("pending") or 0)
-    if pending >= PENDING_CAP or len(st.get("web_links") or []) >= MAX_QUEUE:
+    day = _seed_day(seed)
+    if (
+        not force
+        and DAILY_QUERIES_MAX > 0
+        and int(day.get("queries") or 0) >= DAILY_QUERIES_MAX
+    ):
         return {
             "ok": True,
             "skipped": True,
-            "reason": "queue_full",
+            "reason": "daily_cap",
+            "day": dict(day),
             "search_seed": dict(seed),
         }
+
+    web = web_stats(st)
+    pending = int(web.get("pending") or 0)
+    queue_len = len(st.get("web_links") or [])
+    if pending >= PENDING_CAP or queue_len >= MAX_QUEUE:
+        # DayGoal actif : libérer la file plutôt que rester bloqué toute la journée
+        day_goal_active = False
+        try:
+            from world.day_goal import get_day_goal
+
+            day_goal_active = bool(get_day_goal(user_id).get("active"))
+        except Exception:
+            day_goal_active = False
+        if day_goal_active:
+            links = list(st.get("web_links") or [])
+            kept = [e for e in links if e.get("statut") != "pending"]
+            # garder un peu de pending récent seed
+            pending_keep = [
+                e for e in links if e.get("statut") == "pending" and e.get("seed")
+            ][-max(1, PENDING_CAP // 3) :]
+            st["web_links"] = (kept + pending_keep)[-MAX_QUEUE:]
+            web = web_stats(st)
+            pending = int(web.get("pending") or 0)
+            if pending >= PENDING_CAP or len(st.get("web_links") or []) >= MAX_QUEUE:
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "queue_full",
+                    "search_seed": dict(seed),
+                }
+        else:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "queue_full",
+                "search_seed": dict(seed),
+            }
 
     if not force and _cooldown_active(st):
         return {
@@ -208,6 +269,7 @@ def step(
     queries = build_queries(topics)
     known = _known_urls(st)
     retained_urls: list[str] = []
+    retained_hits: list[dict] = []
     dropped = 0
     hits_total = 0
 
@@ -225,11 +287,15 @@ def step(
             seed["last_error"] = f"search:{e}"[:200]
             continue
         seed["queries"] = int(seed.get("queries") or 0) + 1
+        day["queries"] = int(day.get("queries") or 0) + 1
+        seed["day"] = day
         if not res.get("ok"):
             seed["last_error"] = str(res.get("error") or "search_failed")[:200]
             continue
         rows = [r for r in (res.get("data") or []) if isinstance(r, dict)]
         hits_total += len(rows)
+        if DAILY_QUERIES_MAX > 0 and int(day.get("queries") or 0) >= DAILY_QUERIES_MAX:
+            break
         for r in rows:
             if len(retained_urls) >= MAX_PER_TICK:
                 break
@@ -246,6 +312,15 @@ def step(
             if verdict.get("ok") and verdict.get("relevant"):
                 retained_urls.append(url)
                 known.add(url)
+                retained_hits.append(
+                    {
+                        "url": url,
+                        "title": str(r.get("title") or ""),
+                        "snippet": str(r.get("snippet") or ""),
+                        "score": float(verdict.get("score") or 0.5),
+                        "query": q,
+                    }
+                )
             else:
                 dropped += 1
         if len(retained_urls) >= MAX_PER_TICK:
@@ -279,6 +354,18 @@ def step(
     if owned:
         engine._save_state(st)
 
+    try:
+        from world.day_goal import ingest_seed_hits
+
+        ingest_seed_hits(
+            user_id,
+            queries=queries,
+            hits=retained_hits,
+            retained_urls=retained_urls,
+        )
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "skipped": False,
@@ -298,7 +385,17 @@ def maybe_step(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     from exploration import engine
 
     if not engine.is_active():
-        return {"ok": True, "skipped": True, "reason": "inactive"}
+        # Mandat actif → relancer l'exploration plutôt que skipper toute la journée
+        try:
+            from world.day_goal import bind_exploration, get_day_goal
+
+            cur = get_day_goal(user_id)
+            if cur.get("active"):
+                bind_exploration(user_id, cur.get("goal"))
+            else:
+                return {"ok": True, "skipped": True, "reason": "inactive"}
+        except Exception:
+            return {"ok": True, "skipped": True, "reason": "inactive"}
     st = engine._load_state()
     out = step(st, user_id=user_id, force=False)
     if not out.get("skipped"):
@@ -307,10 +404,15 @@ def maybe_step(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
 
 
 def bootstrap_auto() -> dict[str, Any]:
-    """Au démarrage API : active exploration + seeds veille si configuré."""
+    """Au démarrage API : DayGoal prioritaire, sinon veille."""
     from exploration import engine
 
-    out: dict[str, Any] = {"ok": True, "started": False, "veille": None}
+    out: dict[str, Any] = {
+        "ok": True,
+        "started": False,
+        "veille": None,
+        "day_goal": None,
+    }
     if not _env_on("WEB_SEARCH_SEED_AUTO", "1"):
         out["skipped"] = True
         return out
@@ -322,6 +424,15 @@ def bootstrap_auto() -> dict[str, Any]:
         out["ok"] = False
         out["error"] = f"start:{e}"
         return out
+    try:
+        from world.day_goal import bind_exploration, get_day_goal
+
+        cur = get_day_goal(DEFAULT_USER_ID)
+        if cur.get("active"):
+            out["day_goal"] = bind_exploration(DEFAULT_USER_ID, cur.get("goal"))
+            return out
+    except Exception as e:
+        out["day_goal_error"] = str(e)[:200]
     try:
         from session.themes import VEILLE_ACTIVE, apply_veille_to_exploration
 

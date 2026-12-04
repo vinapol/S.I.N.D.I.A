@@ -364,6 +364,10 @@ def web_search(
         "provider": provider,
         "count": len(data),
         "data": data,
+        "apis": {
+            "serper": bool(_serper_key()),
+            "brave": bool(_brave_key()),
+        },
     }
     if len(queries_tried) > 1:
         out["queries_tried"] = queries_tried
@@ -372,4 +376,9 @@ def web_search(
         # compat anciens tests / debug
         if "brave" in provider_errors:
             out["brave_error"] = provider_errors["brave"]
+    if provider == "ddgs" and not out["apis"]["serper"] and not out["apis"]["brave"]:
+        out["hint"] = (
+            "Recherche via DDGS (flaky). Pour du stable : "
+            "renseigne SERPER_API_KEY ou BRAVE_API_KEY dans backend/.env."
+        )
     return out

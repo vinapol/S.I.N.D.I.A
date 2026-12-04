@@ -1,0 +1,127 @@
+.hitl-doc-card {
+  margin: 0.5rem 0;
+  border-radius: 12px;
+  border: 1px solid rgba(232, 140, 48, 0.35);
+  background:
+    linear-gradient(160deg, rgba(232, 140, 48, 0.08), transparent 42%),
+    rgba(20, 24, 30, 0.92);
+  overflow: hidden;
+}
+
+.hitl-doc-card.is-done {
+  opacity: 0.85;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.hitl-doc-head {
+  padding: 0.75rem 1rem 0.5rem;
+}
+
+.hitl-doc-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #e88c30;
+  margin-bottom: 0.35rem;
+}
+
+.hitl-doc-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  color: #f2f4f6;
+}
+
+.hitl-doc-meta {
+  margin: 0.25rem 0 0;
+  font-size: 12px;
+  color: #8b95a3;
+}
+
+.hitl-doc-preview {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.hitl-doc-md {
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #d0d6de;
+}
+
+.hitl-doc-md h1,
+.hitl-doc-md h2,
+.hitl-doc-md h3 {
+  margin: 0.4rem 0 0.3rem;
+  color: #f4f6f8;
+  font-size: 0.95rem;
+}
+
+.hitl-doc-md a {
+  color: #e88c30;
+}
+
+.hitl-doc-edit {
+  width: 100%;
+  min-height: 200px;
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  color: #e8ecf0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.hitl-doc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0.75rem 1rem 1rem;
+}
+
+.hitl-doc-btn {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e8ecf0;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0.4rem 0.85rem;
+  cursor: pointer;
+}
+
+.hitl-doc-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hitl-doc-btn--ok {
+  background: rgba(232, 140, 48, 0.22);
+  border-color: rgba(232, 140, 48, 0.55);
+}
+
+.hitl-doc-btn--no {
+  border-color: rgba(220, 80, 80, 0.4);
+  color: #f0b4b4;
+}
+
+.hitl-doc-status {
+  margin: 0 1rem;
+  font-size: 12px;
+  color: #a8b0ba;
+}
+
+.hitl-doc-hint {
+  margin: 0 1rem 0.85rem;
+  font-size: 11px;
+  color: #7a8490;
+}

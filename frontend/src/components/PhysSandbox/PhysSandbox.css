@@ -1,0 +1,107 @@
+.phys-sandbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 280px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 10px 12px 12px;
+  background: rgba(8, 10, 14, 0.65);
+}
+
+.phys-sandbox-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  font-size: 13px;
+}
+
+.phys-sandbox-desc {
+  color: rgba(197, 202, 211, 0.75);
+  font-size: 12px;
+}
+
+.phys-sandbox-status {
+  margin-left: auto;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  color: #9fd6b5;
+}
+
+.phys-sandbox-phone {
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  color: #9db7e8;
+}
+
+.phys-sandbox-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.phys-sandbox-toolbar select,
+.phys-sandbox-toolbar button {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #e8eaee;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.phys-sandbox-toolbar button:hover:not(:disabled) {
+  border-color: rgba(127, 180, 255, 0.45);
+}
+
+.phys-sandbox-toolbar button:disabled,
+.phys-sandbox-toolbar select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.phys-sandbox-body {
+  display: grid;
+  grid-template-columns: 1fr minmax(140px, 28%);
+  gap: 8px;
+  min-height: 220px;
+}
+
+.phys-sandbox-canvas {
+  width: 100%;
+  height: 220px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0e1218;
+}
+
+.phys-sandbox-log {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  max-height: 220px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.25);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  color: #c5cad3;
+}
+
+.phys-sandbox-log .muted {
+  opacity: 0.5;
+}
+
+.phys-sandbox-log li {
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+@media (max-width: 720px) {
+  .phys-sandbox-body {
+    grid-template-columns: 1fr;
+  }
+}

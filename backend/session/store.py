@@ -193,6 +193,7 @@ def list_for_user(
     """Liste exclusive :
     - scope=base (défaut) → project_id IS NULL
     - scope=project + project_id → WHERE project_id = %s
+    - scope=all → toutes les conversations de l'utilisateur
     """
     conn = get_connection()
     try:
@@ -208,6 +209,18 @@ def list_for_user(
                 LIMIT %s
                 """,
                 (user_id, project_id, limit),
+            ).fetchall()
+        elif scope == "all":
+            rows = conn.execute(
+                f"""
+                SELECT {_select_cols()}
+                FROM conversations
+                WHERE user_id = %s
+                  AND jsonb_array_length(COALESCE(turns, '[]'::jsonb)) > 0
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (user_id, limit),
             ).fetchall()
         else:
             rows = conn.execute(

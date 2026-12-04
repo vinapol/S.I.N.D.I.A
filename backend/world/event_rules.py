@@ -306,31 +306,143 @@ def clear_antispam() -> None:
     _last_fire.clear()
 
 
+# Compteurs in-process : (user_id, slot_id) → occurrences de transition
+_transition_support: dict[tuple[str, str], int] = {}
+_TRANSITION_SUPPORT_N = int(os.getenv("SLOT_TRANSITION_SUPPORT_N", "3") or "3")
+
+
+def clear_transition_support() -> None:
+    _transition_support.clear()
+
+
 def learn_slot_transitions(
     before: dict[str, Any] | None,
     after: dict[str, Any] | None,
     *,
     user_id: str | None = None,
 ) -> dict[str, Any]:
-    """MVP learn étendu : journalise transitions de slots (pas de règle auto).
+    """Journalise transitions de slots ; propose causal_candidates si support ≥ N.
 
-    Dette : brancher sur causal_candidates si support ≥ N. Ici on retourne
-    seulement les paires observées pour audit / tests.
+    Pas d'auto-fire de règles — candidats HITL seulement.
     """
     if not before or not after:
-        return {"ok": True, "transitions": []}
+        return {"ok": True, "transitions": [], "candidates": []}
     from world.continuous import delta_slots
 
+    uid = (user_id or after.get("user_id") or "").strip() or "default"
     deltas = delta_slots(before, after)
     transitions = []
     for d in deltas:
+        sid = d["id"]
         transitions.append(
             {
-                "user_id": user_id or after.get("user_id"),
-                "slot_id": d["id"],
+                "user_id": uid,
+                "slot_id": sid,
                 "from": d["from"],
                 "to": d["to"],
                 "source": "learn:slot_transition",
             }
         )
-    return {"ok": True, "transitions": transitions, "n": len(transitions)}
+        key = (uid, sid)
+        _transition_support[key] = _transition_support.get(key, 0) + 1
+
+    candidates: list[dict[str, Any]] = []
+    threshold = max(1, _TRANSITION_SUPPORT_N)
+    for t in transitions:
+        sid = t["slot_id"]
+        support = _transition_support.get((uid, sid), 0)
+        if support < threshold:
+            continue
+        cand = _propose_slot_causal_candidate(
+            uid,
+            slot_id=sid,
+            from_v=t["from"],
+            to_v=t["to"],
+            support=support,
+        )
+        if cand.get("ok") and cand.get("id"):
+            candidates.append(cand)
+
+    return {
+        "ok": True,
+        "transitions": transitions,
+        "n": len(transitions),
+        "candidates": candidates,
+        "support": {
+            f"{k[0]}:{k[1]}": v
+            for k, v in _transition_support.items()
+            if k[0] == uid
+        },
+    }
+
+
+def _propose_slot_causal_candidate(
+    user_id: str,
+    *,
+    slot_id: str,
+    from_v: Any,
+    to_v: Any,
+    support: int,
+) -> dict[str, Any]:
+    """Insert HITL dans causal_candidates (métrique slot → seuil observé)."""
+    # Pair : slot courant vs « transition observée » (self-pair informative)
+    metrique_a = str(slot_id)
+    metrique_b = f"{slot_id}__next"
+    try:
+        seuil_a = float(from_v) if from_v is not None else 0.0
+    except (TypeError, ValueError):
+        seuil_a = 0.0
+    try:
+        seuil_b = float(to_v) if to_v is not None else 0.0
+    except (TypeError, ValueError):
+        seuil_b = 0.0
+
+    try:
+        from db import get_connection
+
+        conn = get_connection()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "slot_id": slot_id}
+
+    try:
+        row = conn.execute(
+            """
+            INSERT INTO causal_candidates (
+                user_id, metrique_a, metrique_b, op, seuil_a, seuil_b,
+                periodes, occurrences, occasions, taux,
+                delai_moyen_s, fenetre_s, source
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'learn:slot_transition')
+            ON CONFLICT (user_id, metrique_a, metrique_b, statut) DO NOTHING
+            RETURNING id
+            """,
+            (
+                user_id,
+                metrique_a,
+                metrique_b,
+                "transition",
+                seuil_a,
+                seuil_b,
+                1,
+                support,
+                support,
+                1.0,
+                0.0,
+                300,
+            ),
+        ).fetchone()
+        conn.commit()
+        if not row:
+            return {"ok": True, "deduplique": True, "slot_id": slot_id}
+        return {
+            "ok": True,
+            "id": str(row["id"]),
+            "slot_id": slot_id,
+            "support": support,
+            "source": "learn:slot_transition",
+        }
+    except Exception as exc:
+        conn.rollback()
+        return {"ok": False, "error": str(exc), "slot_id": slot_id}
+    finally:
+        conn.close()

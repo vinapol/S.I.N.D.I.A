@@ -124,6 +124,7 @@ def compose_daily_text(
     veille_seeds: int = 0,
     open_plans: int = 0,
     top_move: str | None = None,
+    hitl_created: int | None = None,
 ) -> str:
     """Phrase courte FR pour toast / TTS."""
     n = len(goals or [])
@@ -137,10 +138,18 @@ def compose_daily_text(
         parts.append(f"Auto-amélioration : {short}.")
     if veille_seeds:
         parts.append(f"Veille marché : {veille_seeds} pages en file.")
-    if open_plans:
+    if hitl_created is not None:
+        if hitl_created > 0:
+            parts.append(
+                f"{hitl_created} plan{'s' if hitl_created != 1 else ''} HITL "
+                "créé{'s' if hitl_created != 1 else ''} (travail détecté)."
+            )
+        else:
+            parts.append("Aucun plan HITL — rien d'actionnable détecté.")
+    elif open_plans:
         parts.append(f"{open_plans} plan{'s' if open_plans != 1 else ''} HITL ouverts.")
     else:
-        parts.append("Plans créés, à valider quand tu veux.")
+        parts.append("Checklist prête ; HITL seulement s'il y a du travail.")
     return " ".join(parts)
 
 
@@ -244,6 +253,7 @@ def announce_daily_pack(
     self_improve: str | None = None,
     veille_seeds: int = 0,
     open_plans: int = 0,
+    hitl_created: int | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     top_move = None
@@ -251,7 +261,9 @@ def announce_daily_pack(
     try:
         from world.decision import propose_top_action
 
-        decision = propose_top_action(user_id, create_plan=True)
+        # Pas de create_plan : le pack matin a déjà seedé les HITL utiles.
+        # On annonce seulement la priorité E[U] sans doubler les plans.
+        decision = propose_top_action(user_id, create_plan=False)
         if decision.get("chosen"):
             top_move = str(
                 decision.get("summary")
@@ -267,6 +279,7 @@ def announce_daily_pack(
         veille_seeds=veille_seeds,
         open_plans=open_plans,
         top_move=top_move,
+        hitl_created=hitl_created,
     )
     out = announce(
         user_id,

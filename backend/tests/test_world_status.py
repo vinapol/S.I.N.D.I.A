@@ -18,9 +18,24 @@ def test_fast_path_digital_state():
     assert hit[0] == "WORLD_STATUS"
 
 
+def test_fast_path_world_model_plan():
+    hit = fast_path("où en es-tu sur le plan world model ?")
+    assert hit is not None
+    assert hit[0] == "WORLD_MODEL_PLAN"
+
+
 def test_correct_intent_rescues_chitchat():
     intent, _ = correct_intent("état du monde numérique", "CHITCHAT", {})
     assert intent == "WORLD_STATUS"
+
+
+def test_correct_intent_world_model_plan():
+    intent, _ = correct_intent(
+        "où en es-tu techniquement sur plan-world-model.md et DigitalState ?",
+        "DAY_STATUS",
+        {},
+    )
+    assert intent == "WORLD_MODEL_PLAN"
 
 
 def test_format_world_status_readable(monkeypatch):

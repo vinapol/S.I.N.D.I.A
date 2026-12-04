@@ -118,11 +118,27 @@ def test_style_sec(monkeypatch):
 
 
 def test_verificateur_garde_narration_fidele(monkeypatch):
-    fidele = "J'ai trouvé 2 résultats pour toi."
+    """web_search est template ; on vérifie le chemin LLM+chiffres sur agenda_list."""
+    fidele = (
+        "Cette semaine tu as 2 rendez-vous : Daily à dix heures "
+        "et Weekly Sales à midi trente."
+    )
     monkeypatch.setattr(
         n, "client_for", lambda role: (_StubClient(fidele), "modele_test")
     )
-    out = n.narrate("cherche sur le web", task="web_search", result=DRIVE_OK)
+    res = {
+        "ok": True,
+        "count": 2,
+        "data": [
+            {"summary": "Daily", "start": "2026-11-25T10:00:00+01:00"},
+            {"summary": "Weekly Sales", "start": "2026-12-01T12:30:00+01:00"},
+        ],
+    }
+    out = n.narrate(
+        "qu'est-ce que j'ai de prévu cette semaine ?",
+        task="agenda_list",
+        result=res,
+    )
     assert out == fidele
 
 

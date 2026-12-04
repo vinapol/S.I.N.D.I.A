@@ -13,9 +13,13 @@ _KEY_SLOTS: tuple[str, ...] = (
     "network.latence_ms",
     "machine.cpu_pct",
     "machine.ram_pct",
+    "machine.disk_pct",
+    "time.heure_bureau",
+    "time.nuit",
+    "agenda.events_today",
+    "agenda.soon_h",
     "sindia.candidates_pending",
     "sindia.daily_objectives_open",
-    "agenda.events_today",
     "web.facts_recent_n",
     "doc.facts_recent_n",
 )
@@ -75,5 +79,86 @@ def world_status_payload(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     return {
         "ok": True,
         "reply": format_world_status(user_id),
+        "deterministic": True,
+    }
+
+
+def format_world_model_plan(user_id: str = DEFAULT_USER_ID) -> str:
+    """Roadmap technique plan-world-model + flags live (pas les plans HITL)."""
+    lines = [
+        "Plan world model (technique) — fondations livrées (phases 0→15).",
+        "Couches actives :",
+    ]
+    flags: list[tuple[str, bool]] = []
+    try:
+        from world.digital_state import SCHEMA_VERSION, digital_state_enabled
+
+        flags.append((f"DigitalState v{SCHEMA_VERSION}", digital_state_enabled()))
+    except Exception:
+        flags.append(("DigitalState", False))
+    try:
+        from world.continuous import continuous_enabled, snapshots_enabled
+
+        flags.append(("s_t continue (P1)", continuous_enabled()))
+        flags.append(("snapshots audit", snapshots_enabled()))
+    except Exception:
+        pass
+    try:
+        from world.ops import ops_enabled
+
+        flags.append(("ops HITL (P2)", ops_enabled()))
+    except Exception:
+        pass
+    try:
+        from world.event_rules import event_rules_enabled
+
+        flags.append(("event rules (P3)", event_rules_enabled()))
+    except Exception:
+        pass
+    try:
+        from world.predict import predict_enabled
+
+        flags.append(("predict s_t (P6)", predict_enabled()))
+    except Exception:
+        flags.append(("predict s_t (P6)", False))
+
+    for label, on in flags:
+        lines.append(f"— {label} : {'ON' if on else 'OFF'}")
+
+    try:
+        from world.state import get_world_state
+
+        st = get_world_state(user_id)
+        graphe = st.get("graphe") or {}
+        lines.append(
+            "Graphe : "
+            f"{graphe.get('backend', '?')} · "
+            f"{graphe.get('subsets', 0)} ⊆ · "
+            f"{graphe.get('instances', 0)} ∈ · "
+            f"{graphe.get('pairs', 0)} pairs."
+        )
+        summary = (st.get("state") or {}).get("summary") or {}
+        if summary:
+            lines.append(
+                f"Couverture slots : {summary.get('n_observed', 0)}/"
+                f"{summary.get('n_slots', 0)} observés."
+            )
+    except Exception as exc:
+        lines.append(f"État live indisponible : {exc}")
+
+    lines.append(
+        "Prochaines priorités : vision caméra→symboles stable, "
+        "calibration predict, slots toujours plus denses."
+    )
+    lines.append(
+        "(Pour les plans HITL du jour, demande « objectifs » / « plans HITL ».)"
+    )
+    return "\n".join(lines)
+
+
+def world_model_plan_payload(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "reply": format_world_model_plan(user_id),
         "deterministic": True,
     }

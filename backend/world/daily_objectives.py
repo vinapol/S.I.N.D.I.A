@@ -21,6 +21,14 @@ VEILLE_ACTIVE = os.getenv("VEILLE_MARCHE_ACTIVE", "1") not in (
     "false",
     "False",
 )
+# Si 1 : ne crée un world_plan HITL que s'il y a du travail détecté
+# (checklist JSON toujours remplie). Si 0 : ancien comportement (1 plan / goal).
+SIGNAL_GATE = os.getenv("DAILY_OBJECTIVES_SIGNAL_GATE", "1") not in (
+    "",
+    "0",
+    "false",
+    "False",
+)
 DEFAULT_USER = os.getenv("CONSOLIDATION_USER_ID", DEFAULT_USER_ID)
 
 _STATE_PATH = Path(
@@ -75,6 +83,89 @@ def pack_goals_for(day: str | None = None) -> list[str]:
     if VEILLE_ACTIVE:
         goals.append(VEILLE_REVIEW_GOAL)
     return goals
+
+
+def _slot_value(user_id: str, slot_id: str) -> float:
+    """Lecture légère d'un slot DigitalState (0 si indispo)."""
+    try:
+        from world.digital_state import build_digital_state
+
+        st = build_digital_state(user_id)
+        slot = (st.get("slots") or {}).get(slot_id) or {}
+        val = slot.get("value")
+        return float(val or 0)
+    except Exception:
+        return 0.0
+
+
+def _count_codeur_actionable() -> int:
+    """Offres Suivi Codeur prêtes (lien) — ignore soft."""
+    try:
+        from world.slack_codeur import list_codeur_suivi
+
+        out = list_codeur_suivi(include_closed=False) or {}
+        rows = out.get("data") if isinstance(out, dict) else out
+        n = 0
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            st = str(row.get("status") or "").casefold()
+            if st == "soft":
+                continue
+            if st in {"ready", "error"} or row.get("codeur_url") or row.get("texer_url"):
+                n += 1
+        return n
+    except Exception:
+        return 0
+
+
+def _count_relation_candidates(user_id: str) -> int:
+    try:
+        from memory.relations_candidates import list_candidates
+
+        out = list_candidates(user_id, statut="pending", limit=1)
+        return int(out.get("total") or 0) if out.get("ok") else 0
+    except Exception:
+        return 0
+
+
+def _count_consolidation(user_id: str) -> int:
+    try:
+        from memory.consolidation import list_proposals
+
+        out = list_proposals(user_id, statut="pending", limit=1)
+        if not out.get("ok"):
+            return 0
+        return int(out.get("total") or len(out.get("data") or []) or 0)
+    except Exception:
+        return 0
+
+
+def goal_signal(goal: str, user_id: str) -> dict[str, Any]:
+    """Décide si un goal du pack mérite un world_plan HITL aujourd'hui."""
+    g = (goal or "").casefold()
+    if "mails utiles" in g or ("triage" in g and "mail" in g):
+        n = int(_slot_value(user_id, "mail.utile_pending"))
+        return {"need": n > 0, "signal": n, "kind": "mail_utile"}
+    if "agenda" in g:
+        n = int(_slot_value(user_id, "agenda.events_today"))
+        return {"need": n > 0, "signal": n, "kind": "agenda"}
+    if "slack" in g or "codeur" in g:
+        n = _count_codeur_actionable()
+        return {"need": n > 0, "signal": n, "kind": "codeur"}
+    if "consolidation" in g:
+        n = _count_consolidation(user_id)
+        return {"need": n > 0, "signal": n, "kind": "consolidation"}
+    if "relation_candidates" in g or "candidates" in g:
+        n = _count_relation_candidates(user_id)
+        return {"need": n > 0, "signal": n, "kind": "candidates"}
+    if "veille" in g:
+        n = _count_relation_candidates(user_id)
+        return {"need": n > 0, "signal": n, "kind": "veille"}
+    if "densifier" in g or "orphelins" in g:
+        # Trop vague pour un plan exécutable → checklist seule
+        return {"need": False, "signal": 0, "kind": "checklist_only"}
+    return {"need": False, "signal": 0, "kind": "unknown"}
 
 
 def status(user_id: str | None = None) -> dict[str, Any]:
@@ -177,17 +268,35 @@ def ensure_daily_objectives(
 
     goals = pack_goals_for(day)
     plans: list[dict[str, Any]] = []
+    checklist: list[dict[str, Any]] = []
     for goal in goals:
+        sig = goal_signal(goal, uid)
+        item = {
+            "goal": goal,
+            "need_hitl": bool(sig.get("need")),
+            "signal": sig.get("signal"),
+            "kind": sig.get("kind"),
+        }
+        checklist.append(item)
+        # Sans gate : ancien comportement. Avec gate : plan seulement si signal.
+        if SIGNAL_GATE and not sig.get("need"):
+            item["skipped"] = True
+            item["reason"] = "no_signal"
+            continue
         out = ensure_world_plan(uid, goal=goal)
-        plans.append(
-            {
-                "goal": goal,
-                "ok": bool(out.get("ok")),
-                "deduplique": bool(out.get("deduplique")),
-                "id": (out.get("data") or {}).get("id") if isinstance(out.get("data"), dict) else out.get("id"),
-                "error": out.get("error"),
-            }
-        )
+        plan_row = {
+            "goal": goal,
+            "ok": bool(out.get("ok")),
+            "deduplique": bool(out.get("deduplique")),
+            "id": (out.get("data") or {}).get("id")
+            if isinstance(out.get("data"), dict)
+            else out.get("id"),
+            "error": out.get("error"),
+            "signal": sig.get("signal"),
+            "kind": sig.get("kind"),
+        }
+        plans.append(plan_row)
+        item["plan"] = plan_row
 
     veille_out: dict[str, Any] | None = None
     veille_seeded = False
@@ -204,7 +313,9 @@ def ensure_daily_objectives(
         "day": day,
         "ensured_at": datetime.now(timezone.utc).isoformat(),
         "goals": goals,
+        "checklist": checklist,
         "plans": plans,
+        "signal_gate": SIGNAL_GATE,
         "veille_seeded": veille_seeded,
         "self_improve": self_improve_goal_for(day),
     }
@@ -224,6 +335,7 @@ def ensure_daily_objectives(
             self_improve=self_improve_goal_for(day),
             veille_seeds=seeds_n,
             open_plans=open_n,
+            hitl_created=len(plans),
         )
     except Exception as exc:
         briefing = {"ok": False, "error": str(exc)}
@@ -233,7 +345,9 @@ def ensure_daily_objectives(
         "day": day,
         "user_id": uid,
         "goals": goals,
+        "checklist": checklist,
         "plans": plans,
+        "signal_gate": SIGNAL_GATE,
         "veille": veille_out,
         "veille_seeded": veille_seeded,
         "open": open_n,

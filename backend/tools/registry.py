@@ -4,7 +4,8 @@ Registry des tools SINDIA.
 Pour ajouter un tool :
   1. Implémenter la fonction (ex. memory/… ou tools/…).
   2. L’enregistrer dans TOOL_FUNCS.
-  3. Déclarer intent + required args + ROUTE dans core/sets.py.
+  3. Déclarer intent + required args + ROUTE dans core/sets.py
+     (ROUTE sert au seed graphe ; le runtime résout via route_vers).
   4. Étendre le prompt de input/parse.py (nouveaux symboles).
 """
 
@@ -25,11 +26,13 @@ from documents.structured import (
     create_structured_document,
     list_structured_templates,
 )
+from tools.backup_secrets import backup_sindia_data, secrets_checklist
 from tools.document_tools import (
     list_documents_tool,
     read_document_tool,
     save_document_text,
 )
+from tools.revise_document import revise_structured_document
 from tools.fill_relations import fill_relations
 from tools.file_ops import create_file, list_files, read_local_file
 from tools.google_api import (
@@ -52,10 +55,13 @@ def system_stats(user_id: str = "") -> dict:
 
 
 def journal_causal(user_id: str = "") -> dict:
-    """Journal causal — règles (confiance), prédictions (verdict), actions."""
+    """Journal causal — capteurs + graphe (règles / applications / équiv)."""
     from causality.engine import journal as _causal_journal
+    from causality.graph_causal import merge_causal_journals
 
-    return _causal_journal(user_id=user_id or DEFAULT_USER_ID)
+    uid = user_id or DEFAULT_USER_ID
+    sensor = _causal_journal(user_id=uid)
+    return merge_causal_journals(sensor, uid)
 
 
 def world_simulate(
@@ -98,7 +104,15 @@ from tools.github_rest import github_rest
 from tools.ocr_pdf import ocr_pdf, pdf_adobe
 from tools.pdf_invoice import read_pdf_invoice
 from tools.generate_invoice import generate_invoice_pdf
-from tools.invoice_tools import get_invoice_tool, list_invoices_tool
+from tools.invoice_tools import (
+    delete_invoice_draft_tool,
+    finalize_invoice_draft_tool,
+    generate_avoir_tool,
+    get_invoice_tool,
+    list_invoices_tool,
+    refuse_invoice_delete_tool,
+    send_invoice_tool,
+)
 from tools.prestations import list_prestations
 from tools.run_python import run_python
 from tools.speech_stt import speech_text, whisper_speech
@@ -127,6 +141,22 @@ from tools.cad_atelier import (
     cad_atelier_undo,
 )
 from world.daily_objectives import ensure_daily_objectives
+from world.day_goal import (
+    day_goal_status,
+    increment_day_goal,
+    list_day_opportunities,
+    pause_day_goal,
+    resume_day_goal,
+    set_day_goal,
+)
+from world.decision import decide_next, decide_status
+from world.agent_mode import agent_enable, agent_status, agent_tick_tool
+from world.code_forge import (
+    propose_code_forge_plan,
+    reload_user_tools,
+    scaffold_user_tool,
+    write_code_plan,
+)
 
 ToolFn = Callable[..., dict[str, Any]]
 
@@ -159,6 +189,9 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "web_search": web_search,
     "read_page": read_page,
     "research_and_document": research_and_document,
+    "revise_structured_document": revise_structured_document,
+    "secrets_checklist": secrets_checklist,
+    "backup_sindia_data": backup_sindia_data,
     "agenda_list": agenda_list,
     "agenda_create": agenda_create,
     "mail_list": mail_list,
@@ -173,6 +206,11 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "generate_invoice_pdf": generate_invoice_pdf,
     "list_invoices": list_invoices_tool,
     "get_invoice": get_invoice_tool,
+    "finalize_invoice_draft": finalize_invoice_draft_tool,
+    "generate_avoir": generate_avoir_tool,
+    "send_invoice": send_invoice_tool,
+    "delete_invoice_draft": delete_invoice_draft_tool,
+    "refuse_invoice_delete": refuse_invoice_delete_tool,
     "list_prestations": list_prestations,
     "ocr_pdf": ocr_pdf,
     "pdf_adobe": pdf_adobe,
@@ -189,6 +227,21 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "desktop_notify": desktop_notify,
     "ensure_world_plan": ensure_world_plan,
     "ensure_daily_objectives": ensure_daily_objectives,
+    "set_day_goal": set_day_goal,
+    "increment_day_goal": increment_day_goal,
+    "day_goal_status": day_goal_status,
+    "list_day_opportunities": list_day_opportunities,
+    "pause_day_goal": pause_day_goal,
+    "resume_day_goal": resume_day_goal,
+    "decide_next": decide_next,
+    "decide_status": decide_status,
+    "agent_tick": agent_tick_tool,
+    "agent_status": agent_status,
+    "agent_enable": agent_enable,
+    "write_code_plan": write_code_plan,
+    "scaffold_user_tool": scaffold_user_tool,
+    "propose_code_forge_plan": propose_code_forge_plan,
+    "reload_user_tools": reload_user_tools,
     "analyze_image": analyze_image,
     "cad_backends": cad_backends,
     "cad_list_meshes": cad_list_meshes,
@@ -249,8 +302,13 @@ TOOL_META: dict[str, str] = {
     "read_page": "Lire le texte complet d'une page web",
     "research_and_document": (
         "Recherche web (+ pages) → document structuré sourcé "
-        "(research-notes / brief / rapport) → MD/HTML/DOCX/PDF"
+        "(research-notes / brief / rapport / présentation) → MD/HTML/PPTX/PDF"
     ),
+    "revise_structured_document": (
+        "Réviser un doc/PPTX : slide N, ton plus court, thème, layout — sans re-recherche"
+    ),
+    "secrets_checklist": "Checklist secrets / chemins .env (sans valeurs)",
+    "backup_sindia_data": "Export chiffré data/factures/.env redacté (Fernet)",
     "agenda_list": "Google Agenda — événements à venir",
     "agenda_create": "Google Agenda — créer un événement",
     "mail_list": "Gmail — derniers mails / recherche",
@@ -264,6 +322,11 @@ TOOL_META: dict[str, str] = {
     "read_pdf_invoice": "Lire une facture PDF (texte + montant/date/n°)",
     "generate_invoice_pdf": "Générer une facture PDF (TJM / lignes / mentions FR)",
     "list_invoices": "Lister les factures du registre (n°, client, montants)",
+    "finalize_invoice_draft": "Finaliser un brouillon BR-… en facture FAC-… immuable",
+    "generate_avoir": "Émettre un avoir (annulation) sans supprimer la facture",
+    "send_invoice": "Envoyer une facture/avoir/brouillon par mail (PDF joint)",
+    "delete_invoice_draft": "Supprimer un brouillon BR-… uniquement",
+    "refuse_invoice_delete": "Refuser la suppression d'une facture émise (immuable)",
     "get_invoice": "Retrouver une facture par n° (FAC-…)",
     "list_prestations": "Lister les prestations facturables (choix pour facture)",
     "ocr_pdf": "OCR / extraction texte d'un PDF (pypdf + tesseract si dispo)",
@@ -281,6 +344,21 @@ TOOL_META: dict[str, str] = {
     "desktop_notify": "Notification bureau (toast / notify-send)",
     "ensure_world_plan": "Plan HITL (déduplique si déjà pending)",
     "ensure_daily_objectives": "Pack d'objectifs du jour (business + auto-amélioration + veille)",
+    "set_day_goal": "Pose un mandat de journée (exploration web continue + inbox)",
+    "increment_day_goal": "Affine le mandat actif (ajoute topics / sources)",
+    "day_goal_status": "Statut du mandat + aperçu inbox opportunités",
+    "list_day_opportunities": "Liste les opportunités trouvées pour le mandat",
+    "pause_day_goal": "Met le mandat en pause",
+    "resume_day_goal": "Reprend le mandat et recentre l'exploration",
+    "decide_next": "Autonomie : observe l'état, choisit 1 action (safe/HITL)",
+    "decide_status": "Dernière décision DecideNext + observation",
+    "agent_tick": "Mode agent borné : DecideNext + auto-exec plans allowlistés",
+    "agent_status": "Statut mode agent (scopes, quota, dernier tick)",
+    "agent_enable": "Active/coupe le mode agent (scopes optionnels)",
+    "write_code_plan": "Écrire un plan de code markdown (data/code_plans)",
+    "scaffold_user_tool": "Scaffolder un outil Python dans tools/user/ + hot-load",
+    "propose_code_forge_plan": "Proposer un plan HITL plan-de-code + scaffold outil",
+    "reload_user_tools": "Recharger les outils tools/user/ dans le registry",
     "analyze_image": "Vision : labels d'une image/obs → faits ou candidates HITL",
     "cad_backends": "État backends CAD (trimesh / cadquery)",
     "cad_list_meshes": "CAD : lister les pièces dans ~/.sindia/meshes",

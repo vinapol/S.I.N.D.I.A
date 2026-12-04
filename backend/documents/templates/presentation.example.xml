@@ -1,24 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<document type="presentation" template="default">
+<document type="presentation" template="default" theme="charcoal">
   <meta>
     <title>SINDIA docs structurés</title>
     <date>2026-11-30</date>
     <project>SINDIA</project>
+    <theme>charcoal</theme>
   </meta>
   <section id="slides">
-    <slide title="Contexte">
-      <p>Pipeline XML → MD / HTML / PPTX pour les livrables structurés.</p>
+    <slide title="Citation" layout="quote">
+      <p>Un XML, plusieurs formats — MD, PPTX, PDF.</p>
+    </slide>
+    <slide title="Contexte" layout="bullets">
+      <p>Pipeline XML → MD / HTML / PPTX / PDF pour les livrables structurés.</p>
       <item>Validation déterministe sans LLM.</item>
       <item>Export PowerPoint via python-pptx.</item>
     </slide>
-    <slide title="Architecture">
-      <item>Catalogue de types dans structured.py.</item>
-      <item>Rendu PPTX isolé dans pptx_export.py.</item>
-      <item>Sauvegarde via memory.documents.save_document.</item>
-    </slide>
-    <slide title="Prochaines étapes">
-      <item>Brancher formats=pptx dans create_structured_document.</item>
-      <item>Couvrir CI avec mocks (sans PowerPoint desktop).</item>
+    <slide title="Architecture" layout="two-column">
+      <column>
+        <item>Catalogue de types dans structured.py.</item>
+        <item>Rendu PPTX isolé dans pptx_export.py.</item>
+      </column>
+      <column>
+        <item>Palettes : charcoal, ocean, paper, forest.</item>
+        <item>Sauvegarde via memory.documents.save_document.</item>
+      </column>
     </slide>
   </section>
   <section id="takeaways">

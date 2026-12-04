@@ -83,3 +83,21 @@ Seed graphe / mémoire (optionnel, ontologie générique) :
 cd backend && PYTHONPATH=. python scripts/seed_graph.py
 # si seed_profile.local.py existe → profil local ; sinon démo publique
 ```
+
+---
+
+## Mobile (Expo)
+
+App Expo **SDK 58** (`mobile/`, dossier gitignoré).
+
+```bash
+make mobile-env   # détecte l’IPv4 LAN → EXPO_PUBLIC_API_BASE dans mobile/.env
+make mobile       # mobile-env puis expo start --lan
+```
+
+| Cible | `EXPO_PUBLIC_API_BASE` |
+|-------|------------------------|
+| Téléphone réel (même Wi‑Fi) | `http://<IP-LAN>:8000` via `make mobile-env` |
+| Émulateur Android | `http://10.0.2.2:8000` (alias localhost du PC) |
+
+Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`. Backend joignable en `0.0.0.0:8000` pour le LAN.

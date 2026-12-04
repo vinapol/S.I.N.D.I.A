@@ -7,8 +7,9 @@ import pytest
 from input.parse import parse
 
 CASES = [
-    ("les humains sont mortels", "ASSERT_SUBSET"),
-    ("Platon est un humain", "ASSERT_INSTANCE"),
+    # Copules énoncées → mémoire (Phase 2), jamais écriture graphe directe
+    ("les humains sont mortels", "REMEMBER"),
+    ("Platon est un humain", "REMEMBER"),
     ("est-ce que Platon est mortel ?", "DEDUCE"),
     ("soit C = A union B", "ASSERT_SET_OP"),
     ("D est l'intersection de A et B", "ASSERT_SET_OP"),

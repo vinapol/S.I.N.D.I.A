@@ -22,6 +22,7 @@ export async function sendChat(
     projectId?: string | null;
   },
 ): Promise<ChatResponse> {
+  // Offres longues / rédaction : parse+chitchat peut dépasser 2 min
   const res = await fetchJsonRetry(
     "/chat",
     {
@@ -36,6 +37,7 @@ export async function sendChat(
       }),
     },
     5,
+    180_000,
   );
   if (!res.ok) throw new Error(httpErrorMessage(res));
   return res.json();

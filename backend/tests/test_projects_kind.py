@@ -35,7 +35,18 @@ def test_create_pro_without_path_ok():
     proj.delete_project(uid, p["id"])
 
 
-def test_create_code_without_path_ko():
+def test_create_code_without_path_bootstraps_workspace():
+    """Sans root_path : bootstrap d'un workspace + README de démarrage."""
+    import pytest
+
+    try:
+        from db import get_connection
+
+        conn = get_connection()
+        conn.close()
+    except Exception as exc:  # noqa: BLE001 — skip si stack PG absente
+        pytest.skip(f"Postgres indisponible: {exc}")
+
     uid = f"test-proj-{uuid4().hex[:8]}"
     out = proj.create_project(
         user_id=uid,
@@ -43,8 +54,13 @@ def test_create_code_without_path_ko():
         kind="code",
         activate=False,
     )
-    assert out.get("ok") is False
-    assert "root_path" in (out.get("error") or "")
+    assert out.get("ok") is True, out
+    p = out["project"]
+    assert p["kind"] == "code"
+    assert p["root_path"]
+    assert Path(p["root_path"]).is_dir()
+    assert out.get("starter")
+    proj.delete_project(uid, p["id"])
 
 
 def test_create_code_with_valid_path_ok():

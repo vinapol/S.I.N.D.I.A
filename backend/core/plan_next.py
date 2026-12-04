@@ -96,13 +96,67 @@ def _page_digest_from_result(result: dict, *, max_chars: int = 900) -> str | Non
     return " ".join(body.split())[:max_chars]
 
 
-def plan_next(task: str, result: dict) -> list[dict]:
+def _truthy(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return False
+    return str(v).strip().lower() in {"1", "true", "yes", "oui", "on"}
+
+
+def _chain_send_to(result: dict, args: dict | None) -> str:
+    args = args or {}
+    for key in ("auto_send_to", "to"):
+        for src in (result, args):
+            val = (src.get(key) or "").strip() if isinstance(src, dict) else ""
+            if val and "@" in val:
+                return val
+    return ""
+
+
+def plan_next(task: str, result: dict, args: dict | None = None) -> list[dict]:
     """Résultat d'un tool → étapes suivantes déduites (↑ = déterministe).
 
     Règle 1 — déduction sans réponse → recall_memory sur les symboles.
     Règle 2 — web_search OK → lecture des 2 premières pages lisibles.
     Règle 3 — page / PDF / OCR OK → create_memory court (si PLAN_NEXT_AUTO_REMEMBER).
+    Règle 4 — facture multi-instructions : generate → finalize → send (flags args).
     """
+    args = args or {}
+
+    # —— Chaîne facture (prioritaire sur create_memory) ——
+    if task == "generate_invoice_pdf" and result.get("ok"):
+        num = (result.get("invoice_number") or "").strip()
+        auto_fin = _truthy(result.get("auto_finalize")) or _truthy(
+            args.get("auto_finalize")
+        )
+        send_to = _chain_send_to(result, args)
+        if auto_fin and num.upper().startswith("BR-") and result.get("draft"):
+            step_args: dict = {"invoice_number": num}
+            if send_to:
+                step_args["auto_send_to"] = send_to
+                step_args["to"] = send_to
+            return [{"task": "finalize_invoice_draft", "args": step_args}]
+        # Pas de finalisation demandée mais envoi → envoyer le BR tel quel
+        if send_to and num:
+            return [
+                {
+                    "task": "send_invoice",
+                    "args": {"invoice_number": num, "to": send_to},
+                }
+            ]
+
+    if task == "finalize_invoice_draft" and result.get("ok"):
+        num = (result.get("invoice_number") or "").strip()
+        send_to = _chain_send_to(result, args)
+        if send_to and num:
+            return [
+                {
+                    "task": "send_invoice",
+                    "args": {"invoice_number": num, "to": send_to},
+                }
+            ]
+
     if task in {"deduce_membership", "deduce_pair"}:
         if result.get("ok") and not result.get("belongs"):
             element = result.get("element") or result.get("left_el") or ""

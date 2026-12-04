@@ -97,15 +97,30 @@ def test_list_facts_iso_serializes_dates(fake_conn):
     assert fact["tags"] == ["faune"]
 
 
-def test_create_memory_defaults_source_and_confiance(fake_conn):
+def test_create_memory_defaults_source_and_confiance(fake_conn, monkeypatch):
     fake_conn.rows = [
         {"id": 1, "content": "test", "tags": [], "created_at": NOW,
          "user_id": "moise", "valid_from": NOW, "valid_until": None,
          "source": "user", "confiance": 1.0}
     ]
+    # create_memory enchaîne ensure_table / graphe / candidats avant/après INSERT
+    monkeypatch.setattr(create_memory_mod, "ensure_table", lambda conn: None)
+    monkeypatch.setattr(create_memory_mod, "ensure_source", lambda *a, **k: None)
+    monkeypatch.setattr(create_memory_mod, "detect_and_mark", lambda *a, **k: [])
+    monkeypatch.setattr(
+        create_memory_mod,
+        "commit_graph_for_fact",
+        lambda *a, **k: {"ok": True, "links": 0, "written": True},
+    )
+    monkeypatch.setattr(create_memory_mod, "propose_candidates", lambda *a, **k: [])
     rep = create_memory_mod.create_memory(content="test", tags=[], user_id="moise")
     assert rep["ok"] is True
-    sql, params = fake_conn.queries[0]
+    insert = next(
+        (q for q in fake_conn.queries if "INSERT INTO facts" in q[0]),
+        None,
+    )
+    assert insert is not None
+    sql, params = insert
     assert "COALESCE(%s, CURRENT_TIMESTAMP)" in sql
     assert params[3] == "user"      # source par défaut
     assert params[4] == 1.0         # confiance par défaut

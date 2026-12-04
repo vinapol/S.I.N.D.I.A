@@ -111,6 +111,24 @@ def test_fast_path_read_page_url():
     assert hit[1]["url"] == "https://example.com/article"
 
 
+def test_fast_path_read_page_analyser_linkedin():
+    msg = (
+        "https://www.linkedin.com/in/moise-techer-36a168328\n"
+        "Tu peux analyser mon profil linkedin?"
+    )
+    hit = fast_path(msg)
+    assert hit and hit[0] == "READ_PAGE"
+    assert "linkedin.com/in/" in hit[1]["url"]
+
+
+def test_fast_path_read_page_analyser_www_without_scheme():
+    hit = fast_path(
+        "www.example.com/page\nanalyse cette page s'il te plaît"
+    )
+    assert hit and hit[0] == "READ_PAGE"
+    assert hit[1]["url"].startswith("https://www.example.com/")
+
+
 def test_dispatch_web_chain_reads_then_remembers(monkeypatch):
     monkeypatch.setenv("WEB_SEARCH_READ_PAGES", "2")
     monkeypatch.setenv("PLAN_NEXT_AUTO_REMEMBER", "1")
@@ -173,6 +191,148 @@ def test_dispatch_web_chain_reads_then_remembers(monkeypatch):
     tools = [c.get("tool") for c in out.get("chain") or []]
     assert "read_page" in tools
     assert "create_memory" in tools
+
+
+def test_invoice_generate_plans_finalize_then_send():
+    steps = plan_next(
+        "generate_invoice_pdf",
+        {
+            "ok": True,
+            "draft": True,
+            "invoice_number": "BR-202612-0001",
+            "client": "ACME",
+        },
+        args={"auto_finalize": True, "auto_send_to": "boss@acme.test"},
+    )
+    assert len(steps) == 1
+    assert steps[0]["task"] == "finalize_invoice_draft"
+    assert steps[0]["args"]["invoice_number"] == "BR-202612-0001"
+    assert steps[0]["args"]["auto_send_to"] == "boss@acme.test"
+
+    steps2 = plan_next(
+        "finalize_invoice_draft",
+        {
+            "ok": True,
+            "invoice_number": "FAC-202612-0001",
+            "finalized_from": "BR-202612-0001",
+            "auto_send_to": "boss@acme.test",
+        },
+        args={},
+    )
+    assert len(steps2) == 1
+    assert steps2[0]["task"] == "send_invoice"
+    assert steps2[0]["args"]["invoice_number"] == "FAC-202612-0001"
+    assert steps2[0]["args"]["to"] == "boss@acme.test"
+
+
+def test_invoice_generate_without_flags_still_memory(monkeypatch):
+    monkeypatch.setenv("PLAN_NEXT_AUTO_REMEMBER", "1")
+    steps = plan_next(
+        "generate_invoice_pdf",
+        {
+            "ok": True,
+            "draft": True,
+            "invoice_number": "BR-202612-0002",
+            "client": "Zed",
+            "total_ttc": 100,
+        },
+        args={},
+    )
+    assert steps and steps[0]["task"] == "create_memory"
+
+
+def test_fast_path_invoice_composite_generate_finalize_send():
+    hit = fast_path(
+        "génère une facture pour ACME 2j prestation:dev_web "
+        "finalise et envoie à boss@acme.test"
+    )
+    assert hit and hit[0] == "GENERATE_INVOICE_PDF"
+    payload = hit[1]
+    assert payload.get("auto_finalize") is True
+    assert payload.get("auto_send_to") == "boss@acme.test"
+    assert payload.get("draft") is True
+    assert (payload.get("client_name") or "").startswith("ACME")
+
+
+def test_fast_path_finalize_with_send():
+    hit = fast_path(
+        "finalise brouillon BR-202612-0003 et envoie à boss@acme.test"
+    )
+    assert hit and hit[0] == "FINALIZE_INVOICE_DRAFT"
+    assert hit[1].get("invoice_number", "").upper().startswith("BR-")
+    assert hit[1].get("auto_send_to") == "boss@acme.test"
+
+
+def test_dispatch_invoice_multi_chain(monkeypatch):
+    monkeypatch.setattr(d, "_AUTO_INFER", True)
+    monkeypatch.setattr(
+        d, "narrate", lambda user_message, task=None, result=None: "ok"
+    )
+    monkeypatch.setattr(d, "derive_graph", lambda *a, **k: {"ok": False})
+    monkeypatch.setattr(d, "is_enabled", lambda _n: True)
+    monkeypatch.setattr(
+        d, "_run_triggered_tools", lambda result, args, msg: result
+    )
+
+    calls: list[str] = []
+
+    def fake_get_tool(name):
+        def generate_invoice_pdf(**kw):
+            calls.append("generate_invoice_pdf")
+            return {
+                "ok": True,
+                "draft": True,
+                "invoice_number": "BR-202612-0099",
+                "client": "ACME",
+                "total_ttc": 500.0,
+                "media_uri": "/media/invoices/x.pdf",
+            }
+
+        def finalize_invoice_draft(**kw):
+            calls.append(f"finalize:{kw.get('invoice_number')}")
+            assert kw.get("auto_send_to") == "boss@acme.test"
+            return {
+                "ok": True,
+                "invoice_number": "FAC-202612-0099",
+                "finalized_from": kw.get("invoice_number"),
+                "media_uri": "/media/invoices/fac.pdf",
+                "auto_send_to": kw.get("auto_send_to"),
+            }
+
+        def send_invoice(**kw):
+            calls.append(f"send:{kw.get('invoice_number')}:{kw.get('to')}")
+            return {
+                "ok": True,
+                "invoice_number": kw.get("invoice_number"),
+                "to": kw.get("to"),
+            }
+
+        return {
+            "generate_invoice_pdf": generate_invoice_pdf,
+            "finalize_invoice_draft": finalize_invoice_draft,
+            "send_invoice": send_invoice,
+        }[name]
+
+    monkeypatch.setattr(d, "get_tool", fake_get_tool)
+    out = d.dispatch(
+        "GENERATE_INVOICE_PDF",
+        {
+            "user_id": "moise",
+            "client_name": "ACME",
+            "days": 2,
+            "draft": True,
+            "auto_finalize": True,
+            "auto_send_to": "boss@acme.test",
+        },
+        "génère facture ACME finalise envoie à boss@acme.test",
+    )
+    assert calls == [
+        "generate_invoice_pdf",
+        "finalize:BR-202612-0099",
+        "send:FAC-202612-0099:boss@acme.test",
+    ]
+    tools = [c.get("tool") for c in out.get("chain") or []]
+    assert tools == ["finalize_invoice_draft", "send_invoice"]
 
 
 def test_dispatch_pdf_chains_memory(monkeypatch):

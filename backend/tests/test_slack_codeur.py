@@ -60,6 +60,20 @@ def test_rejects_google_ads_even_with_codeur_url():
     assert sc.is_it_dev_message(text) is False
 
 
+def test_rejects_seo_even_with_wordpress():
+    text = (
+        "Recherche spécialiste SEO technique – WordPress / WPML multi "
+        "https://www.codeur.com/projects/493849-recherche-specialiste-seo"
+    )
+    assert sc.is_it_dev_message(text) is False
+
+
+def test_accepts_dev_wordpress_despite_social_mention():
+    assert sc.is_it_dev_message(
+        "Développement site WordPress + un peu de social media"
+    ) is True
+
+
 def test_rejects_apporteur_affaires_with_codeur_url():
     text = (
         "Nouvelle offre Codeur — Apporteurs d'affaires restauration Paris "
@@ -161,6 +175,65 @@ def test_process_skips_non_it(monkeypatch):
     out = sc.process_slack_text("Community manager Marseille")
     assert out.get("skipped") is True
     assert out.get("reason") == "hors IT/dev"
+
+
+def test_soft_it_no_toast(monkeypatch):
+    """IT sans lien → suivi soft, pas de toast bruyant."""
+    monkeypatch.setattr(sc, "ACTIVE", True)
+    notified = []
+    recorded = []
+    monkeypatch.setattr(sc, "_notify", lambda *a, **k: notified.append(a))
+    monkeypatch.setattr(
+        sc,
+        "_record_suivi",
+        lambda **kw: recorded.append(kw) or {"id": "soft1", **kw},
+    )
+    out = sc.process_slack_text("Besoin d'un freelance React / Next.js pour une SaaS")
+    assert out.get("skipped") is True
+    assert recorded and recorded[0].get("status") == "soft"
+    assert notified == []
+    assert out.get("notified") is False
+
+
+
+def test_find_opp_enriches_when_list_omits_source_id(monkeypatch):
+    """opportunity_list Texer omet sourceId/url → match via opportunity_get."""
+    calls: list[str] = []
+
+    def fake_mcp(tool, arguments=None):
+        calls.append(tool)
+        if tool == "opportunity_list":
+            return {
+                "ok": True,
+                "result": '[{"id":"opp_other","title":"Autre"},'
+                '{"id":"opp_hit","title":"Intégration landing lovable"}]',
+            }
+        if tool == "opportunity_get":
+            oid = (arguments or {}).get("opportunityId")
+            if oid == "opp_hit":
+                return {
+                    "ok": True,
+                    "result": (
+                        '{"id":"opp_hit","sourceId":"493885",'
+                        '"url":"https://www.codeur.com/projects/493885-x",'
+                        '"title":"Intégration landing lovable"}'
+                    ),
+                }
+            return {
+                "ok": True,
+                "result": '{"id":"opp_other","sourceId":"111","title":"Autre"}',
+            }
+        return {"ok": False, "error": f"unexpected {tool}"}
+
+    monkeypatch.setattr(sc, "_mcp", fake_mcp)
+    found = sc._find_opp_by_source_id(
+        "493885",
+        title_hint="Intégration landing lovable",
+    )
+    assert found and found.get("id") == "opp_hit"
+    assert found.get("sourceId") == "493885"
+    assert "opportunity_list" in calls
+    assert "opportunity_get" in calls
 
 
 def test_process_records_sindia_suivi_without_texer_create(monkeypatch):

@@ -122,3 +122,66 @@ def test_classify_row_uses_graph(monkeypatch):
     )
     assert "graphe: acme est client" in out["reasons"]
     assert out["score"] >= 0.25
+
+
+def test_walk_profile_from_techer_prioritizes_hds_project(monkeypatch):
+    """Parcours graphe (pas catalogue) : techer → construit → parallel + porte_sur medtech."""
+    monkeypatch.setattr(
+        gp,
+        "get_graph",
+        lambda _uid: {
+            "pairs": {
+                ("construit", "jean_sebastien_techer", "parallel_hds_rpa"),
+                ("construit", "jean_sebastien_techer", "sgw_paiement"),
+                ("porte_sur", "parallel_hds_rpa", "medtech"),
+                ("porte_sur", "parallel_hds_rpa", "sante"),
+                ("porte_sur", "sgw_paiement", "paiement"),
+                ("maitrise", "jean_sebastien_techer", "python"),
+                ("travaille_avec", "jean_sebastien_techer", "moise"),
+            },
+            "instances": {
+                ("jean_sebastien_techer", "humain"),
+                ("parallel_hds_rpa", "projet"),
+                ("sgw_paiement", "projet"),
+            },
+            "subsets": set(),
+            "rules": set(),
+            "negatives": set(),
+        },
+    )
+    lines = gp.walk_profile_for_message(
+        "u",
+        "offre santé HDS IA — écris une réponse profil techer jean sébastien",
+        limit=8,
+    )
+    blob = "\n".join(r["content"] for r in lines)
+    assert "jean_sebastien_techer —construit→ parallel_hds_rpa" in blob
+    assert "porte_sur" in blob and "medtech" in blob
+    # Pas d'instruction figée « Rédige au nom de… »
+    assert "Rédige au nom" not in blob
+    # parallel doit apparaître avant / plus haut que paiement sur offre HDS
+    idx_p = blob.find("parallel_hds_rpa")
+    idx_s = blob.find("sgw_paiement")
+    assert idx_p >= 0
+    if idx_s >= 0:
+        assert idx_p < idx_s
+
+
+def test_recall_lines_includes_profile_walk(monkeypatch):
+    monkeypatch.setattr(
+        gp,
+        "get_graph",
+        lambda _uid: {
+            "pairs": {
+                ("construit", "jean_sebastien_techer", "parallel_hds_rpa"),
+                ("porte_sur", "parallel_hds_rpa", "medtech"),
+            },
+            "instances": {("jean_sebastien_techer", "humain")},
+            "subsets": set(),
+            "rules": set(),
+            "negatives": set(),
+        },
+    )
+    lines = gp.recall_lines("u", "profil techer mission HDS", limit=6)
+    texts = [r["content"] for r in lines]
+    assert any("construit" in t and "parallel_hds_rpa" in t for t in texts)

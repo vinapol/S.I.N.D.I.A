@@ -157,9 +157,20 @@ def _web_day(state: dict) -> dict:
     return day
 
 
-def daily_budget_reached(state: dict) -> bool:
+def daily_budget_reached(state: dict, user_id: str = DEFAULT_USER_ID) -> bool:
     if DAILY_MAX <= 0:
         return False
+    # Mandat journée : budget veille ne doit pas stopper la prospection
+    try:
+        from world.day_goal import get_day_goal
+
+        if get_day_goal(user_id).get("active"):
+            day_max = int(os.getenv("DAY_GOAL_WEB_DAILY_MAX", "40") or "40")
+            if day_max <= 0:
+                return False
+            return int(_web_day(state).get("done") or 0) >= day_max
+    except Exception:
+        pass
     return int(_web_day(state).get("done") or 0) >= DAILY_MAX
 
 
@@ -177,7 +188,7 @@ def step_web(
     ingest_fn=None,
 ) -> dict[str, Any]:
     """Explore le prochain lien pending. Mutates `state` (à sauver par l'appelant)."""
-    if daily_budget_reached(state):
+    if daily_budget_reached(state, user_id=user_id):
         return {
             "ok": True,
             "completed": False,
@@ -276,7 +287,7 @@ def step_web(
     day["done"] = int(day.get("done") or 0) + 1
     state["web_day"] = day
     briefing: dict[str, Any] | None = None
-    if veille and daily_budget_reached(state):
+    if veille and daily_budget_reached(state, user_id=user_id):
         try:
             from world.briefing import announce_veille_done
 
@@ -329,6 +340,18 @@ def step_web(
     )
     state["web_history"] = hist[-30:]
     state["web_facts_total"] = int(state.get("web_facts_total") or 0) + facts_n
+
+    try:
+        from world.day_goal import ingest_page
+
+        ingest_page(
+            user_id,
+            url=final_url,
+            title=title,
+            snippet=(text or "")[:280],
+        )
+    except Exception:
+        pass
 
     out = {
         "ok": True,

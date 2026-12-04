@@ -28,6 +28,7 @@ import type { ProjectKind } from "../api/exploration";
 import type { useMemory } from "../hooks/useMemory";
 import type { useProjects } from "../hooks/useProjects";
 import { formatBytes } from "../utils/format";
+import { markdownToPreviewHtml } from "../utils/docRender";
 import { formatDateFr } from "../lib/dates";
 import type { ChannelAlert } from "../api/perception";
 import { isStructuredSourceXml } from "../utils/docKind";
@@ -394,16 +395,7 @@ function ArtifactViewer({
           <div
             className="ws-md-preview"
             dangerouslySetInnerHTML={{
-              __html: text
-                .split("\n")
-                .map((line) => {
-                  if (line.startsWith("# ")) return `<h1>${line.slice(2)}</h1>`;
-                  if (line.startsWith("## ")) return `<h2>${line.slice(3)}</h2>`;
-                  if (line.startsWith("- ")) return `<li>${line.slice(2)}</li>`;
-                  if (!line.trim()) return "<br/>";
-                  return `<p>${line}</p>`;
-                })
-                .join(""),
+              __html: markdownToPreviewHtml(text || "(vide)"),
             }}
           />
         )

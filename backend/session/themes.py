@@ -68,9 +68,15 @@ def apply_themes_to_exploration(user_id: str = DEFAULT_USER_ID) -> dict[str, Any
 
 def apply_veille_to_exploration(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     """Sujets veille + enqueue des seeds URL (errance web bornée)."""
-    del user_id  # signature homogène tools / API
     if not VEILLE_ACTIVE:
         return {"ok": True, "skipped": True, "reason": "inactive"}
+    try:
+        from world.day_goal import get_day_goal
+
+        if get_day_goal(user_id).get("active"):
+            return {"ok": True, "skipped": True, "reason": "day_goal_active"}
+    except Exception:
+        pass
 
     from exploration import engine as exploration_engine
 

@@ -152,7 +152,11 @@ def test_engine_step(tmp_path, monkeypatch):
     f1.write_text("""class Shape: pass\nclass Circle(Shape): pass\n""")
 
     monkeypatch.setattr(engine, "_BACKEND_DIR", tmp_path / "sindia" / "backend")
-    monkeypatch.setattr(engine, "discover_files", lambda targets=None: ["my_code/geom.py"])
+    monkeypatch.setattr(
+        engine,
+        "discover_files",
+        lambda targets=None, **kwargs: ["my_code/geom.py"],
+    )
 
     # Mock DB et create_memory
     created_facts = []
@@ -200,6 +204,7 @@ def test_engine_step(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- Endpoints API
 
 def test_api_exploration_routes(monkeypatch):
+    from auth.tokens import issue_token
     from fastapi.testclient import TestClient
     from main import app
     import exploration.engine as eng
@@ -212,7 +217,10 @@ def test_api_exploration_routes(monkeypatch):
     monkeypatch.setattr(
         eng,
         "start",
-        lambda targets=None, interval_s=None: {"ok": True, "active": True},
+        lambda targets=None, interval_s=None, sujets=None, **kw: {
+            "ok": True,
+            "active": True,
+        },
     )
     monkeypatch.setattr(
         eng,
@@ -226,6 +234,7 @@ def test_api_exploration_routes(monkeypatch):
     )
 
     client = TestClient(app)
+    client.headers.update({"Authorization": f"Bearer {issue_token('moise', ttl_s=3600)}"})
     assert client.get("/exploration").json()["total_discovered"] == 5
     assert client.post("/exploration/start", json={"interval_s": 20}).json()["active"] is True
     assert client.post("/exploration/stop").json()["active"] is False

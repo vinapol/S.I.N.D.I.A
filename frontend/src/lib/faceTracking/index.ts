@@ -13,3 +13,8 @@ export {
   assertFaceSeen,
   captureFaceCrop,
 } from "./linkFaceToGraph";
+export {
+  recordPresenceFact,
+  presenceWouldEmit,
+  resetPresenceGate,
+} from "./presenceFacts";

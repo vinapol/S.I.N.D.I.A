@@ -458,6 +458,7 @@ def bootstrap_software_sensors(
             user_id=user_id,
             capteur="slack",
             intervalle_s=max(intervalle_s, 120),
+            seuils={"slack_new": 0.0, "codeur_offers_new": 0.0},
             active=True,
         )
         created.append({"capteur": "slack", **res})

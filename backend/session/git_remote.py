@@ -84,55 +84,112 @@ def _http_json(
         return {"ok": False, "error": str(exc)}
 
 
-def list_repos(provider: str, *, limit: int = 30) -> dict[str, Any]:
+def _resolve_token(provider: str) -> str:
+    """Token fichier ``git_tokens.json`` puis variables d'env."""
     tokens = _load_tokens()
-    tok = (tokens.get(provider) or {}).get("token")
+    tok = ((tokens.get(provider) or {}).get("token") or "").strip()
+    if tok:
+        return tok
+    if provider == "github":
+        return (
+            os.getenv("GITHUB_MCP_PAT")
+            or os.getenv("GITHUB_TOKEN")
+            or os.getenv("GH_TOKEN")
+            or ""
+        ).strip()
+    if provider == "gitlab":
+        return (
+            os.getenv("GITLAB_TOKEN")
+            or os.getenv("GITLAB_PAT")
+            or os.getenv("GITLAB_PRIVATE_TOKEN")
+            or ""
+        ).strip()
+    return ""
+
+
+def list_repos(provider: str, *, limit: int = 100) -> dict[str, Any]:
+    tok = _resolve_token(provider)
     if not tok:
         return {
             "ok": False,
-            "error": f"Token {provider} manquant. POST /assist/git/token",
+            "error": f"Token {provider} manquant. POST /assist/git/token "
+            f"ou env GITHUB_MCP_PAT / GITLAB_TOKEN",
         }
+    limit = max(1, min(int(limit or 100), 100))
     if provider == "github":
         res = _http_json(
-            f"https://api.github.com/user/repos?per_page={limit}&sort=updated",
-            headers={"Authorization": f"Bearer {tok}"},
+            "https://api.github.com/user/repos"
+            f"?per_page={limit}&affiliation=owner,collaborator"
+            "&sort=updated",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
         )
         if not res.get("ok"):
             return res
+        rows = res.get("data") or []
+        if not isinstance(rows, list):
+            return {"ok": False, "error": "réponse GitHub invalide"}
         repos = [
             {
                 "id": r.get("full_name"),
                 "name": r.get("name"),
                 "full_name": r.get("full_name"),
+                "description": r.get("description") or "",
+                "language": r.get("language"),
+                "topics": r.get("topics") or [],
+                "html_url": r.get("html_url"),
                 "clone_url": r.get("clone_url"),
                 "ssh_url": r.get("ssh_url"),
                 "default_branch": r.get("default_branch") or "main",
                 "private": r.get("private"),
+                "fork": r.get("fork"),
+                "updated_at": r.get("updated_at"),
+                "provider": "github",
             }
-            for r in (res.get("data") or [])
+            for r in rows
+            if isinstance(r, dict)
         ]
-        return {"ok": True, "provider": "github", "repos": repos}
+        return {"ok": True, "provider": "github", "repos": repos, "count": len(repos)}
 
-    base = (tokens.get("gitlab") or {}).get("base_url") or "https://gitlab.com"
+    tokens = _load_tokens()
+    base = (tokens.get("gitlab") or {}).get("base_url") or os.getenv(
+        "GITLAB_BASE_URL", "https://gitlab.com"
+    )
+    base = str(base).rstrip("/")
     res = _http_json(
-        f"{base}/api/v4/projects?membership=true&simple=true&per_page={limit}&order_by=last_activity_at",
+        f"{base}/api/v4/projects?membership=true&simple=false"
+        f"&per_page={limit}&order_by=last_activity_at",
         headers={"PRIVATE-TOKEN": tok},
     )
     if not res.get("ok"):
         return res
+    rows = res.get("data") or []
+    if not isinstance(rows, list):
+        return {"ok": False, "error": "réponse GitLab invalide"}
     repos = [
         {
-            "id": r.get("id"),
+            "id": r.get("path_with_namespace") or r.get("id"),
             "name": r.get("name"),
             "full_name": r.get("path_with_namespace"),
+            "description": r.get("description") or "",
+            "language": None,
+            "topics": r.get("topics") or r.get("tag_list") or [],
+            "html_url": r.get("web_url"),
             "clone_url": r.get("http_url_to_repo"),
             "ssh_url": r.get("ssh_url_to_repo"),
             "default_branch": r.get("default_branch") or "main",
             "private": r.get("visibility") != "public",
+            "fork": bool(r.get("forked_from_project")),
+            "updated_at": r.get("last_activity_at"),
+            "provider": "gitlab",
         }
-        for r in (res.get("data") or [])
+        for r in rows
+        if isinstance(r, dict)
     ]
-    return {"ok": True, "provider": "gitlab", "repos": repos}
+    return {"ok": True, "provider": "gitlab", "repos": repos, "count": len(repos)}
 
 
 def clone_repo(

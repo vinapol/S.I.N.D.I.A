@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OutlineEffect } from "three/examples/jsm/effects/OutlineEffect.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { getSpeechLevel } from "../../api/voice";
+import { getSpeechLevel, isSpeaking } from "../../api/voice";
 
 const GLB_URL = `/avatar/sindia.glb?v=14`;
 const IRIS_URL = `/avatar/sindia_iris.png?v=1`;
@@ -303,13 +303,14 @@ function frameSkinnedPortrait(
     ? head.getWorldPosition(new THREE.Vector3()).y
     : h * 0.85;
   const faceY = headY - h * 0.05;
-  const dist = Math.max(2.4, h * 1.4, size.x * 1.8);
+  // Caméra plus proche → skin plus grand dans le viewport
+  const dist = Math.max(2.0, h * 1.15, size.x * 1.45);
 
-  camera.fov = 28;
+  camera.fov = 26;
   camera.position.set(0, faceY, dist);
   camera.near = 0.05;
   camera.far = Math.max(80, dist * 12);
-  camera.lookAt(0, faceY - 0.08, 0);
+  camera.lookAt(0, faceY - 0.06, 0);
   camera.updateProjectionMatrix();
 }
 
@@ -446,6 +447,13 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
     loadPartTex(SHORT_URL, "short", /^Short$/i);
     loadPartTex(BOOTS_URL, "boots", /^Boots$/i);
 
+    let baseRootY = 0;
+    let baseRootRotY = 0;
+    let talkHead: THREE.Bone | null = null;
+    let talkSpine: THREE.Bone | null = null;
+    let headBaseX = 0;
+    let spineBaseZ = 0;
+
     const loader = new GLTFLoader();
     loader.load(
       GLB_URL,
@@ -455,11 +463,11 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
         applyGuiltyGearLook(root, toonGradient, partMaps);
         root.rotation.set(0, 0, 0);
 
-        // Échelle approximative sur bbox géométrie (bind)
+        // Échelle approximative sur bbox géométrie (bind) — skin plus imposant
         root.updateMatrixWorld(true);
         const box0 = new THREE.Box3().setFromObject(root);
         const size0 = box0.getSize(new THREE.Vector3());
-        root.scale.setScalar(1.7 / Math.max(size0.y, 0.001));
+        root.scale.setScalar(2.05 / Math.max(size0.y, 0.001));
 
         scene.add(root);
         eyes = collectMorph(root, "eyes_closed");
@@ -492,6 +500,13 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
 
         frameSkinnedPortrait(camera, root);
         framed = true;
+        baseRootY = root.position.y;
+        baseRootRotY = root.rotation.y;
+        talkHead = findBone(root, /Head$/i);
+        talkSpine =
+          findBone(root, /Spine$/i) ?? findBone(root, /spine/i);
+        if (talkHead) headBaseX = talkHead.rotation.x;
+        if (talkSpine) spineBaseZ = talkSpine.rotation.z;
       },
       undefined,
       (err) => {
@@ -516,29 +531,72 @@ export function AvatarViewport({ busy = false, className = "" }: Props) {
       raf = requestAnimationFrame(tick);
       const dt = Math.min(0.05, (now - lastNow) / 1000);
       lastNow = now;
+      const t = now / 1000;
 
       if (mixer) mixer.update(dt);
+
+      const level = getSpeechLevel();
+      const speakingNow = isSpeaking() || level > 0.03;
+      const speakAmp = speakingNow
+        ? Math.max(0.4, Math.min(1, level * 1.35 + 0.35))
+        : 0;
 
       // Re-ancre Y si le skin dérive encore (hips)
       if (root && framed) {
         const box = skeletonBox(root);
         if (!box.isEmpty() && Math.abs(box.min.y) > 0.05) {
           root.position.y -= box.min.y;
+          baseRootY = root.position.y;
+        }
+
+        // Geste corps pendant la parole (bounce + balancement)
+        if (!reduced) {
+          const breath = Math.sin(t * 1.6) * 0.006;
+          const bounce =
+            speakAmp *
+            (Math.sin(t * 10.5) * 0.014 + Math.sin(t * 16.8) * 0.006);
+          root.position.y = baseRootY + breath + bounce;
+          root.rotation.y =
+            baseRootRotY +
+            Math.sin(t * 0.35) * 0.03 +
+            speakAmp * Math.sin(t * 7.2) * 0.055;
+          root.rotation.z = speakAmp * Math.sin(t * 5.4) * 0.028;
+          root.rotation.x = speakAmp * Math.sin(t * 8.8) * 0.032;
+
+          if (talkHead) {
+            talkHead.rotation.x =
+              headBaseX +
+              Math.sin(t * 1.3) * 0.015 +
+              speakAmp *
+                (Math.sin(t * 11.2) * 0.1 + Math.sin(t * 17.5) * 0.04);
+          }
+          if (talkSpine) {
+            talkSpine.rotation.z =
+              spineBaseZ + speakAmp * Math.sin(t * 6.4) * 0.055;
+          }
         }
       }
 
-      // Lip-sync : mouth_open en influence 0..1 native (courbe douce)
+      // Lip-sync : mouth_open amplifié pour lecture nette pendant TTS
       if (mouth.length) {
-        const level = getSpeechLevel();
-        const jaw =
-          level <= 0.02 ? 0 : Math.min(1, Math.pow(level, 0.9));
-        setMorph(mouth, jaw);
+        let jaw = 0;
+        if (level > 0.015) {
+          jaw = Math.min(1, Math.pow(level, 0.72) * 1.25 + 0.08);
+        } else if (speakingNow) {
+          // Fallback rythme si amplitude audio faible
+          jaw =
+            0.28 +
+            0.48 * Math.abs(Math.sin(t * 13.0)) +
+            0.22 * Math.abs(Math.sin(t * 20.5));
+        }
+        setMorph(mouth, Math.min(1, jaw));
       }
 
       if (!reduced && eyes.length) {
-        const interval = busyRef.current
-          ? BLINK_EVERY_MS * 0.7
-          : BLINK_EVERY_MS;
+        const interval =
+          busyRef.current || speakingNow
+            ? BLINK_EVERY_MS * 0.7
+            : BLINK_EVERY_MS;
         if (blinkPhase === "idle" && now >= nextBlinkAt) {
           blinkPhase = "closing";
           blinkT0 = now;
