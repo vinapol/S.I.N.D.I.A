@@ -8,16 +8,17 @@ en découle, et un humain valide avant toute écriture. À côté, `DigitalState
 hypothèses sur ces mesures, et le planificateur (`world/plan.py`) choisit
 un scénario par expressions régulières.
 
-Cette note décrit la couche ASP ajoutée maintenant, et les deux pas qui
-restent ouverts : un modèle d'action, puis un seul monde pour le graphe et
-`DigitalState`. Rien de ces deux pas n'est implémenté.
+Cette note décrit la couche ASP, le monde commun qui projette le graphe et
+`DigitalState`, et ce qui reste ouvert (temps, planificateur, matériel).
 
 ## Ce que fait la couche ASP
 
 `INFER_BACKEND=python` (défaut) laisse `infer_all` inchangé. `clingo` (ou
 `backend="clingo"`) compile le graphe en programme ASP et lit le modèle
 stable. Les clés rendues sont les mêmes : `subsets`, `instances`, `pairs`,
-`neg_instances`, `neg_subsets`, `inconsistencies`.
+`neg_instances`, `neg_subsets`, `inconsistencies`, `equivalences`.
+Les déclarations de relations sont triées des deux côtés (`sorted`), pour
+que le chaînage entre déclarations soit le même.
 
 Le programme rejoue le pipeline Python en strates, pour ne pas « corriger »
 en silence des choix déjà testés :
@@ -71,79 +72,100 @@ On signale le conflit, on ne jette pas le modèle : c'est le même geste que
 le tranchage des faits en mémoire (les deux croyances coexistent, un humain
 décide).
 
-### Incohérences déjà détectées sans clingo
+### Écritures, contradictions, équivalences
 
-Deux comportements du moteur Python sont confirmés et maintenant visibles :
+Décision retenue : à l'écriture (`assert_*`, et les `add_*` qu'ils appellent),
+une contradiction **nouvelle** est refusée. Le dict renvoyé est explicite
+(`ok: false`, `refused: true`, `error` en français, `contradictions`) pour
+que le HITL l'affiche. Rien n'est persisté.
 
-- un cycle ⊆ (`A ⊆ B ⊆ A`, ou `A ⊆ A`) était accepté, clôture réflexive
-  comprise, sans erreur ;
-- un atome à la fois dérivé et nié (`x ∈ S` et `x ∉ S`) était retiré de
-  `instances` sans trace.
+Est impossible : un atome à la fois affirmé ou dérivé et nié.
 
-La clôture ne change pas : la négation explicite l'emporte dans les
-ensembles dérivés, pour ne pas casser les exceptions. Le conflit est dans
-`inconsistencies` (`subset_cycle`, `subset_contradiction`,
-`membership_contradiction`) et remonte dans `derive_graph` /
-`deduce_membership`. `derive_graph` et la déduction ne tranchent pas.
+- `x ∈ S` et `x ∉ S`, y compris si `x ∈ S` arrive par inclusion
+  (`x ∈ A` et `A ⊆ S`) ;
+- `A ⊆ B` et `A ⊄ B`.
 
-## Prochaine étape — modèle d'action
+N'est pas impossible :
 
-Aujourd'hui une « action » est soit un opérateur de slot sur `DigitalState`
-(`world/ops.py` : set / delta / clamp, file HITL), soit un scénario choisi
-par regex dans `world/plan.py` (organisation, mail, prospection, code). Le
-simulateur applique une hypothèse sur une métrique et regarde quelles règles
-causales partiraient. Aucun des trois ne dit : *cette action est possible
-si tels atomes sont vrais, et elle ajoute / retire tels atomes*.
+- une exception. « Les oiseaux volent, pas les pingouins » : la règle ne
+  produit pas `pingouin ∈ vole`. L'écriture de la négation, ou de
+  l'appartenance à `oiseau`, est acceptée ;
+- un cycle ⊆. `A ⊆ B ⊆ A` reste accepté. Ce n'est plus une incohérence :
+  `equivalences` porte `{"sets": ["a", "b"]}`, soit A ≡ B. Une boucle
+  `A ⊆ A` est l'équivalence triviale à un seul ensemble. La clôture est
+  inchangée.
 
-La forme visée, non codée ici :
+Les contradictions déjà en base continuent d'apparaître dans
+`inconsistencies` à la lecture (`membership_contradiction`,
+`subset_contradiction`). L'écriture ne les aggrave pas si elle n'en crée
+pas de nouvelle.
 
-- une action a un nom, des préconditions (littéraux `in` / `link` / slots) et
-  des effets (ajout, retrait) ;
-- le même programme ASP peut héberger `holds(F, T)` et `occurs(A, T)` —
-  préconditions à `T`, effets à `T+1` — ou rester un solveur appelé à côté
-  de `infer_all` tant que le backend Python est le défaut ;
-- toute action qui écrit (mémoire, mail, graphe) reste `pending` jusqu'au
-  HITL, comme les opérateurs de `world/ops.py` ;
-- les scénarios regex deviennent des macros qui *proposent* une action, pas
-  la définition de ce qui est possible.
+## Monde commun
 
-On ne remplace pas `world/plan.py` dans cette étape : le jour où les actions
-existent, le planificateur consulte leurs préconditions au lieu d'un tableau
-de motifs.
+`world/monde.py` ne remplace ni le graphe ni `DigitalState`. Il les
+**projette** dans un même instantané d'atomes :
 
-## Prochaine étape — un seul monde
+| Domaine | Source | Atomes |
+|---------|--------|--------|
+| `symbolic` | clôture `infer_all` | `in`, `subset`, `link`, `not_in`, `not_subset`, `equiv` |
+| `digital` | slots de `DigitalState` | `slot(id) = valeur` (slot non observé omis) |
+| `physical` | observations déjà normalisées | `entity`, `pose`, `contact`, `sensor` |
 
-Le graphe symbolique (qui est un oiseau, qui est parent de qui) et
-`DigitalState` (cpu, mails en attente, heure) ne se voient pas. Un même
-symbole peut vivre dans Postgres, dans Neo4j, et n'apparaître dans `s_t`
-que comme un compteur (`graph.pairs`, `memoire.faits_sample_n`).
+`assemble(graph=…, digital=…, physical=…)` ne lit ni la base ni un capteur.
+`assemble_live(user_id)` est l'appel explicite qui charge le graphe et
+`build_digital_state`. Les deux stockages restent la source de leurs
+domaines ; le monde commun est une vue, recalculée.
 
-Piste, là aussi sans code pour l'instant :
+### Point d'extension physique
 
-- traiter les slots comme des symboles datés (`cpu_pct ∈ mesure` à l'instant
-  `t`, valeur portée par le slot, pas par une appartenance) ;
-- une fonction de projection lit `DigitalState` et produit des faits ASP
-  éphémères, sans les écrire dans le graphe ;
-- l'inverse : une incohérence ou une appartenance dérivée peut *proposer*
-  un slot ou un fait, toujours en file HITL ;
-- Neo4j reste un stockage du graphe, pas un second moteur. La clôture reste
-  `infer_all` / clingo, une seule sémantique.
+Aucun matériel n'est branché. Une observation est un dict
+`{pred, args, valeur}`. Les prédicats prévus sont `entity`, `pose`,
+`contact`, `sensor` ; un autre prédicat est quand même projeté, pour ne pas
+fermer le vocabulaire avant d'avoir le robot.
 
-Tant que cette projection n'existe pas, un what-if sur la RAM et une
-déduction « Socrate ∈ mortel » sont deux mondes. Les réunir est le but du
-modèle du monde symbolique ; la couche ASP est le langage commun prévu pour
-les faits, les règles et, plus tard, les actions.
+Un quatrième domaine (banc de test, jumeau, …) s'ajoute sans toucher au
+cœur :
+
+```python
+register_domain("lab", projecteur)  # projecteur(source) -> list[Atom]
+assemble(..., extra={"lab": source})
+```
+
+`symbolic`, `digital` et `physical` sont réservés. Neo4j reste un stockage
+du graphe, pas un second moteur.
+
+## Actions — version minimale
+
+`Action` porte un nom, des préconditions et des effets (`add` / `delete`)
+sur n'importe quel domaine. `imagine(monde, action)` :
+
+- refuse si une précondition manque (`hitl: not_applicable`) ;
+- refuse si les effets créeraient une contradiction (`refused: true`) ;
+- sinon rend un successeur dont la partie symbolique est re-close par
+  `infer_all` ;
+- `written` est toujours faux. Rien n'est enfilé dans `world/ops.py`, rien
+  n'est écrit en base. Le HITL est le statut `pending`.
+
+Le planificateur regex (`world/plan.py`) et les opérateurs de slots
+(`world/ops.py`) restent en place. Ils ne consultent pas encore ce modèle.
+
+## Ce qui reste
+
+- Indexer les atomes par le temps (`holds(F, t)`, `occurs(A, t)`) et le
+  faire porter par clingo, pas seulement par un successeur en mémoire.
+- Faire proposer au planificateur une `Action` au lieu d'un scénario regex,
+  et n'écrire qu'après acceptation HITL (file du même genre que `world/ops`).
+- Relier un vrai flux capteur au domaine `physical` (le projecteur est prêt,
+  la source ne l'est pas).
+- Le horizon ASP (16 pas d'opérations, 25 pas de règles) suffit aux jeux de
+  tests. Un graphe plus profond devra peut-être un vrai point fixe, quitte
+  à s'éloigner de l'accumulation actuelle de la différence.
 
 ## Questions ouvertes
 
-- Faut-il bloquer l'écriture d'un cycle ou d'une contradiction dès
-  `assert_*`, ou seulement les montrer comme maintenant et laisser le
-  tranchage humain ?
-- Les déclarations de relations sont un `set` Python (ordre non stable).
-  clingo les trie. Si plusieurs déclarations s'alimentent entre elles, les
-  deux backends peuvent diverger. Faut-il fixer l'ordre aussi côté Python ?
-- Le horizon déroulé (16 pas d'opérations, 25 pas de règles) suffit aux
-  jeux de tests. Un graphe profond devra-t-il un vrai point fixe, quitte à
-  s'éloigner de l'accumulation actuelle de la différence ?
-- Les actions futures parlent-elles au graphe, aux slots, ou aux deux dès
-  la première version ?
+- Une équivalence `A ≡ B` doit-elle être réécrite en un seul symbole, ou
+  rester deux noms liés ?
+- Les effets numériques (`cpu` passe de 90 à 95) ont une égalité exacte.
+  Faut-il des préconditions par seuil (`cpu > 90`) dans la version suivante ?
+- `assemble_live` relit les deux stockages à chaque appel. Faut-il un cache
+  d'instantané, ou le monde reste-t-il une vue pure ?

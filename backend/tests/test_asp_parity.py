@@ -13,6 +13,7 @@ def _same(py: dict, asp: dict) -> None:
     for key in ("subsets", "instances", "pairs", "neg_instances", "neg_subsets"):
         assert py[key] == asp[key], (key, py[key], asp[key])
     assert py["inconsistencies"] == asp["inconsistencies"]
+    assert py["equivalences"] == asp["equivalences"]
 
 
 def _parity(**kwargs):
@@ -98,6 +99,24 @@ def test_contradictions_and_cycle_match():
         instances=set(),
         negatives={("not_subset", "canard", "oiseau")},
     )
+
+
+def test_decl_order_matches_sorted_clingo():
+    """Deux déclarations qui pourraient s'alimenter : l'ordre trié est fixé.
+
+    ``a×b`` est traité avant ``r``, donc la déclaration nommée ``a×b`` ne
+    voit pas encore les paires produites par ``r``.
+    """
+    kwargs = dict(
+        subsets=set(),
+        instances={("a1", "a"), ("b1", "b")},
+        decls={("r", "a", "b"), ("a×b", "u", "v")},
+        pairs={("r", "a1", "b1")},
+    )
+    _parity(**kwargs)
+    r = infer_all(**kwargs)
+    assert ("a×b", "a1", "b1") in r["pairs"]
+    assert ("u×v", "a1", "b1") not in r["pairs"]
 
 
 def test_empty_graph():

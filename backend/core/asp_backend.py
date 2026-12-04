@@ -25,7 +25,11 @@ Les éléments de produit cartésien sont des termes ``tuple(A, B)``, rendus
 
 from __future__ import annotations
 
-from core.inconsistencies import detect_inconsistencies, sort_inconsistencies
+from core.inconsistencies import (
+    detect_equivalences,
+    detect_inconsistencies,
+    sort_inconsistencies,
+)
 from core.infer_symbols import pair_symbol, parse_pair
 
 # Bornes alignées sur le point fixe Python (apply_rules plafonne à 25).
@@ -376,6 +380,7 @@ def infer_clingo(
         "neg_instances": neg_inst,
         "neg_subsets": neg_sub,
         "inconsistencies": sort_inconsistencies(inconsistencies),
+        "equivalences": detect_equivalences(subsets),
     }
 
 
