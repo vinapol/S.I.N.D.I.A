@@ -56,7 +56,45 @@ _ENSURE_SQL = (
     ALTER TABLE monde_proposals
         ADD COLUMN IF NOT EXISTS outcome JSONB
     """,
+    """
+    ALTER TABLE monde_proposals
+        ADD COLUMN IF NOT EXISTS prediction JSONB
+    """,
 )
+
+# Colonnes de ``monde_proposals``, dans l'ordre des SELECT et de l'INSERT.
+# Les colonnes JSONB sont castées à l'écriture.
+_COLS = (
+    "id",
+    "user_id",
+    "statut",
+    "name",
+    "preconditions",
+    "add_effects",
+    "delete_effects",
+    "summary",
+    "symbolic",
+    "execution",
+    "outcome",
+    "prediction",
+    "created_at",
+    "decided_at",
+)
+_JSON_COLS = frozenset(
+    {"preconditions", "add_effects", "delete_effects", "symbolic", "execution", "outcome", "prediction"}
+)
+# Champs mis à jour quand une proposition déjà en file est réécrite.
+_UPDATE_COLS = ("statut", "decided_at", "summary", "execution", "outcome", "prediction")
+_SELECT = ", ".join(_COLS)
+_INSERT_SQL = (
+    f"INSERT INTO monde_proposals ({_SELECT}) VALUES ("
+    + ", ".join("%s::jsonb" if c in _JSON_COLS else "%s" for c in _COLS)
+    + ") ON CONFLICT (id) DO UPDATE SET "
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _UPDATE_COLS)
+)
+
+# Entrée Python ↔ colonne SQL quand les noms diffèrent.
+_FIELD_OF = {"add_effects": "add", "delete_effects": "delete"}
 
 _CMP_FR = {
     "eq": "=",
@@ -126,6 +164,7 @@ def _row_to_entry(row: dict) -> dict[str, Any]:
         "symbolic": _json_load(row.get("symbolic"), {}),
         "execution": _json_load(row.get("execution"), {}),
         "outcome": _json_load(row.get("outcome"), None),
+        "prediction": _json_load(row.get("prediction"), None),
         "created_at": _iso(row.get("created_at")) or "",
         "decided_at": _iso(row.get("decided_at")),
     }
@@ -153,6 +192,22 @@ def _remember(entry: dict[str, Any]) -> None:
     _pending[entry["id"]] = entry
 
 
+def _row_values(entry: dict[str, Any]) -> tuple:
+    values: list[Any] = []
+    for col in _COLS:
+        value = entry.get(_FIELD_OF.get(col, col))
+        if col in _JSON_COLS:
+            if value is None and col in {"outcome", "prediction"}:
+                values.append(None)
+                continue
+            if value is None:
+                value = {} if col in {"symbolic", "execution"} else []
+            values.append(json.dumps(value, ensure_ascii=False))
+        else:
+            values.append(value)
+    return tuple(values)
+
+
 def _persist(entry: dict[str, Any]) -> str:
     """Écrit la proposition. Retourne ``postgres`` ou ``memory``."""
     if _backend == "memory":
@@ -164,42 +219,7 @@ def _persist(entry: dict[str, Any]) -> str:
         _remember(entry)
         return "memory"
     try:
-        conn.execute(
-            """
-            INSERT INTO monde_proposals (
-                id, user_id, statut, name, preconditions, add_effects,
-                delete_effects, summary, symbolic, execution, outcome,
-                created_at, decided_at
-            )
-            VALUES (
-                %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb,
-                %s::jsonb, %s::jsonb, %s, %s
-            )
-            ON CONFLICT (id) DO UPDATE SET
-                statut = EXCLUDED.statut,
-                decided_at = EXCLUDED.decided_at,
-                summary = EXCLUDED.summary,
-                execution = EXCLUDED.execution,
-                outcome = EXCLUDED.outcome
-            """,
-            (
-                entry["id"],
-                entry["user_id"],
-                entry["statut"],
-                entry["name"],
-                json.dumps(entry["preconditions"], ensure_ascii=False),
-                json.dumps(entry["add"], ensure_ascii=False),
-                json.dumps(entry["delete"], ensure_ascii=False),
-                entry["summary"],
-                json.dumps(entry.get("symbolic") or {}, ensure_ascii=False),
-                json.dumps(entry.get("execution") or {}, ensure_ascii=False),
-                json.dumps(entry.get("outcome"), ensure_ascii=False)
-                if entry.get("outcome") is not None
-                else None,
-                entry["created_at"],
-                entry.get("decided_at"),
-            ),
-        )
+        conn.execute(_INSERT_SQL, _row_values(entry))
         conn.commit()
         _pending.pop(entry["id"], None)
         return "postgres"
@@ -223,12 +243,7 @@ def _fetch(proposal_id: str) -> dict[str, Any] | None:
         if conn is not None:
             try:
                 row = conn.execute(
-                    """
-                    SELECT id, user_id, statut, name, preconditions, add_effects,
-                           delete_effects, summary, symbolic, execution, outcome,
-                           created_at, decided_at
-                    FROM monde_proposals WHERE id = %s
-                    """,
+                    f"SELECT {_SELECT} FROM monde_proposals WHERE id = %s",
                     (proposal_id,),
                 ).fetchone()
                 if row:
@@ -252,14 +267,8 @@ def _list_rows(user_id: str, statut: str) -> list[dict[str, Any]]:
         if conn is not None:
             try:
                 rows = conn.execute(
-                    """
-                    SELECT id, user_id, statut, name, preconditions, add_effects,
-                           delete_effects, summary, symbolic, execution, outcome,
-                           created_at, decided_at
-                    FROM monde_proposals
-                    WHERE user_id = %s AND statut = %s
-                    ORDER BY created_at
-                    """,
+                    f"SELECT {_SELECT} FROM monde_proposals "
+                    "WHERE user_id = %s AND statut = %s ORDER BY created_at",
                     (user_id, statut),
                 ).fetchall()
                 return [_row_to_entry(dict(r)) for r in rows or []]
@@ -372,6 +381,7 @@ def _public(entry: dict[str, Any]) -> dict[str, Any]:
         "summary": entry["summary"],
         "execution": entry.get("execution") or {},
         "outcome": entry.get("outcome"),
+        "prediction": entry.get("prediction"),
         "created_at": entry["created_at"],
     }
 
@@ -486,6 +496,27 @@ def _commit(user_id: str, atom: dict[str, Any], *, remove: bool, writers: dict[s
     return {"ok": False, "error": f"écriture inconnue : {kind}"}
 
 
+def _prediction_text(prediction: dict | None) -> str:
+    if not prediction:
+        return ""
+    from world.prediction import describe
+
+    lines = describe(prediction, describe_atom)
+    return "\n\nJe m'attends à\n" + "\n".join(lines) if lines else ""
+
+
+def _observe_world(user_id: str) -> Monde | None:
+    """Monde observé (avant / après exécution). Rien en mode mémoire (tests)."""
+    if _backend == "memory":
+        return None
+    try:
+        from world.monde import assemble_observed
+
+        return assemble_observed(user_id)
+    except Exception:
+        return None
+
+
 def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
     """Imagine puis, si c'est possible, met la proposition en attente."""
     uid = (user_id or "").strip() or "default"
@@ -516,6 +547,21 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
             "targets": [],
             "before": {},
         }
+    prediction = None
+    try:
+        from world.prediction import predict
+
+        bound = Action(
+            action.name,
+            preconditions=action.preconditions,
+            add=tuple(atom_from_dict(a) for a in add),
+            delete=action.delete,
+        )
+        prediction = predict(monde, bound, execution=execution)
+        if prediction is None and bound != action:
+            prediction = predict(monde, action, execution=execution)
+    except Exception:
+        prediction = None
     pid = uuid.uuid4().hex
     entry = {
         "id": pid,
@@ -527,8 +573,10 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
         "delete": delete,
         "summary": _summary(action.name, pre, add, delete)
         + "\n\nCe qui sera fait\n"
-        + "\n".join(f"• {step}" for step in (execution.get("steps") or ["(rien)"])),
+        + "\n".join(f"• {step}" for step in (execution.get("steps") or ["(rien)"]))
+        + _prediction_text(prediction),
         "execution": execution,
+        "prediction": prediction,
         "symbolic": {
             key: [list(row) for row in rows]
             for key, rows in monde.symbolic.items()
@@ -617,9 +665,22 @@ def _apply_digital(user_id: str, atom: dict[str, Any]) -> None:
         return
 
 
+def _predicted_expiry(prediction: dict | None, atom: dict) -> float | None:
+    """Un fait physique prédit expire avec l'horizon de la prédiction."""
+    from world.prediction import atom_ref
+
+    for row in (prediction or {}).get("expected_add") or []:
+        if isinstance(row, dict) and atom_ref(row) == atom_ref(atom):
+            exp = row.get("expires_at")
+            return float(exp) if exp is not None else None
+    return None
+
+
 def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict[str, Any]:
     """Écrit vraiment. Appelé seulement après le pré-contrôle."""
     results: list[dict] = []
+    real_exec = bool((entry.get("execution") or {}).get("executor"))
+    before = _observe_world(user_id) if real_exec else None
     for atom in entry["delete"]:
         res = _commit(user_id, atom, remove=True, writers=writers)
         if not res.get("ok"):
@@ -631,11 +692,14 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
                 "partial": results,
             }
         results.append(res)
-    real_exec = bool((entry.get("execution") or {}).get("executor"))
     for atom in entry["add"]:
         domain = str(atom.get("domain") or "")
         if domain == "physical":
-            _physical.append({"user_id": user_id, "atom": atom, "at": _now()})
+            row = {"user_id": user_id, "atom": atom, "at": _now()}
+            expires = _predicted_expiry(entry.get("prediction"), atom)
+            if expires is not None:
+                row["expires_at"] = expires
+            _physical.append(row)
             results.append({"ok": True, "physical": True})
             continue
         if domain == "symbolic" and (entry.get("execution") or {}).get("delegate_graph"):
@@ -666,7 +730,11 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     if real_exec:
         from world.executors import execute_and_verify
 
-        outcome = execute_and_verify(entry)
+        outcome = execute_and_verify(
+            entry,
+            before=before,
+            observe_world=_observe_world if before is not None else None,
+        )
         for observed in outcome.get("applied_observed") or []:
             _apply_digital(
                 user_id,

@@ -9,6 +9,43 @@ export type MondeAtom = {
   high?: string | null;
 };
 
+export type MondePredictedAtom = MondeAtom & {
+  conf?: number;
+  kind?: "direct" | "derived";
+  expires_at?: number;
+};
+
+export type MondePrediction = {
+  version?: number;
+  action?: string;
+  made_at?: string;
+  horizon_s?: number;
+  basis?: string;
+  prior?: number;
+  p_success?: number;
+  real?: boolean;
+  expected_add?: MondePredictedAtom[];
+  expected_derived?: MondePredictedAtom[];
+  expected_remove?: MondePredictedAtom[];
+  notes?: string[];
+};
+
+export type MondeComparison = {
+  class?: "confirmed" | "partial" | "contradicted" | "unverifiable" | "run_failed";
+  label?: string;
+  surprise_bits?: number;
+  n_confirmed?: number;
+  n_contradicted?: number;
+  n_missing?: number;
+  n_unverifiable?: number;
+  side_effects?: boolean;
+  side_effects_checked?: boolean;
+  side_effect_atoms?: Array<MondeAtom & { change?: "added" | "removed" }>;
+  p_success?: number | null;
+  basis?: string | null;
+  predicted?: boolean;
+};
+
 export type MondeProposal = {
   id: string;
   user_id: string;
@@ -19,6 +56,7 @@ export type MondeProposal = {
   delete: MondeAtom[];
   summary: string;
   created_at: string;
+  prediction?: MondePrediction | null;
   execution?: {
     real?: boolean;
     model_only?: boolean;
@@ -36,8 +74,11 @@ export type MondeProposal = {
       expected?: string | null;
       observed?: string | null;
       cmp?: string;
-      ok?: boolean;
+      ok?: boolean | null;
+      effect?: "add" | "delete";
+      verdict?: "confirmed" | "contradicted" | "missing" | "unverifiable";
     }>;
+    comparison?: MondeComparison;
   } | null;
 };
 

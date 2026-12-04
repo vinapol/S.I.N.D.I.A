@@ -53,6 +53,22 @@ function line(atom: MondeAtom, sign: string): string {
   return `${sign} ${head}`;
 }
 
+function pct(n: number | null | undefined): string {
+  return typeof n === "number" ? `${Math.round(n * 100)} %` : "—";
+}
+
+function basisLabel(basis: string | null | undefined): string {
+  if (!basis) return "inconnue";
+  return basis === "prior" ? "a priori, pas encore d'historique" : basis;
+}
+
+const VERDICT: Record<string, string> = {
+  confirmed: "conforme",
+  contradicted: "contredit",
+  missing: "absent",
+  unverifiable: "non vérifiable",
+};
+
 /** Popup bloquant : une action imaginée attend une décision. */
 export function MondeProposalModal({ userId }: Props) {
   const [items, setItems] = useState<MondeProposal[]>([]);
@@ -111,10 +127,37 @@ export function MondeProposalModal({ userId }: Props) {
               ? "Aucune commande n'a été lancée sur la machine."
               : "Le monde retient l'état observé, pas la valeur prédite."}
           </p>
+          {report.comparison ? (
+            <section className="monde-compare" data-class={report.comparison.class}>
+              <h3>Prédiction vs réalité</h3>
+              <p>
+                <strong>{report.comparison.label ?? report.comparison.class}</strong>
+                {typeof report.comparison.surprise_bits === "number"
+                  ? ` · surprise ${report.comparison.surprise_bits.toFixed(2)} bit`
+                  : ""}
+                {report.comparison.p_success != null
+                  ? ` · réussite estimée ${pct(report.comparison.p_success)}`
+                  : ""}
+              </p>
+              {report.comparison.side_effects ? (
+                <ul>
+                  {(report.comparison.side_effect_atoms ?? []).map((atom, i) => (
+                    <li key={`se-${i}`}>
+                      {line(atom, atom.change === "removed" ? "−" : "+")} (effet non prévu)
+                    </li>
+                  ))}
+                </ul>
+              ) : report.comparison.side_effects_checked ? (
+                <p className="monde-muted">Aucun effet non prévu.</p>
+              ) : null}
+            </section>
+          ) : null}
           <ul>
             {(report.checks ?? []).map((c, i) => (
               <li key={i}>
-                {c.slot} : observé {c.observed ?? "—"}, attendu {c.cmp} {c.expected}
+                {c.effect === "delete" ? "retrait " : ""}
+                {c.slot} : observé {c.observed ?? "—"}, attendu {c.cmp} {c.expected ?? ""}
+                {c.verdict ? ` · ${VERDICT[c.verdict] ?? c.verdict}` : ""}
               </li>
             ))}
             {(report.sources ?? []).map((src, i) => (
@@ -192,6 +235,42 @@ export function MondeProposalModal({ userId }: Props) {
             ) : null}
           </ul>
         </section>
+        {current.prediction ? (
+          <section className="monde-predict">
+            <h3>Je m'attends à…</h3>
+            <p className="monde-muted">
+              Réussite estimée {pct(current.prediction.p_success)} · base :{" "}
+              {basisLabel(current.prediction.basis)}
+            </p>
+            <ul>
+              {(current.prediction.expected_add ?? []).map((atom, i) => (
+                <li key={`pa-${i}`}>
+                  {line(atom, "+")} · {pct(atom.conf)}
+                </li>
+              ))}
+              {(current.prediction.expected_remove ?? []).map((atom, i) => (
+                <li key={`pr-${i}`}>
+                  {line(atom, "−")} · {pct(atom.conf)}
+                  {atom.kind === "derived" ? " (conséquence)" : ""}
+                </li>
+              ))}
+              {(current.prediction.expected_derived ?? []).slice(0, 5).map((atom, i) => (
+                <li key={`pd-${i}`}>
+                  {line(atom, "→")} · {pct(atom.conf)} (conséquence)
+                </li>
+              ))}
+              {(current.prediction.expected_derived ?? []).length > 5 ? (
+                <li>
+                  … et {(current.prediction.expected_derived ?? []).length - 5} autre(s)
+                  conséquence(s)
+                </li>
+              ) : null}
+              {(current.prediction.notes ?? []).map((n, i) => (
+                <li key={`pn-${i}`}>{n}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {error ? <p className="monde-error">{error}</p> : null}
         <div className="monde-actions">
           <button
