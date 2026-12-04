@@ -51,8 +51,10 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install without torch / YOLO
         run: |
-          grep -vE '^(ultralytics|torchvision|deep-sort-realtime)' requirements.txt > /tmp/req-fast.txt
-          pip install -r /tmp/req-fast.txt
+          # Le -r requirements-tools.txt est relatif au fichier requirements,
+          # pas au cwd : le fichier filtré reste dans backend/.
+          grep -vE '^(ultralytics|torchvision|deep-sort-realtime)' requirements.txt > req-fast.txt
+          pip install -r req-fast.txt
       - name: Fast pytest (no LLM)
         run: |
           PYTHONPATH=. python -m pytest \
