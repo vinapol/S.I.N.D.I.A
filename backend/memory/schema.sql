@@ -542,3 +542,21 @@ CREATE INDEX IF NOT EXISTS digital_state_snapshots_user_t_idx
     ON digital_state_snapshots (user_id, t DESC);
 CREATE INDEX IF NOT EXISTS digital_state_snapshots_created_idx
     ON digital_state_snapshots (created_at);
+
+-- Migration 0028 — propositions d'actions du monde commun (HITL)
+CREATE TABLE IF NOT EXISTS monde_proposals (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    statut TEXT NOT NULL DEFAULT 'pending'
+        CHECK (statut IN ('pending', 'accepted', 'rejected')),
+    name TEXT NOT NULL,
+    preconditions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    add_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
+    delete_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
+    summary TEXT NOT NULL DEFAULT '',
+    symbolic JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    decided_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS monde_proposals_user_statut_idx
+    ON monde_proposals (user_id, statut, created_at);

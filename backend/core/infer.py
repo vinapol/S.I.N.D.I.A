@@ -14,6 +14,7 @@ from core.infer_close import close_instances, close_subsets
 from core.infer_ops import apply_set_ops
 from core.infer_pairs import derive_pairs
 from core.infer_rules import apply_rules
+from core.equivalence import apply_name_equivalence
 from core.inconsistencies import detect_equivalences, detect_inconsistencies
 
 
@@ -119,7 +120,7 @@ def infer_all(
     if which == "clingo":
         from core.asp_backend import infer_clingo
 
-        return infer_clingo(
+        result = infer_clingo(
             subsets,
             instances,
             set_ops,
@@ -130,11 +131,13 @@ def infer_all(
             var_rules=var_rules,
             constraints=constraints,
         )
-    result = _infer_python(
-        subsets, instances, set_ops, decls, pairs, rules, negatives
-    )
-    if var_rules or constraints:
-        from core.asp_backend import note_asp_required
+    else:
+        result = _infer_python(
+            subsets, instances, set_ops, decls, pairs, rules, negatives
+        )
+        if var_rules or constraints:
+            from core.asp_backend import note_asp_required
 
-        result["inconsistencies"] = note_asp_required(result["inconsistencies"])
-    return result
+            result["inconsistencies"] = note_asp_required(result["inconsistencies"])
+    # Les deux moteurs : les noms restent distincts, les faits se recopient.
+    return apply_name_equivalence(result)

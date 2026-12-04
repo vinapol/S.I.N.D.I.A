@@ -478,7 +478,43 @@ def build_steps(user_id: str, goal: str, scenario: str) -> tuple[list[dict], dic
     return _org_steps(goal), sim
 
 
-def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
+def _queue_plan_action(
+    user_id: str,
+    goal: str,
+    scenario: str,
+    monde: Any | None,
+) -> dict | None:
+    """Met une Action en file si le but s'y prête et que les préconditions tiennent."""
+    from world.plan_actions import action_for_goal
+
+    action = action_for_goal(goal, scenario)
+    if action is None:
+        return None
+    if monde is None:
+        try:
+            from world.monde import assemble_live
+
+            monde = assemble_live(user_id)
+        except Exception:
+            from world.monde import assemble
+
+            monde = assemble()
+    try:
+        from world.monde_hitl import submit_action
+
+        queued = submit_action(user_id, action, monde)
+    except Exception:
+        return None
+    if not queued.get("queued"):
+        return None
+    return queued.get("proposal")
+
+
+def propose_plan(
+    user_id: str,
+    goal: str,
+    monde: Any | None = None,
+) -> dict[str, Any]:
     if not ACTIVE:
         return {"ok": False, "error": "WORLD_PLAN_ACTIVE=0"}
     goal = (goal or "").strip()
@@ -511,6 +547,7 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
     except Exception:
         pass
 
+    proposal = _queue_plan_action(user_id, goal, scenario, monde)
     steps, sim = build_steps(user_id, goal, scenario)
     if prior_hint_txt and steps:
         first = dict(steps[0])
@@ -520,8 +557,12 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
             first["label"] = f"{label} (prior : leçons du domaine)"
         steps = [first, *steps[1:]]
 
-    conn = get_connection()
+    plan_id = None
+    created = None
+    plan_error = None
+    conn = None
     try:
+        conn = get_connection()
         row = conn.execute(
             """
             INSERT INTO world_plans (user_id, goal, scenario, steps, simulation, source)
@@ -542,10 +583,38 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
         if hasattr(created, "isoformat"):
             created = created.isoformat()
     except Exception as e:
-        conn.rollback()
-        return {"ok": False, "error": str(e)}
+        plan_error = str(e)
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
     finally:
-        conn.close()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if plan_id is None and proposal:
+        return {
+            "ok": True,
+            "via": "action",
+            "proposal": proposal,
+            "plan_error": plan_error,
+            "data": {
+                "id": proposal["id"],
+                "user_id": user_id,
+                "goal": goal,
+                "scenario": scenario,
+                "steps": steps,
+                "simulation": sim,
+                "statut": "pending",
+                "created_at": proposal.get("created_at"),
+            },
+        }
+    if plan_id is None:
+        return {"ok": False, "error": plan_error or "plan non enregistré"}
 
     data = {
         "id": plan_id,
@@ -559,7 +628,14 @@ def propose_plan(user_id: str, goal: str) -> dict[str, Any]:
     }
     if prior_hint_txt:
         data["prior_hint"] = prior_hint_txt
-    return {"ok": True, "data": data}
+    out: dict[str, Any] = {
+        "ok": True,
+        "via": "action" if proposal else "regex",
+        "data": data,
+    }
+    if proposal:
+        out["proposal"] = proposal
+    return out
 
 
 def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:

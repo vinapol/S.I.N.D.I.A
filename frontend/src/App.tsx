@@ -1,14 +1,39 @@
+import { Component, type ReactNode } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog/ConfirmDialog";
+import { MondeProposalModal } from "./components/MondeProposalModal/MondeProposalModal";
 import { LoginScreen } from "./components/LoginScreen/LoginScreen";
 import { useAppController } from "./hooks/useAppController";
 import { useAuth } from "./hooks/useAuth";
 import { SindiaApp } from "./shell/SindiaApp";
 
-function AuthenticatedApp({ onLogout }: { onLogout: () => void }) {
+class ShellBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (this.state.failed) return null;
+    return this.props.children;
+  }
+}
+
+function AuthenticatedApp({
+  userId,
+  onLogout,
+}: {
+  userId: string;
+  onLogout: () => void;
+}) {
   const a = useAppController();
   return (
     <>
-      <SindiaApp a={a} onLogout={onLogout} />
+      <ShellBoundary>
+        <SindiaApp a={a} onLogout={onLogout} />
+      </ShellBoundary>
+      <MondeProposalModal userId={userId} />
       {a.actions.pending ? (
         <ConfirmDialog
           title={
@@ -46,5 +71,10 @@ export default function App() {
     );
   }
 
-  return <AuthenticatedApp onLogout={() => void auth.logout()} />;
+  return (
+    <AuthenticatedApp
+      userId={auth.state.user.user_id}
+      onLogout={() => void auth.logout()}
+    />
+  );
 }

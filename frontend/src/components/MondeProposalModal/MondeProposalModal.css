@@ -1,0 +1,94 @@
+.monde-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.monde-dialog {
+  width: min(440px, 94vw);
+  background: #0a0e0c;
+  color: var(--ink, #e7f0ea);
+  border: 1px solid color-mix(in srgb, var(--line, #2a3a32) 80%, transparent);
+  border-radius: 0.85rem;
+  padding: 1.1rem 1.15rem 1rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+}
+
+.monde-kicker {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #8aa);
+}
+
+.monde-dialog h2 {
+  margin: 0.2rem 0 0.35rem;
+  font-size: 1.15rem;
+}
+
+.monde-lead {
+  margin: 0 0 0.8rem;
+  font-size: 0.82rem;
+  color: var(--muted, #9ab);
+}
+
+.monde-dialog section h3 {
+  margin: 0.6rem 0 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.monde-dialog ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+}
+
+.monde-dialog li {
+  margin: 0.15rem 0;
+}
+
+.monde-error {
+  margin: 0.6rem 0 0;
+  color: #e07a7a;
+  font-size: 0.8rem;
+}
+
+.monde-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.monde-reject,
+.monde-accept {
+  border-radius: 0.55rem;
+  padding: 0.45rem 0.85rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.monde-reject {
+  background: transparent;
+  color: var(--ink, #e7f0ea);
+  border: 1px solid var(--line, #345);
+}
+
+.monde-accept {
+  background: #1f6b45;
+  color: #f3fff7;
+  border: 1px solid #1f6b45;
+}
+
+.monde-reject:disabled,
+.monde-accept:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

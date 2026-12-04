@@ -91,9 +91,12 @@ N'est pas impossible :
   produit pas `pingouin ∈ vole`. L'écriture de la négation, ou de
   l'appartenance à `oiseau`, est acceptée ;
 - un cycle ⊆. `A ⊆ B ⊆ A` reste accepté. Ce n'est plus une incohérence :
-  `equivalences` porte `{"sets": ["a", "b"]}`, soit A ≡ B. Une boucle
-  `A ⊆ A` est l'équivalence triviale à un seul ensemble. La clôture est
-  inchangée.
+  `equivalences` porte `{"sets": ["a", "b"]}`, soit A ≡ B. Les deux noms
+  restent des identifiants distincts (l'étoile du matin et Vénus). Après
+  la clôture, `apply_name_equivalence` recopie les faits de l'un sur
+  l'autre — appartenances, paires, négations — sans les fusionner. Une
+  boucle `A ⊆ A` est la classe triviale `["a"]` et ne recopie rien. Les
+  deux moteurs passent par cette étape dans `infer_all`.
 
 Les contradictions déjà en base continuent d'apparaître dans
 `inconsistencies` à la lecture (`membership_contradiction`,
@@ -134,38 +137,63 @@ assemble(..., extra={"lab": source})
 `symbolic`, `digital` et `physical` sont réservés. Neo4j reste un stockage
 du graphe, pas un second moteur.
 
-## Actions — version minimale
+## Préconditions numériques
+
+Un atome de précondition peut porter `cmp` : `eq`, `ne`, `gt`, `ge`, `lt`,
+`le`, ou `range` (bornes inclusives, `value` et `high`). Exemple : batterie
+`> 20`. `Monde.holds` l'évalue en Python. `holds_number_clingo` pose le même
+test dans un programme clingo (valeurs en millièmes). Les deux doivent
+répondre pareil (`tests/test_compare.py`).
+
+## Actions et file HITL
 
 `Action` porte un nom, des préconditions et des effets (`add` / `delete`)
-sur n'importe quel domaine. `imagine(monde, action)` :
+sur n'importe quel domaine. `imagine` reste pur : il ne persiste rien.
 
-- refuse si une précondition manque (`hitl: not_applicable`) ;
-- refuse si les effets créeraient une contradiction (`refused: true`) ;
-- sinon rend un successeur dont la partie symbolique est re-close par
-  `infer_all` ;
-- `written` est toujours faux. Rien n'est enfilé dans `world/ops.py`, rien
-  n'est écrit en base. Le HITL est le statut `pending`.
+`submit_action` (`world/monde_hitl.py`) appelle `imagine`. Si c'est
+possible, la proposition est `pending`. Sinon elle n'entre pas dans la file.
 
-Le planificateur regex (`world/plan.py`) et les opérateurs de slots
-(`world/ops.py`) restent en place. Ils ne consultent pas encore ce modèle.
+- `GET /world/monde/proposals` liste l'attente ;
+- `POST /world/monde/proposals` imagine et enfile ;
+- `POST /world/monde/proposals/{id}/accept` rejoue les effets symboliques
+  par `add_instance` / `add_subset` / `add_pair` / `add_negative` (et les
+  retraits correspondants). Le garde-fou de contradiction est rappelé sur
+  le graphe courant : s'il refuse, la proposition reste `pending` et rien
+  de nouveau n'est censé avoir été écrit (le pré-contrôle a lieu avant) ;
+- `POST .../reject` archive sans écriture.
+
+Le frontend interroge cette liste toutes les 4 secondes. S'il y a une
+proposition, un dialogue modal bloque l'écran (`MondeProposalModal`) :
+préconditions, effets, boutons Approuver et Refuser. On ne le ferme pas
+en cliquant à côté.
+
+Le planificateur (`propose_plan`) tente d'abord une `Action` via
+`action_for_goal` (seuils cpu / ram / batterie / mails, exploration de code)
+et `submit_action`. Si les préconditions ne tiennent pas, ou si le but ne
+se traduit pas, le scénario regex est enregistré comme avant. Rien n'est
+appliqué sans Approuver dans le popup.
+
+La file est la table `monde_proposals` (migration `0028`, aussi dans
+`schema.sql`, créée au premier usage). Sans Postgres, elle reste en
+mémoire : les tests hors-ligne passent, un redémarrage les oublie. Avec
+Postgres, une proposition `pending` survit au redémarrage et le popup la
+revoit.
 
 ## Ce qui reste
 
-- Indexer les atomes par le temps (`holds(F, t)`, `occurs(A, t)`) et le
-  faire porter par clingo, pas seulement par un successeur en mémoire.
-- Faire proposer au planificateur une `Action` au lieu d'un scénario regex,
-  et n'écrire qu'après acceptation HITL (file du même genre que `world/ops`).
-- Relier un vrai flux capteur au domaine `physical` (le projecteur est prêt,
-  la source ne l'est pas).
+- Indexer les atomes par le temps (`holds(F, t)`, `occurs(A, t)`).
+- Relier un vrai flux capteur au domaine `physical`.
 - Le horizon ASP (16 pas d'opérations, 25 pas de règles) suffit aux jeux de
-  tests. Un graphe plus profond devra peut-être un vrai point fixe, quitte
-  à s'éloigner de l'accumulation actuelle de la différence.
+  tests. Un graphe plus profond devra peut-être un vrai point fixe.
 
 ## Questions ouvertes
 
-- Une équivalence `A ≡ B` doit-elle être réécrite en un seul symbole, ou
-  rester deux noms liés ?
-- Les effets numériques (`cpu` passe de 90 à 95) ont une égalité exacte.
-  Faut-il des préconditions par seuil (`cpu > 90`) dans la version suivante ?
-- `assemble_live` relit les deux stockages à chaque appel. Faut-il un cache
-  d'instantané, ou le monde reste-t-il une vue pure ?
+- La recopie d'équivalence a lieu après la clôture. Faut-il relancer les
+  règles sur les noms copiés, au-delà de la recopie des conclusions déjà
+  obtenues ?
+- `assemble_live` relit les deux stockages à chaque appel. Le monde
+  reste-t-il une vue pure ?
+- Un slot approuvé dans le popup met à jour le cache `DigitalState` seulement
+  si le cache est déjà là. Faut-il une table durable pour ces décisions ?
+- `action_for_goal` ne couvre que cpu, ram, batterie, mail et code. Faut-il
+  l'étendre au reste des scénarios regex ?

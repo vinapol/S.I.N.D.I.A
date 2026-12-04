@@ -37,6 +37,42 @@ def test_three_cycle_is_one_equivalence_class():
     assert r["equivalences"] == [{"sets": ["a", "b", "c"]}]
 
 
+def test_equivalent_names_stay_distinct_and_share_facts():
+    """Étoile du matin ≡ Vénus : deux noms, les mêmes faits."""
+    r = infer_all(
+        subsets={("morning_star", "venus"), ("venus", "morning_star")},
+        instances={("morning_star", "planete")},
+        pairs={("orbite", "morning_star", "soleil")},
+    )
+    assert ("morning_star", "venus") in r["subsets"]
+    assert ("venus", "morning_star") in r["subsets"]
+    assert ("morning_star", "planete") in r["instances"]
+    assert ("venus", "planete") in r["instances"]
+    assert ("orbite", "morning_star", "soleil") in r["pairs"]
+    assert ("orbite", "venus", "soleil") in r["pairs"]
+    assert r["equivalences"] == [{"sets": ["morning_star", "venus"]}]
+    assert r["inconsistencies"] == []
+
+
+def test_equivalent_negative_blocks_both_names():
+    r = infer_all(
+        subsets={("morning_star", "venus"), ("venus", "morning_star")},
+        instances={("morning_star", "planete")},
+        negatives={("not_instance", "venus", "planete")},
+    )
+    assert ("morning_star", "planete") not in r["instances"]
+    assert ("venus", "planete") not in r["instances"]
+    assert ("venus", "planete") in r["neg_instances"]
+    assert ("morning_star", "planete") in r["neg_instances"]
+    kinds = {
+        (i["element"], i["set"])
+        for i in r["inconsistencies"]
+        if i["kind"] == "membership_contradiction"
+    }
+    assert ("morning_star", "planete") in kinds
+    assert ("venus", "planete") in kinds
+
+
 def test_self_subset_is_a_trivial_equivalence():
     r = infer_all(subsets={("a", "a")}, instances=set())
     assert r["inconsistencies"] == []
