@@ -951,6 +951,98 @@ def _shrink_vision_jpeg(image: bytes, *, max_side: int = 512) -> bytes:
         return image
 
 
+def _is_number_seq(data: list) -> bool:
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in data)
+
+
+def _bare_detection(box: list[float], instance: int) -> dict:
+    return {
+        "label": "objet",
+        "parent": "chose",
+        "score": 0.55,
+        "box": box,
+        "instance": instance,
+    }
+
+
+def _labels_from_bbox_payload(content: str) -> list[dict] | None:
+    """Réponses moondream qui sont surtout une ou plusieurs bbox.
+
+    None = ce n'est pas une réponse bbox (laisser le parse JSON objet / texte).
+    Liste vide = bbox reconnue mais inutilisable.
+    """
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+
+    if isinstance(data, dict):
+        return None
+
+    if isinstance(data, list):
+        if _is_number_seq(data) and len(data) >= 4:
+            box = _coerce_box(data[:4])
+            return [_bare_detection(box, 1)] if box else []
+        if data and all(isinstance(x, (list, tuple)) for x in data):
+            out: list[dict] = []
+            for row in data[:8]:
+                box = _coerce_box(row)
+                if box:
+                    out.append(_bare_detection(box, len(out) + 1))
+            return out
+        if data and all(isinstance(x, dict) for x in data):
+            labels = _normalize_labels(data, default_score=0.66)
+            return labels if labels else None
+        return None
+
+    if re.fullmatch(r"\[\s*[\d.,\s\-]+\s*\]", text):
+        nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", text)]
+        if len(nums) < 4:
+            return []
+        if len(nums) == 4:
+            box = _coerce_box(nums)
+            return [_bare_detection(box, 1)] if box else []
+        out = []
+        for i in range(0, len(nums) - 3, 4):
+            box = _coerce_box(nums[i : i + 4])
+            if box:
+                out.append(_bare_detection(box, len(out) + 1))
+            if len(out) >= 6:
+                break
+        return out
+
+    found = list(
+        re.finditer(
+            r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]",
+            text,
+        )
+    )
+    if not found:
+        return None
+    boxes: list[tuple[int, int, list[float]]] = []
+    for match in found:
+        box = _coerce_box([float(match.group(i)) for i in range(1, 5)])
+        if box:
+            boxes.append((match.start(), match.end(), box))
+    if not boxes:
+        return None
+    if len(boxes) == 1:
+        start, end, box = boxes[0]
+        around = f"{text[:start]} {text[end:]}".strip()
+        from_text = _labels_from_text_blob(around, score=0.6) if around else []
+        if from_text:
+            from_text[0]["box"] = box
+            return from_text[:1]
+        return [_bare_detection(box, 1)]
+    return [_bare_detection(box, i + 1) for i, (_s, _e, box) in enumerate(boxes[:6])]
+
+
 def _labels_from_ollama(
     image: bytes,
     *,
@@ -1059,9 +1151,12 @@ def _labels_from_ollama(
     if not content:
         return [], [], last_err or "ollama réponse vide"
 
-    # Ignorer les réponses bbox pures du type "[0.39, 0.3, 0.64, 0.6]"
-    if re.fullmatch(r"\[\s*[\d.,\s]+\s*\]", content or ""):
-        return [], [], f"bbox seule ({content})"
+    # Moondream renvoie parfois seulement "[x1, y1, x2, y2]" (ou une liste).
+    bare = _labels_from_bbox_payload(content)
+    if bare is not None:
+        if bare:
+            return bare, [], None
+        return [], [], f"bbox illisible ({content[:160]})"
 
     spatial: list[dict] = []
     parsed = _extract_json_obj(content)
@@ -1322,6 +1417,22 @@ def _propose_symbolic(
     return candidates, asserts
 
 
+def _stable_objet_id(
+    track_id: str | None,
+    obs_id: str | None,
+    tracks: dict,
+) -> str:
+    """Même objet d'une photo à l'autre pour un track déjà connu."""
+    tid = (track_id or "").strip()
+    if tid:
+        existing = str((tracks.get(tid) or {}).get("objet_id") or "").strip()
+        if existing and existing.lower() != "none":
+            return existing
+        suffix = re.sub(r"[^a-zA-Z0-9]", "", tid)[:12] or (obs_id or uuid4().hex)[:8]
+        return f"objet_{suffix}"
+    return f"objet_{(obs_id or uuid4().hex)[:8]}"
+
+
 def analyze_image(
     user_id: str = DEFAULT_USER_ID,
     *,
@@ -1363,7 +1474,13 @@ def analyze_image(
 
     candidates: list[dict] = []
     asserts: list[dict] = []
-    objet_id = f"objet_{(obs_id or uuid4().hex)[:8]}"
+    st = _load_state()
+    tracks = dict(st.get("tracks") or {})
+    objet_id = _stable_objet_id(
+        str(track_id) if track_id else None,
+        str(obs_id) if obs_id else None,
+        tracks,
+    )
     media_ref = str((obs or {}).get("media_uri") or media_uri or fname)
     _assign_objet_ids(labels, objet_id=objet_id)
     if propose:
@@ -1377,7 +1494,6 @@ def analyze_image(
         )
 
     recognitions: list[dict] = []
-    st = _load_state()
     if obs_id and obs:
         for o in st.get("observations") or []:
             if o.get("id") == obs_id:
@@ -1391,7 +1507,6 @@ def analyze_image(
                     o["path"] = img_path
                 break
 
-    tracks = dict(st.get("tracks") or {})
     now = _now()
     for lab in labels:
         elem = str(lab.get("objet_id") or objet_id)
@@ -1418,6 +1533,28 @@ def analyze_image(
                 }
             )
             tracks[tid] = t
+
+    if track_id:
+        top = labels[0] if labels else None
+        parent = dict(tracks.get(track_id) or {"track_id": track_id, "user_id": uid})
+        parent.update(
+            {
+                "user_id": uid,
+                "objet_id": objet_id,
+                "last_obs_id": obs_id,
+                "last_seen": now,
+                "active": True,
+            }
+        )
+        if top:
+            lab = str(top.get("label") or "").strip()
+            prev = str(parent.get("label") or "").strip()
+            # Un cadre sans nom (« objet ») ne remplace pas un vrai label.
+            if lab and lab != "scene" and (lab != "objet" or not prev or prev == "objet"):
+                parent["label"] = lab
+                parent["score"] = top.get("score")
+                parent["box"] = top.get("box")
+        tracks[track_id] = parent
 
     if propose:
         recs = list(st.get("recognitions") or [])
@@ -1472,6 +1609,47 @@ def analyze_image(
     if not vision_ok and not out.get("error"):
         out["error"] = warning or f"vision mode={mode} sans labels"
     return out
+
+
+def detect_frame(
+    user_id: str,
+    data: bytes,
+    *,
+    session_key: str | None = None,
+) -> dict[str, Any]:
+    """Inférence mémoire pour le flux live. N'écrit ni JPEG ni graphe.
+
+    Le stub « nom de fichier → bureau » est écarté : un suivi live ne doit
+    pas inventer des objets quand aucun détecteur n'a répondu.
+    """
+    del user_id
+    if not data:
+        return {"ok": False, "labels": [], "mode": "empty", "warning": "frame vide", "spatial": []}
+    labels, spatial, mode, warning = _infer_labels(
+        data,
+        filename="stream.jpg",
+        mime="image/jpeg",
+        priors=None,
+        session_key=session_key,
+    )
+    if mode == "stub":
+        return {
+            "ok": False,
+            "labels": [],
+            "spatial": [],
+            "mode": "stub",
+            "warning": warning
+            or "aucun détecteur — le flux live n'invente pas de labels",
+        }
+    if labels and mode not in {"yolo", "yolo+deepsort"}:
+        labels = _ensure_overlay_boxes(labels)
+    return {
+        "ok": bool(labels) and mode not in {"error", "empty"},
+        "labels": labels,
+        "spatial": spatial,
+        "mode": mode,
+        "warning": warning,
+    }
 
 
 def commit_observation(

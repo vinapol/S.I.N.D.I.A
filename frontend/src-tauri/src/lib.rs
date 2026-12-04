@@ -59,17 +59,46 @@ fn sindia_delete_mesh(id: String) -> Result<MeshMeta, String> {
     delete_mesh(id)
 }
 
-/// Sur Linux/WebKitGTK, getUserMedia est refusé tant qu'on n'accepte pas
-/// explicitement les PermissionRequest média.
+/// Sur Linux/WebKitGTK, getUserMedia échoue si le media stream n'est pas
+/// activé dans les réglages, et si la PermissionRequest n'est pas traitée.
+/// On n'accorde que la caméra et le micro — pas l'écran, pas la géoloc.
 #[cfg(target_os = "linux")]
 fn allow_webview_media(window: &tauri::WebviewWindow) {
-    let _ = window.with_webview(|webview| {
-        use webkit2gtk::{PermissionRequestExt, WebViewExt};
-        webview.inner().connect_permission_request(|_wv, request| {
-            request.allow();
+    use glib::prelude::Cast;
+    use webkit2gtk::{
+        PermissionRequestExt, SettingsExt, UserMediaPermissionRequestExt, WebViewExt,
+    };
+
+    let result = window.with_webview(|webview| {
+        let wv = webview.inner();
+        if let Some(settings) = WebViewExt::settings(wv) {
+            settings.set_enable_media(true);
+            settings.set_enable_media_stream(true);
+            settings.set_enable_mediasource(true);
+            settings.set_enable_webaudio(true);
+            settings.set_enable_webrtc(true);
+            settings.set_enable_webgl(true);
+            settings.set_media_playback_allows_inline(true);
+            settings.set_media_playback_requires_user_gesture(false);
+        }
+        wv.connect_permission_request(|_wv, request| {
+            let allow = request
+                .dynamic_cast_ref::<webkit2gtk::UserMediaPermissionRequest>()
+                .is_some_and(|media| {
+                    let capture = media.is_for_video_device() || media.is_for_audio_device();
+                    capture && !media.is_for_display_device()
+                });
+            if allow {
+                request.allow();
+            } else {
+                request.deny();
+            }
             true
         });
     });
+    if let Err(err) = result {
+        eprintln!("[sindia] accès caméra WebKit non branché: {err}");
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

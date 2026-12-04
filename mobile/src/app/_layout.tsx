@@ -50,7 +50,11 @@ export default function Layout() {
           options={{ title: 'Live', drawerLabel: 'Live (caméra + voix)' }}
         />
         <Drawer.Screen name="chat" options={{ title: 'Chat texte', drawerLabel: 'Chat texte' }} />
-        <Drawer.Screen name="vision" options={{ title: 'Vision', drawerLabel: 'Vision (manuel)' }} />
+        <Drawer.Screen name="vision" options={{ title: 'Vision', drawerLabel: 'Vision (photo)' }} />
+        <Drawer.Screen
+          name="vision-live"
+          options={{ title: 'Suivi live', drawerLabel: 'Suivi live (prototype)' }}
+        />
         <Drawer.Screen name="memory" options={{ title: 'Mémoire', drawerLabel: 'Mémoire' }} />
         <Drawer.Screen name="causalite" options={{ title: 'Causalité', drawerLabel: 'Causalité' }} />
         <Drawer.Screen name="system" options={{ title: 'Système', drawerLabel: 'Système' }} />
