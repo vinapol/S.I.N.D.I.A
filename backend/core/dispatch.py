@@ -212,7 +212,14 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
         # web_search : toujours planifier depuis le résultat search (multi-URL)
         plan_task = task if task == "web_search" else current_task
         plan_res = result if task == "web_search" else current_result
-        candidates = plan_next(plan_task, plan_res)
+        # Contexte multi-instructions (facture) : flags du message initial
+        # + ceux propagés par l'étape courante (auto_send_to après finalize).
+        chain_args = dict(args or {})
+        if isinstance(current_result, dict):
+            for k in ("auto_finalize", "auto_send_to", "to"):
+                if current_result.get(k) and not chain_args.get(k):
+                    chain_args[k] = current_result[k]
+        candidates = plan_next(plan_task, plan_res, args=chain_args)
         step = next(
             (
                 s
@@ -235,6 +242,25 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
         seen.add((step["task"], json.dumps(step.get("args") or {}, sort_keys=True)))
 
         entry: dict = {"tool": step["task"], "ok": bool(res.get("ok"))}
+        if step["task"] in {
+            "finalize_invoice_draft",
+            "send_invoice",
+            "generate_invoice_pdf",
+        }:
+            if isinstance(res, dict):
+                if res.get("invoice_number"):
+                    entry["invoice_number"] = res["invoice_number"]
+                if res.get("to"):
+                    entry["to"] = res["to"]
+                if res.get("media_uri"):
+                    entry["media_uri"] = res["media_uri"]
+                if res.get("pending_send_invoice") or res.get("hitl_pending"):
+                    entry["hitl_pending"] = True
+                # propager auto_send_to pour l'étape suivante
+                if sargs.get("auto_send_to") and not res.get("auto_send_to"):
+                    res = {**res, "auto_send_to": sargs["auto_send_to"]}
+                if sargs.get("to") and not res.get("to") and step["task"] != "send_invoice":
+                    res = {**res, "to": sargs["to"]}
         data = res.get("data") or []
         if step["task"] == "read_page":
             # Le texte lu doit remonter à la narration (snippets sinon trop maigres)
@@ -338,7 +364,7 @@ def _graph_context(user_id: str, message: str) -> list[dict]:
     try:
         from world.graph_prior import recall_lines
 
-        rows = recall_lines(user_id, message, limit=8)
+        rows = recall_lines(user_id, message, limit=12)
         out: list[dict] = []
         for r in rows:
             content = str(r.get("content") or "").strip()
@@ -903,6 +929,16 @@ def dispatch(
             "deterministic": True,
         }
 
+    # Roadmap technique plan-world-model (pas les plans HITL)
+    if intent == "WORLD_MODEL_PLAN":
+        from world.world_status import format_world_model_plan
+
+        return {
+            "ok": True,
+            "reply": format_world_model_plan(user_id),
+            "deterministic": True,
+        }
+
     # Tickets Texer assignés (MCP list_tasks)
     if intent == "MY_TICKETS":
         from world.texer_tasks import format_my_texer_tasks
@@ -956,6 +992,26 @@ def dispatch(
     args = decision["args"] or {}
 
     if task is None:
+        # Offre Codeur.com → analyse Texer + brouillon (graphe prioritaire)
+        try:
+            from world.codeur_offer import analyze_and_reply_codeur
+
+            codeur = analyze_and_reply_codeur(message, user_id=user_id)
+            if codeur and codeur.get("reply"):
+                return codeur
+        except Exception:
+            pass
+
+        # Offre collée + « écris une réponse » → LLM traducteur ancré sur le graphe
+        try:
+            from world.offer_reply import compose_offer_reply
+
+            offer = compose_offer_reply(message, user_id=user_id)
+            if offer and offer.get("reply"):
+                return offer
+        except Exception:
+            pass
+
         memory_facts: list[dict] = []
         try:
             hit = recall_memory(user_id=user_id, query=message)
@@ -964,7 +1020,19 @@ def dispatch(
         except Exception:
             memory_facts = []
 
+        # Graphe d'abord (recall + parcours profil construit/porte_sur/…)
         memory_facts = _graph_context(user_id, message) + memory_facts
+        try:
+            from world.graph_prior import walk_profile_for_message
+
+            for row in walk_profile_for_message(user_id, message, limit=8):
+                c = (row.get("content") or "").strip()
+                if c:
+                    memory_facts.insert(
+                        0, {**row, "content": c, "source": "graphe"}
+                    )
+        except Exception:
+            pass
         try:
             from world.state import context_lines_for_recall
 
@@ -998,15 +1066,17 @@ def dispatch(
                 memory_facts.append(
                     {
                         "content": f"(déclencheur appris : l'outil {tool} est "
-                        "autorisé pour ce genre de sujet)"
+                        "autorisé pour ce genre de sujet)",
+                        "source": "graphe",
                     }
                 )
 
+        # chitchat filtre déjà les faits SQL non ancrés
         return chitchat(
             message,
             user_id=user_id,
             history=history,
-            memory_facts=memory_facts[:8],
+            memory_facts=memory_facts[:16],
         )
 
     return _run_tool(task, args, message)

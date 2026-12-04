@@ -11,11 +11,15 @@ def test_compose_daily_text():
         self_improve="Valider les relation_candidates pending (dont veille)",
         veille_seeds=10,
         open_plans=5,
+        hitl_created=2,
     )
     assert "3 objectifs" in t
     assert "Auto-amélioration" in t
     assert "10 pages" in t
-    assert "5 plans" in t
+    assert "2 plans HITL" in t
+
+    t0 = br.compose_daily_text(goals=["a"], hitl_created=0)
+    assert "Aucun plan HITL" in t0
 
 
 def test_announce_dedup(monkeypatch, tmp_path):
@@ -47,7 +51,8 @@ def test_chitchat_injects_briefing(monkeypatch, tmp_path):
 
     from input.chitchat import _build_messages
 
-    msgs = _build_messages("salut", "moise", [], None)
+    # « salut » = social → skip briefing ; message neutre pour injecter
+    msgs = _build_messages("où en est le pack du jour ?", "moise", [], None)
     sys_blobs = " ".join(m["content"] for m in msgs if m["role"] == "system")
     assert "Pack du jour" in sys_blobs
 

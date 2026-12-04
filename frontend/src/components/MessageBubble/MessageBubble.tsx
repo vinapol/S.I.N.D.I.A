@@ -8,6 +8,10 @@ import {
 import { writeLocalFile } from "../../api/files";
 import type { Msg } from "../../types/chat";
 import {
+  HitlDocCard,
+  parseHitlDocPayload,
+} from "../HitlDocCard/HitlDocCard";
+import {
   artifactIdForFence,
   docLabel,
   isCodeLang,
@@ -22,6 +26,8 @@ type Props = {
   onOpenMailWorkspace?: (artifactId: string) => void;
   /** Racine projet code actif → chemins relatifs d’écriture. */
   projectRoot?: string | null;
+  /** Refresh bibliothèque docs après approbation HITL. */
+  onDocumentsChanged?: () => void;
 };
 
 /**
@@ -32,9 +38,31 @@ function isDocumentText(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
 
-  // Confirmations mémoire / assertions → bulle texte, pas panneau « Créer le fichier »
+  // Confirmations / dialogue oral → bulle texte, pas panneau « Créer le fichier »
   if (
     /^(C['’]est noté|Je le savais déjà|R[eè]gle enregistrée|Noté\b)/i.test(t)
+  ) {
+    return false;
+  }
+  // Analyse / brouillon réponse — panneau chat, pas artefact fichier
+  if (/^—\s*Analyse\s*—/m.test(t) || /Brouillon réponse/i.test(t)) {
+    return false;
+  }
+  // Statut journée / LinkedIn — dialogue opérationnel
+  if (/Objectifs du jour|DAY_STATUS|LinkedIn bloque/i.test(t)) {
+    return false;
+  }
+  // Offre / signature persona — corps de message, pas DocPanel
+  if (/Je suis Jean-Sébastien|Cordialement,/i.test(t)) {
+    return false;
+  }
+  // Réponses chat (analyse, refus, chitchat) — jamais un artefact fichier
+  if (
+    /^(Je suis S\.?I\.?N\.?D\.?I\.?A|Ouais[, ]|Oklahoma|Pour (?:l['’]instant|analyser)|Je (?:n['’]ai pas|peux|vais|ne (?:peux|peux pas)))/i.test(
+      t,
+    ) ||
+    /\bassistant de traduction\b/i.test(t) ||
+    /\bprofil LinkedIn\b/i.test(t)
   ) {
     return false;
   }
@@ -387,6 +415,7 @@ export function MessageBubble({
   pending,
   onOpenMailWorkspace,
   projectRoot,
+  onDocumentsChanged,
 }: Props) {
   const parts = useMemo(() => splitCodeFences(msg.text), [msg.text]);
   const hasFence = parts.some((p) => p.kind === "fence");
@@ -437,6 +466,18 @@ export function MessageBubble({
           }
           const thisFence = fenceIndex;
           fenceIndex += 1;
+          if ((p.lang || "").toLowerCase() === "hitl-doc") {
+            const hitl = parseHitlDocPayload(p.body);
+            if (hitl) {
+              return (
+                <HitlDocCard
+                  key={i}
+                  payload={hitl}
+                  onDone={onDocumentsChanged}
+                />
+              );
+            }
+          }
           if (isCodeLang(p.lang)) {
             return (
               <CodeBlock

@@ -56,16 +56,21 @@
 .parts-page-body {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
   padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
+  gap: 10px;
 }
 
 .parts-page-body .p3d {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 220px;
+  height: auto;
+}
+
+.parts-page-body .phys-sandbox {
+  flex: 0 0 auto;
 }
 
 .parts-page-body .p3d-body {

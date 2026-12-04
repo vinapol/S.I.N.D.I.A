@@ -199,21 +199,40 @@ def propose_mail_hitl(
     to: str,
     subject: str,
     body: str,
+    attachment: str | None = None,
+    invoice_number: str | None = None,
 ) -> dict[str, Any]:
-    """Plan HITL mail — steps compatibles ``world.plan._execute_accepted_steps``."""
+    """Plan HITL mail — steps compatibles ``world.plan._execute_accepted_steps``.
+
+    ``attachment`` / ``invoice_number`` : facture → accept rejoue ``send_invoice``.
+    """
     from db import get_connection
 
-    goal = f"[HITL mail] Envoyer à {to} — {(subject or '(sans objet)')[:80]}"
+    inv = (invoice_number or "").strip()
+    att = (attachment or "").strip()
+    goal = (
+        f"[HITL mail] Envoyer {inv} à {to}"
+        if inv
+        else f"[HITL mail] Envoyer à {to} — {(subject or '(sans objet)')[:80]}"
+    )
+    action: dict[str, Any] = {
+        "type": "mail_send",
+        "to": to,
+        "subject": subject,
+        "body": body,
+    }
+    if att:
+        action["attachment"] = att
+    if inv:
+        action["invoice_number"] = inv
+        action["pending_send_invoice"] = True
     steps = [
         {
             "kind": "hitl_mail_send",
-            "label": f"Approuver envoi à {to}",
-            "action": {
-                "type": "mail_send",
-                "to": to,
-                "subject": subject,
-                "body": body,
-            },
+            "label": (
+                f"Approuver envoi {inv} à {to}" if inv else f"Approuver envoi à {to}"
+            ),
+            "action": action,
         }
     ]
     # Dédup même goal
@@ -222,11 +241,35 @@ def propose_mail_hitl(
 
         existing = ensure_world_plan(user_id, goal=goal[:500])
         if existing.get("deduplique"):
+            data = existing.get("data") if isinstance(existing.get("data"), dict) else {}
+            plan_id = (data or {}).get("id") or existing.get("id")
+            # Re-patch steps (PJ / n° facture peuvent manquer sur un vieux plan)
+            if plan_id:
+                conn = get_connection()
+                try:
+                    conn.execute(
+                        """
+                        UPDATE world_plans
+                        SET steps = %s::jsonb, source = 'hitl_mail:v1', scenario = 'mail'
+                        WHERE id = %s::uuid
+                        """,
+                        (json.dumps(steps, ensure_ascii=False), str(plan_id)),
+                    )
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                finally:
+                    conn.close()
             return {
                 "ok": True,
                 "hitl_pending": True,
                 "deduplique": True,
                 "sent": False,
+                "plan_id": str(plan_id) if plan_id else None,
+                "invoice_number": inv or None,
+                "attachment": att or None,
+                "pending_send_invoice": bool(inv),
+                "to": to,
                 "plan": existing,
                 "reply": f"Plan HITL mail déjà en attente : {goal[:120]}",
             }
@@ -253,9 +296,15 @@ def propose_mail_hitl(
                 "hitl_pending": True,
                 "sent": False,
                 "plan_id": str(plan_id),
+                "invoice_number": inv or None,
+                "attachment": att or None,
+                "pending_send_invoice": bool(inv),
+                "to": to,
                 "plan": existing,
                 "reply": (
-                    f"HITL mail : envoi à {to} en attente "
+                    f"HITL mail : envoi"
+                    + (f" {inv}" if inv else "")
+                    + f" à {to} en attente "
                     f"(Suivi → Plans). Pas d'envoi effectué."
                 ),
             }
@@ -285,8 +334,14 @@ def propose_mail_hitl(
         "hitl_pending": True,
         "sent": False,
         "plan_id": plan_id,
+        "invoice_number": inv or None,
+        "attachment": att or None,
+        "pending_send_invoice": bool(inv),
+        "to": to,
         "reply": (
-            f"HITL mail : envoi à {to} en attente "
+            f"HITL mail : envoi"
+            + (f" {inv}" if inv else "")
+            + f" à {to} en attente "
             f"(Suivi → Plans). Pas d'envoi effectué."
         ),
     }

@@ -33,6 +33,8 @@ backend/**/auth_secret.txt
 *.key
 
 # État runtime / volumes locaux
+# (sans slash final : couvre aussi le symlink backend/data → …/sindia-data)
+backend/data
 backend/data/
 backend/media/
 backend/snippets/
@@ -43,6 +45,15 @@ media/
 # Digests / briefing state si hors data/
 backend/world/*_state.json
 backend/**/digest_state.json
+
+# Outils tiers lourds (Real-ESRGAN : binaire + modèles), à télécharger localement
+frontend/design/avatar/.upscale-tools/
+
+# Poids modèles ML (YOLO, etc.) — ne pas versionner
+*.pt
+*.pth
+*.onnx
+backend/yolov8*.pt
 
 # MCP : config locale (chemins / tokens machine)
 backend/mcp_servers.json
@@ -66,8 +77,23 @@ logs/
 *.pid
 /tmp/sindia-*.lock
 
-# Mobile (Expo/React Native) — hors dépôt public
-mobile/
+# Mobile (Expo/React Native) — l'app est publique ; on ignore seulement le local/généré
+# (mobile/.gitignore couvre déjà l'essentiel, ces règles sont une double sécurité)
+.expo/
+.expo-shared/
+web-build/
+.metro-health-check*
+mobile/expo-env.d.ts
+/mobile/ios/
+/mobile/android/
+mobile/.backup-*/
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+npm-debug.*
+yarn-debug.*
+yarn-error.*
 
 # Tool requests HITL (contenu généré ; garder structure)
 tool_requests/fulfilled/*

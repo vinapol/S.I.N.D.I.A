@@ -186,6 +186,22 @@ def after_perception_tick(
     except Exception as exc:
         events_out = {"ok": False, "error": str(exc)}
 
+    # Learn transitions depuis delta_slots (sans bypass graphe / DigitalState)
+    learn_out: list[dict[str, Any]] = []
+    try:
+        from causality.learn import observation_transitions
+
+        for row in refreshed:
+            if row.get("skipped"):
+                continue
+            uid = str(row.get("user_id") or "").strip()
+            changed = list(row.get("changed") or [])
+            if not uid or not changed:
+                continue
+            learn_out.append(observation_transitions(uid, changed, now=now))
+    except Exception as exc:
+        learn_out.append({"ok": False, "error": str(exc)})
+
     return {
         "ok": True,
         "skipped": False,
@@ -193,6 +209,7 @@ def after_perception_tick(
         "refreshed": refreshed,
         "purged_snapshots": purged,
         "event_rules": events_out,
+        "learn_transitions": learn_out,
     }
 
 

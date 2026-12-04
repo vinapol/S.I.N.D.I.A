@@ -65,6 +65,35 @@ def _is_noise_symbol(sym: str) -> bool:
     return False
 
 
+# Ancres profil / marque → symbole graphe (parcours, pas catalogue figé)
+_SEED_ALIASES: dict[str, str] = {
+    "techer": "jean_sebastien_techer",
+    "jean_sebastien": "jean_sebastien_techer",
+    "jean_sebastien_techer": "jean_sebastien_techer",
+    "jst6": "jean_sebastien_techer",
+    "moise": "moise",
+}
+
+# Relations portfolio à parcourir depuis une personne / un projet
+_PROFILE_RELS = frozenset(
+    {
+        "construit",
+        "maitrise",
+        "utilise",
+        "porte_sur",
+        "travaille_pour",
+        "travaille_avec",
+        "appartient_a",
+        "client_de",
+        "role_chez",
+        "marque_de",
+        "sert_a",
+        "a_pour_trait",
+        "ecrit_avec_ton",
+    }
+)
+
+
 def _tokens(text: str) -> set[str]:
     toks = {norm_symbol(w) for w in re.split(r"\W+", text or "")}
     toks.discard("")
@@ -72,8 +101,164 @@ def _tokens(text: str) -> set[str]:
     return {t for t in toks if len(t) >= 3 or t in {"eu", "uk", "us"}}
 
 
+def _expand_tokens(tokens: set[str]) -> set[str]:
+    """Ajoute alias profil + thèmes d'offre détectés dans le message."""
+    out = set(tokens)
+    for t in list(tokens):
+        if t in _SEED_ALIASES:
+            out.add(_SEED_ALIASES[t])
+    # Composés multi-mots déjà normalisés (jean_sebastien_techer)
+    joined = "_".join(sorted(tokens))
+    if "techer" in tokens or ("jean" in tokens and "sebastien" in tokens):
+        out.add("jean_sebastien_techer")
+    if "jst6" in tokens:
+        out.add("jean_sebastien_techer")
+        out.add("jst6")
+    _ = joined  # reserved for future compound heuristics
+    return out
+
+
 def _hit(row: tuple | list, tokens: set[str]) -> bool:
     return any(norm_symbol(str(s)) in tokens for s in row if s)
+
+
+def resolve_profile_seeds(message: str, g: dict[str, Any]) -> list[str]:
+    """Ancres personne/org présentes dans le message et dans le graphe."""
+    tokens = _expand_tokens(_tokens(message))
+    symbols: set[str] = set()
+    for rel, left, right in g.get("pairs") or set():
+        symbols.add(norm_symbol(left))
+        symbols.add(norm_symbol(right))
+    for el, _s in g.get("instances") or set():
+        symbols.add(norm_symbol(el))
+
+    seeds: list[str] = []
+    seen: set[str] = set()
+
+    def add(sym: str) -> None:
+        s = norm_symbol(sym)
+        if not s or s in seen or s not in symbols:
+            return
+        seen.add(s)
+        seeds.append(s)
+
+    for t in tokens:
+        if t in _SEED_ALIASES:
+            add(_SEED_ALIASES[t])
+        add(t)
+        # Sous-chaîne : « techer » dans jean_sebastien_techer
+        if len(t) >= 4:
+            for sym in symbols:
+                if t in sym or sym in t:
+                    add(sym)
+    return seeds
+
+
+def walk_profile_for_message(
+    user_id: str,
+    message: str,
+    *,
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    """Parcourt le sous-graphe profil (construit / porte_sur / maitrise…).
+
+    Aucun blurb catalogue : uniquement des faits dérivés des pairs du graphe,
+    scorés par chevauchement avec les thèmes détectés dans le message.
+    """
+    try:
+        g = get_graph(user_id)
+    except Exception:
+        return []
+
+    seeds = resolve_profile_seeds(message, g)
+    if not seeds:
+        return []
+
+    try:
+        from world.portfolio_graph import themes_from_text
+
+        want_themes = {norm_symbol(t) for t in themes_from_text(message)}
+    except Exception:
+        want_themes = set()
+
+    pairs = list(g.get("pairs") or set())
+    by_left: dict[str, list[tuple[str, str]]] = {}
+    by_right: dict[str, list[tuple[str, str]]] = {}
+    for rel, left, right in pairs:
+        if rel not in _PROFILE_RELS:
+            continue
+        ln, rn = norm_symbol(left), norm_symbol(right)
+        by_left.setdefault(ln, []).append((rel, rn))
+        by_right.setdefault(rn, []).append((rel, ln))
+
+    # BFS 2 hops depuis les graines
+    frontier = list(seeds)
+    visited = set(seeds)
+    edges: list[tuple[str, str, str, int]] = []  # rel, left, right, score
+
+    for depth in range(2):
+        nxt: list[str] = []
+        for node in frontier:
+            for rel, other in by_left.get(node, []):
+                score = 3 if rel == "construit" else 2 if rel in {"porte_sur", "maitrise"} else 1
+                if rel == "porte_sur" and other in want_themes:
+                    score += 5
+                if other in want_themes:
+                    score += 2
+                edges.append((rel, node, other, score))
+                if other not in visited:
+                    visited.add(other)
+                    nxt.append(other)
+            # remonter client_de / marque seulement au 1er hop
+            if depth == 0:
+                for rel, other in by_right.get(node, []):
+                    if rel not in {"travaille_avec", "marque_de", "sert_a"}:
+                        continue
+                    edges.append((rel, other, node, 1))
+                    if other not in visited:
+                        visited.add(other)
+                        nxt.append(other)
+        frontier = nxt
+
+    # Bonus : projets seedés qui touchent les thèmes voulus via porte_sur
+    project_scores: dict[str, int] = {}
+    for rel, left, right, score in edges:
+        if rel == "construit":
+            project_scores[right] = project_scores.get(right, 0) + score
+        if rel == "porte_sur" and right in want_themes:
+            project_scores[left] = project_scores.get(left, 0) + score
+
+    # Ordonner : projets matchés d'abord, puis autres arcs
+    def edge_key(e: tuple[str, str, str, int]) -> tuple:
+        rel, left, right, score = e
+        proj_boost = 0
+        if rel == "construit":
+            proj_boost = project_scores.get(right, 0)
+        elif left in project_scores:
+            proj_boost = project_scores.get(left, 0)
+        return (-(score + proj_boost), rel, left, right)
+
+    edges.sort(key=edge_key)
+
+    lines: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for rel, left, right, score in edges:
+        content = f"{left} —{rel}→ {right} (vérifié par le graphe)"
+        key = content.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        lines.append(
+            {
+                "content": content,
+                "source": "graphe",
+                "provenance": "walk_profile",
+                "score": float(score),
+            }
+        )
+        if len(lines) >= limit:
+            break
+    return lines
 
 
 def recall_lines(
@@ -83,7 +268,7 @@ def recall_lines(
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     """Lignes injectables recall / chitchat, ordonnées par pertinence."""
-    tokens = _tokens(message)
+    tokens = _expand_tokens(_tokens(message))
     if not tokens:
         return []
     try:
@@ -107,6 +292,10 @@ def recall_lines(
                 "rank": rank,
             }
         )
+
+    # 0. Parcours profil si ancre personne / offre détectée
+    for row in walk_profile_for_message(user_id, message, limit=max(4, limit // 2)):
+        add(row["content"], rank=0, provenance="walk_profile")
 
     # 1. Pairs nommées (capitale_de, joue_de, …)
     for rel, left, right in sorted(g.get("pairs") or set()):

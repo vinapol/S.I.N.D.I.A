@@ -205,18 +205,23 @@ def test_assert_negative_db():
 
 def test_assert_negative_not_subset_db():
     uid = _uid()
-    # baleine ⊆ poisson posé puis nié → le graphe dérivé ne doit plus le dire
+    # baleine ⊆ poisson posé puis nié : contradiction, l'écriture est refusée
+    # (décision PR #2) et le graphe dérivé garde ⊆ tel quel. Une négation sans
+    # contradiction reste acceptée (voir test_assert_negative_*).
     from tools.inference_tools import assert_subset
     assert_subset(uid, "baleine", "poisson")
     r = assert_negative(uid, "not_subset", "baleine", "poisson")
+    assert r["ok"] is False and r.get("refused")
+    assert r["contradictions"][0]["kind"] == "subset_contradiction"
+    r = assert_negative(uid, "not_subset", "baleine", "requin")
     assert r["ok"]
 
     from tools.inference_tools import derive_graph
     d = derive_graph(uid, cap=50, new_only=False)
     assert d["ok"]
-    assert ("baleine", "poisson") not in [
-        tuple(x) for x in d.get("subsets") or []
-    ], d.get("subsets")
+    got = [tuple(x) for x in d.get("subsets") or []]
+    assert ("baleine", "poisson") in got
+    assert ("baleine", "requin") not in got
 
 
 def test_quant_db():

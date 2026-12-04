@@ -422,10 +422,19 @@ def collect_slack(
                 "unite": "",
                 "anomalie": False,
             },
+            {
+                "metrique": "codeur_offers_new",
+                "valeur": 0.0,
+                "unite": "",
+                "anomalie": False,
+            },
         ]
-        out = _persist(user_id, capteur, lignes)
+        try:
+            out = _persist(user_id, capteur, lignes)
+        except Exception as exc:
+            out = {"ok": False, "error": f"persist: {exc}"}
         out["ok"] = False
-        out["error"] = discover_err or "aucun canal Slack accessible"
+        out["error"] = discover_err or out.get("error") or "aucun canal Slack accessible"
         out["new"] = []
         return out
 
@@ -508,6 +517,10 @@ def collect_slack(
     except Exception as exc:
         codeur_pipe = {"ok": False, "error": str(exc)}
 
+    n_offers = 0
+    if isinstance(codeur_pipe, dict):
+        n_offers = int(codeur_pipe.get("processed") or 0)
+
     lignes = [
         {
             "metrique": "slack_channels",
@@ -521,8 +534,22 @@ def collect_slack(
             "unite": "",
             "anomalie": new_count > 0,
         },
+        {
+            "metrique": "codeur_offers_new",
+            "valeur": float(n_offers),
+            "unite": "",
+            "anomalie": n_offers > 0,
+        },
     ]
-    out = _persist(user_id, capteur, lignes)
+    try:
+        out = _persist(user_id, capteur, lignes)
+    except Exception as exc:
+        # Ne pas perdre le pipeline Codeur si Postgres est down
+        out = {
+            "ok": True,
+            "persist_error": str(exc)[:240],
+            "n": len(lignes),
+        }
     out["new"] = [
         {k: v for k, v in s.items() if k != "full_text"} for s in samples[:10]
     ]

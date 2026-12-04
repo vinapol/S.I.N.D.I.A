@@ -51,6 +51,25 @@ def format_day_status(user_id: str = DEFAULT_USER_ID) -> str:
     except Exception as exc:
         lines.append(f"\n## Plans HITL\n(indisponibles : {exc})")
 
+    # Mandat de journée (DayGoal)
+    try:
+        from world.day_goal import day_goal_status
+
+        dg = day_goal_status(uid)
+        lines.append("")
+        lines.append("## Mandat de journée")
+        if dg.get("active"):
+            g = dg.get("goal") or {}
+            lines.append(f"- {g.get('goal') or '?'}")
+            tops = ", ".join(g.get("topics") or [])
+            if tops:
+                lines.append(f"- Topics : {tops}")
+            lines.append(f"- Inbox : {dg.get('opportunity_count') or 0} opportunité(s)")
+        else:
+            lines.append("(aucun — dis « cherche opportunités freelance »)")
+    except Exception as exc:
+        lines.append(f"\n## Mandat de journée\n(indisponible : {exc})")
+
     lines.append("")
     lines.append(
         "Pour avancer : Suivi → Plans (Accepter / Rejeter), "

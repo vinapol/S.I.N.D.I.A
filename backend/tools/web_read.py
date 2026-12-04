@@ -455,7 +455,15 @@ def read_page(
                     page_text = merged[:cap]
                     spa = True
     except httpx.HTTPError as e:
-        return {"ok": False, "url": url, "error": f"téléchargement échoué : {e}"}
+        err = f"téléchargement échoué : {e}"
+        if "linkedin.com" in (url or "").lower():
+            err = (
+                "LinkedIn bloque la lecture automatique (anti-bot). "
+                "Colle le texte du profil (À propos / expériences) ou exporte "
+                "le PDF LinkedIn, et je l'analyse. "
+                f"Détail : {e}"
+            )
+        return {"ok": False, "url": url, "error": err}
 
     if len(page_text) < _MIN_TEXT:
         return {"ok": False, "url": url, "error": "page quasi vide après extraction"}

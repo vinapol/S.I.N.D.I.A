@@ -747,10 +747,13 @@ def delete_decl(user_id: str, name: str) -> dict:
 
 def delete_pair(user_id: str, rel_name: str, left_el: str, right_el: str) -> dict:
     rel_name, left_el, right_el = map(norm_symbol, (rel_name, left_el, right_el))
+    # WITH avant DELETE : Neo4j refuse RETURN sur une relation déjà effacée.
     return _supprimer(
         """
         MATCH (a:Symbole {user_id: $u, nom: $l})-[r:PAIR {rel: $rel}]->(b:Symbole {nom: $rt})
-        DELETE r RETURN r.rel AS rel_name
+        WITH r, r.rel AS rel_name
+        DELETE r
+        RETURN rel_name
         """,
         u=user_id, l=left_el, rt=right_el, rel=rel_name,
         meta={"relation": "pair", "rel_name": rel_name,

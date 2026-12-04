@@ -134,6 +134,62 @@ def predict_state(
     }
 
 
+def predict_brief_line(user_id: str = "") -> dict[str, Any] | None:
+    """Ligne courte pour digest soir (lecture seule). None si rien à dire.
+
+    Si WORLD_PREDICT_ACTIVE=0 : aperçu slots critiques du state courant.
+    Si ON : résume les changements prédits (sans WRITE).
+    """
+    uid = (user_id or DEFAULT_USER).strip() or DEFAULT_USER
+    try:
+        if predict_enabled():
+            out = predict_state(user_id=uid, horizon_s=600)
+            if not out.get("ok"):
+                return None
+            changes = out.get("changes") or []
+            if changes:
+                bits = [
+                    f"{c.get('slot_id')}→{c.get('predicted')}"
+                    for c in changes[:3]
+                    if isinstance(c, dict)
+                ]
+                return {
+                    "line": "Prédiction (lecture) : " + ", ".join(bits) + ".",
+                    "n_changes": len(changes),
+                    "active": True,
+                }
+            return {
+                "line": "Prédiction (lecture) : état stable à court horizon.",
+                "n_changes": 0,
+                "active": True,
+            }
+        # Mode soft : signaux machine sans activer le predict complet
+        state = build_digital_state(uid)
+        slots = state.get("slots") or {}
+        alerts: list[str] = []
+        for sid, label, thr in (
+            ("machine.ram_pct", "RAM", 85),
+            ("machine.disk_pct", "disque", 90),
+            ("machine.cpu_pct", "CPU", 90),
+        ):
+            raw = (slots.get(sid) or {}).get("value")
+            try:
+                val = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                val = None
+            if val is not None and val >= thr:
+                alerts.append(f"{label} {val:.0f}%")
+        if not alerts:
+            return None
+        return {
+            "line": "Signaux machine : " + ", ".join(alerts) + ".",
+            "n_changes": len(alerts),
+            "active": False,
+        }
+    except Exception:
+        return None
+
+
 def calibrate_against(
     observed: dict[str, Any],
     *,

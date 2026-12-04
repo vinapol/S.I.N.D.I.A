@@ -44,10 +44,22 @@ def _extract_json(text: str) -> dict:
         try:
             return json.loads(blob)
         except json.JSONDecodeError:
-            # Virgules finales, guillemets simples grossiers
+            # Virgules finales ; contrôles nuisibles dans les chaînes
             fixed = re.sub(r",\s*}", "}", blob)
             fixed = re.sub(r",\s*]", "]", fixed)
-            return json.loads(fixed)
+            fixed = fixed.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n")
+            fixed = fixed.replace("\t", "\\t")
+            try:
+                return json.loads(fixed)
+            except json.JSONDecodeError:
+                # Décodage partiel du 1er objet (sortie tronquée)
+                try:
+                    obj, _ = json.JSONDecoder().raw_decode(fixed)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError:
+                    pass
+                raise
 
 
 def _message_text(message) -> str:
@@ -200,22 +212,19 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 "parse_rescue": True,
                 "parse_error": str(e),
             }
-        # Timeout / LLM KO sur un message conversationnel → CHITCHAT quand même
-        err = str(e).casefold()
-        soft = "timed out" in err or "timeout" in err or "connection" in err
-        if soft or len((message or "").strip()) <= 180:
-            from input.parse_guard import _nulled
+        # Toujours CHITCHAT : « parse failed » en UI est inutilisable
+        # (collage d'offre long + « écris une réponse… », timeout LLM, etc.)
+        from input.parse_guard import _nulled
 
-            payload = _nulled(content=message, text=message, query=None)
-            payload["user_id"] = user_id
-            return {
-                "ok": True,
-                "intent": "CHITCHAT",
-                "payload": payload,
-                "parse_rescue": True,
-                "parse_error": str(e),
-            }
-        return {"ok": False, "error": f"parse failed: {e}"}
+        payload = _nulled(content=message, text=message, query=None)
+        payload["user_id"] = user_id
+        return {
+            "ok": True,
+            "intent": "CHITCHAT",
+            "payload": payload,
+            "parse_rescue": True,
+            "parse_error": str(e),
+        }
 
     intent = data.get("intent")
     payload = data.get("payload") or {}
@@ -265,5 +274,11 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
 
     intent, payload = correct_intent(message, intent, payload)
     payload = _normalize_payload(intent, payload)
+    # REMEMBER : content = texte source strippé (pas de reformulation LLM)
+    if intent == "REMEMBER":
+        from input.parse_guard import remember_content
+
+        payload["content"] = remember_content(message)
+        payload["text"] = payload["content"]
     payload["user_id"] = user_id
     return {"ok": True, "intent": intent, "payload": payload}

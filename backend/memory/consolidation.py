@@ -394,6 +394,31 @@ def step(user_id: str | None = None) -> dict[str, Any]:
             report["purge_ok"] = False
             report["purge_error"] = str(exc)
 
+    # Ancrage faits orphelins → graphe (source de vérité)
+    report["backfill_linked"] = 0
+    report["ungrounded_facts"] = 0
+    try:
+        from memory.fact_graph_links import (
+            backfill_ungrounded,
+            count_ungrounded,
+            links_by_via,
+        )
+
+        bf = backfill_ungrounded(uid, limit=80, dry_run=False)
+        report["backfill_linked"] = int(bf.get("linked") or 0)
+        report["backfill_ok"] = bool(bf.get("ok"))
+        if bf.get("error"):
+            report["backfill_error"] = str(bf["error"])
+        report["ungrounded_facts"] = int(
+            bf.get("ungrounded_left")
+            if bf.get("ungrounded_left") is not None
+            else count_ungrounded(uid)
+        )
+        report["links_by_via"] = links_by_via(uid)
+    except Exception as exc:
+        report["backfill_ok"] = False
+        report["backfill_error"] = str(exc)
+
     totals = state.setdefault("totals", {})
     for k in (
         "dedup_proposes",
@@ -404,6 +429,7 @@ def step(user_id: str | None = None) -> dict[str, Any]:
         "auto_relations",
         "auto_causals",
         "purge_deleted",
+        "backfill_linked",
     ):
         totals[k] = int(totals.get(k, 0)) + int(report.get(k, 0))
     state["last_run"] = report["at"]

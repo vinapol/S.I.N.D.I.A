@@ -34,6 +34,34 @@ export function documentFileUrl(documentId: string, userId = DEFAULT_USER_ID) {
   return `/documents/${encodeURIComponent(documentId)}/file?${q}`;
 }
 
+export type PptxSlidePreview = {
+  index: number;
+  title: string;
+  bullets: string[];
+};
+
+export type DocumentPreview = {
+  ok: boolean;
+  kind?: string;
+  slides?: PptxSlidePreview[];
+  slide_count?: number;
+  filename?: string;
+  error?: string;
+  hint?: string;
+};
+
+export async function previewDocument(
+  documentId: string,
+  userId = DEFAULT_USER_ID,
+) {
+  const q = `user_id=${encodeURIComponent(userId)}`;
+  const res = await fetch(
+    `/documents/${encodeURIComponent(documentId)}/preview?${q}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json() as Promise<DocumentPreview>;
+}
+
 export async function deleteDocument(documentId: string, userId = DEFAULT_USER_ID) {
   const q = `user_id=${encodeURIComponent(userId)}`;
   const res = await fetch(`/documents/${encodeURIComponent(documentId)}?${q}`, {

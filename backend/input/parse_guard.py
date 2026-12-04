@@ -18,6 +18,19 @@ _DAY_PLAN_RE = re.compile(
     r"|\bquoi\s+(?:de\s+)?pr[eé]vu\s+aujourd['’]hui\b"
     r"|\bprogramme\s+aujourd['’]hui\b"
 )
+# Collage d'offre + consigne de rédaction → CHITCHAT sans parse LLM (évite ~90s + 502)
+_WRITE_REPLY_RE = re.compile(
+    r"(?i)(?:"
+    r"[ée]cris\s+une\s+r[ée]ponse|"
+    r"g[eé]n[eè]re\s+(?:moi\s+)?(?:une\s+)?r[ée]ponse|"
+    r"propose\s+(?:moi\s+)?(?:une\s+)?r[ée]ponse|"
+    r"r[ée]dige\s+(?:une\s+)?(?:r[ée]ponse|proposition|candidature)|"
+    r"r[ée]ponds\s+(?:en\s+tant\s+que|comme|au\s+nom)|"
+    r"en\s+tant\s+que\b.{0,40}\b(?:techer|mo[iï]se|profil)|"
+    r"correspond\s+au\s+profil|"
+    r"selon\s+le\s+profil\s+de"
+    r")"
+)
 _LIST_DAY_STATUS_RE = re.compile(
     r"(?i)\b(?:liste|lister|montre|affiche|donne|quels?\s+sont)\b.{0,40}\b"
     r"(?:objectifs?|plans?\s*hitl|plans?\s+hitl|checklist|pack\s+du\s+jour)\b"
@@ -35,6 +48,166 @@ _WORLD_STATUS_RE = re.compile(
     r"|(?:\b(?:montre|affiche|donne)\b.{0,24}\b(?:[eé]tat\s+(?:du\s+)?monde|slots?\s+monde)\b)"
     r"|(?:\bdigital\s*state\b)"
 )
+# Roadmap technique (plan-world-model.md) — distinct des plans HITL
+_WORLD_MODEL_PLAN_RE = re.compile(
+    r"(?i)"
+    r"(?:\bplan[-_\s]?world[-_\s]?model\b)"
+    r"|(?:\bworld\s*model\b)"
+    r"|(?:\bplan\s+technique\b.{0,40}\bworld\b)"
+    r"|(?:\bphases?\s*0\s*(?:[àa]|-|→|->)\s*15\b)"
+    r"|(?:\bs_t\s+continue\b)"
+    r"|(?:\bo[uù]\s+en\s+(?:es|est|êtes|etes)-?(?:tu|vous)?\b.{0,80}\b"
+    r"(?:plan[-_\s]?world|world\s*model|digital\s*state)\b)"
+)
+# Mandat de journée autonome (DayGoal) — avant PROSPECT / EXPLORE_SUJETS
+_SET_DAY_GOAL_RE = re.compile(
+    r"(?i)"
+    r"(?:\bmandat\s+(?:du\s+jour|journ[eé]e|actif)\b)"
+    r"|(?:\bobjectif\s+(?:de\s+)?(?:la\s+)?journ[eé]e\b)"
+    r"|(?:\b(?:passe|passer)\s+(?:ta|la)\s+journ[eé]e\b)"
+    r"|(?:\boccupe[- ]toi\b.{0,60}\b(?:cherche|chercher|prospect|freelance|mission))"
+    r"|(?:\b(?:cherche|chercher|trouve|trouver|prospecte|prospecter)\b"
+    r".{0,80}\b(?:opportunit|mission|freelance|contrat)"
+    r".{0,50}\b(?:toute\s+la\s+journ[eé]e|en\s+continu|aujourd['’]hui|sur\s+le\s+web)\b)"
+    r"|(?:\b(?:toute\s+la\s+journ[eé]e|en\s+continu)\b.{0,50}\b"
+    r"(?:cherche|chercher|prospect|freelance|opportunit|mission)\b)"
+    r"|(?:\b(?:cherche|chercher)\s+(?:moi\s+)?(?:des?\s+)?"
+    r"opportunit[eé]s?\s+freelance\b)"
+    r"|(?:\b(?:cherche|chercher|prospect(?:e|er)?)\s+(?:moi\s+)?(?:des?\s+)?"
+    r"missions?\s+freelance\b)"
+    r"|(?:\bpose\s+(?:un\s+)?mandat\b)"
+)
+_DAY_GOAL_STATUS_RE = re.compile(
+    r"(?i)"
+    r"(?:\bstatut\s+(?:du\s+)?mandat\b)"
+    r"|(?:\bo[uù]\s+en\s+est\s+(?:le\s+)?mandat\b)"
+    r"|(?:\bmandat\s+(?:du\s+jour|actif)\b.{0,20}\b(?:statut|avance|progress))"
+    r"|(?:\binbox\s+opportunit)"
+    r"|(?:\bopportunit[eé]s?\s+(?:trouv[eé]es?|du\s+mandat|en\s+inbox)\b)"
+    r"|(?:\bliste\s+(?:les\s+)?opportunit[eé]s?\s+(?:du\s+)?mandat\b)"
+    r"|(?:\bretour\s+(?:de\s+)?(?:la\s+)?recherche\b)"
+    r"|(?:\br[eé]sultat(?:s)?\s+(?:du\s+)?mandat\b)"
+    r"|(?:\brecherche\s+freelance\b.{0,30}\b(?:retour|r[eé]sultat|statut|avance)\b)"
+    r"|(?:\b(?:retour|r[eé]sultat)s?\b.{0,40}\brecherche\s+freelance\b)"
+)
+_INCREMENT_DAY_GOAL_RE = re.compile(
+    r"(?i)^\s*"
+    r"(?:ajoute|ajout(?:er)?|focus|recentre|inclus|inclure|"
+    r"incrémente|incremente)\s+"
+    r"(?:(?:au|le|du)\s+mandat\s+)?"
+    r"(?:sur\s+|de\s+|du\s+|des\s+|aussi\s+)?"
+    r".{2,120}$"
+)
+_PAUSE_DAY_GOAL_RE = re.compile(
+    r"(?i)\b(?:pause|arr[eê]te|stoppe?)\s+(?:le\s+)?mandat\b"
+)
+_RESUME_DAY_GOAL_RE = re.compile(
+    r"(?i)\b(?:reprends?|reprendre|relance|relancer)\s+(?:le\s+)?mandat\b"
+)
+_DECIDE_NEXT_RE = re.compile(
+    r"(?i)"
+    r"(?:^\s*d[eé]cide(?:\s+maintenant)?\s*[!.]?\s*$)"
+    r"|(?:\bqu(?:e|'|’)\s*(?:dois|devrais)[- ]?(?:tu|vous)\s+faire\b)"
+    r"|(?:\bquelle\s+(?:est\s+)?(?:ta|votre)\s+(?:prochaine\s+)?(?:action|d[eé]cision)\b)"
+    r"|(?:\bdecide\s+next\b)"
+    r"|(?:\bprochaine\s+action\b)"
+    r"|(?:\bpriorit[eé]\s+(?:du\s+moment|maintenant)\b)"
+)
+_DECIDE_STATUS_RE = re.compile(
+    r"(?i)"
+    r"(?:\bstatut\s+(?:de\s+)?(?:la\s+)?d[eé]cision\b)"
+    r"|(?:\bderni[eè]re\s+d[eé]cision\b)"
+    r"|(?:\bdecide\s+status\b)"
+)
+_AGENT_STATUS_RE = re.compile(
+    r"(?i)"
+    r"(?:\bstatut\s+(?:du\s+)?mode\s+agent\b)"
+    r"|(?:\bagent\s+status\b)"
+    r"|(?:\b(?:le\s+)?mode\s+agent\s+(?:est[- ]il\s+)?(?:actif|on|off)\b)"
+)
+_AGENT_ENABLE_RE = re.compile(
+    r"(?i)"
+    r"(?:\b(?:active|activer|allume|d[eé]marre)\s+(?:le\s+)?mode\s+agent\b)"
+    r"|(?:\bmode\s+agent\s+on\b)"
+    r"|(?:\benable\s+agent\b)"
+)
+_AGENT_DISABLE_RE = re.compile(
+    r"(?i)"
+    r"(?:\b(?:coupe|couper|d[eé]sactive|d[eé]sactiver|arr[eê]te)\s+(?:le\s+)?mode\s+agent\b)"
+    r"|(?:\bmode\s+agent\s+off\b)"
+    r"|(?:\bdisable\s+agent\b)"
+)
+_AGENT_TICK_RE = re.compile(
+    r"(?i)"
+    r"(?:\b(?:tour\s+(?:agent|en\s+mode\s+agent)|agent\s+tick)\b)"
+    r"|(?:\b(?:fais|lance)\s+(?:un\s+)?tour\s+agent\b)"
+    r"|(?:\bagis\s+(?:en\s+)?(?:mode\s+)?agent\b)"
+)
+_CODE_FORGE_RE = re.compile(
+    r"(?i)"
+    r"(?:\b(?:cr[eé]e[rs]?|code[rs]?|g[eé]n[eè]re[rs]?|scaffolde[rs]?)\s+"
+    r"(?:moi\s+)?(?:un\s+|une\s+|l['’])?outil\b)"
+    r"|(?:\bplan\s+de\s+code\b)"
+    r"|(?:\bforge\s+(?:un\s+)?outil\b)"
+)
+
+
+def _day_goal_fast(msg: str) -> tuple[str, dict] | None:
+    """Mandat journée — haute précision, avant PROSPECT."""
+    if _AGENT_STATUS_RE.search(msg):
+        return "AGENT_STATUS", _nulled(content=msg, text=msg, query=None)
+    if _AGENT_DISABLE_RE.search(msg):
+        return "AGENT_ENABLE", _nulled(
+            content=msg, text=msg, query=None, on=False
+        )
+    if _AGENT_ENABLE_RE.search(msg):
+        scopes = None
+        m_sc = re.search(
+            r"(?i)scopes?\s*[:=]?\s*([a-z_,\s]+)$|"
+            r"(?:sur|p[eé]rim[eè]tre)\s+([a-z_,\s]+)",
+            msg,
+        )
+        if m_sc:
+            scopes = (m_sc.group(1) or m_sc.group(2) or "").strip()
+        return "AGENT_ENABLE", _nulled(
+            content=msg, text=msg, query=None, on=True, scopes=scopes
+        )
+    if _AGENT_TICK_RE.search(msg):
+        return "AGENT_TICK", _nulled(
+            content=msg, text=msg, query=None, execute=True, force=True, drain=True
+        )
+    if _CODE_FORGE_RE.search(msg):
+        return "CODE_FORGE", _nulled(
+            content=msg, text=msg, query=msg, goal=msg
+        )
+    if _DECIDE_STATUS_RE.search(msg):
+        return "DECIDE_STATUS", _nulled(content=msg, text=msg, query=None)
+    if _DECIDE_NEXT_RE.search(msg):
+        return "DECIDE_NEXT", _nulled(
+            content=msg, text=msg, query=None, execute=True, force=True
+        )
+    if _DAY_GOAL_STATUS_RE.search(msg):
+        if re.search(r"(?i)\b(?:liste|inbox|opportunit)\b", msg):
+            return "LIST_DAY_OPPORTUNITIES", _nulled(content=msg, text=msg, query=None)
+        return "DAY_GOAL_STATUS", _nulled(content=msg, text=msg, query=None)
+    if _PAUSE_DAY_GOAL_RE.search(msg):
+        return "PAUSE_DAY_GOAL", _nulled(content=msg, text=msg, query=None)
+    if _RESUME_DAY_GOAL_RE.search(msg):
+        return "RESUME_DAY_GOAL", _nulled(content=msg, text=msg, query=None)
+    if _SET_DAY_GOAL_RE.search(msg):
+        return "SET_DAY_GOAL", _nulled(goal=msg.strip(), content=msg, text=msg, query=None)
+    # Incrément : verbe d'ajout + (mot mandat OU goal déjà actif)
+    if _INCREMENT_DAY_GOAL_RE.match(msg.strip()):
+        if re.search(r"(?i)\bmandat\b|\brecherche\b|\bexploration\b", msg):
+            return "INCREMENT_DAY_GOAL", _nulled(content=msg, text=msg, query=None)
+        try:
+            from world.day_goal import get_day_goal
+
+            if get_day_goal().get("active"):
+                return "INCREMENT_DAY_GOAL", _nulled(content=msg, text=msg, query=None)
+        except Exception:
+            pass
+    return None
 _MY_TICKETS_RE = re.compile(
     r"(?i)"
     r"(?:\b(?:mes|mon)\s+tickets?\b)"
@@ -50,6 +223,22 @@ _REMEMBER_RE = re.compile(
     r"(?i)^\s*(note\s+que|note\s*:|enregistre\s+que|retiens\s+que|"
     r"souviens[- ]toi\s+que|mémorise\s+que)\b"
 )
+
+
+def remember_content(message: str) -> str:
+    """Contenu REMEMBER = message utilisateur strippé (jamais reformulé par LLM)."""
+    msg = (message or "").strip()
+    if not msg:
+        return ""
+    if _REMEMBER_RE.search(msg):
+        parts = _REMEMBER_RE.split(msg, maxsplit=1)
+        content = (parts[-1] if parts else msg).strip() or msg
+    else:
+        content = msg
+    iso_date, expr = extract_date(content)
+    if iso_date:
+        content = strip_date_expr(content, expr)
+    return content.strip() or msg
 _RECALL_RE = re.compile(
     r"(?i)\b(tu te souviens|rappelle[- ]moi|quel(?:le)?\s+(?:est\s+)?mon\b|"
     r"c['’]était\s+quoi)\b"
@@ -60,6 +249,41 @@ _INSTANCE_RE = re.compile(
 _SUBSET_RE = re.compile(
     r"(?i)^\s*les\s+(.+?)\s+sont\s+(?:des|de\s+la|du)\s+(.+?)\s*\.?\s*$"
 )
+# Inclusion adjectivale (« les humains sont mortels ») → mémoire (Phase 2)
+_SUBSET_ADJ_RE = re.compile(
+    r"(?i)^\s*les\s+(.+?)\s+sont\s+(?!des\b|de\s+la\b|du\b)(.+?)\s*\.?\s*$"
+)
+# Opérations d'ensembles / relations symboliques (fast_path, hors LLM)
+_SET_OP_EQ_RE = re.compile(
+    r"(?i)^\s*(?:soit\s+)?([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s*=\s*"
+    r"([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+"
+    r"(union|intersection|moins|diff[eé]rence)\s+"
+    r"([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s*\.?\s*$"
+)
+_SET_OP_PHRASE_RE = re.compile(
+    r"(?i)^\s*([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+est\s+(?:l['’]|le\s+|la\s+)?"
+    r"(union|intersection|diff[eé]rence|produit\s+cart[eé]sien)\s+"
+    r"(?:de|entre)\s+([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+et\s+"
+    r"([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s*\.?\s*$"
+)
+_RELATION_DEF_RE = re.compile(
+    r"(?i)^\s*(?:soit\s+)?([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+"
+    r"(?:une?\s+)?relation\s+de\s+([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+"
+    r"(?:vers|vers\s+le|→|->)\s+([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s*\.?\s*$"
+)
+_PAIR_LIE_RE = re.compile(
+    r"(?i)^\s*([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+est\s+li[eé]e?\s+[àa]\s+"
+    r"([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s+dans\s+([A-Za-zÀ-ÖØ-öø-ÿ_][\w']*)\s*\.?\s*$"
+)
+_OP_NORM = {
+    "union": "union",
+    "intersection": "intersection",
+    "moins": "difference",
+    "différence": "difference",
+    "difference": "difference",
+    "produit cartésien": "product",
+    "produit cartesien": "product",
+}
 # Localisation spatiale : « X est en Y », « X se trouve en Y », « X est situé
 # dans Y » → relation nommée (pair situé_dans), PAS une instance ni un subset
 # (subset relie deux ensembles ; « lyon ∈ franca » ferait de franca un sac
@@ -470,8 +694,52 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
                         intent = "DEDUCE"
                         out["query"] = None
                         out["content"] = None
+                else:
+                    m = _DEDUCE_RE.match(msg.strip())
+                    if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+                        out["element"] = _strip_deduce_noise(m.group(1))
+                        out["set_name"] = _strip_deduce_noise(m.group(2))
+                        if out["element"] and out["set_name"]:
+                            intent = "DEDUCE"
+                            out["query"] = None
+                            out["content"] = None
+
+    # Opérations / relations symboliques mal classées → intents ASSERT_*
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL", "ASSERT_SET_OP"}:
+        m = _SET_OP_EQ_RE.match(msg.strip())
+        if m:
+            op = _OP_NORM.get(m.group(3).casefold(), m.group(3).casefold())
+            return "ASSERT_SET_OP", _nulled(
+                result=m.group(1), op=op, left=m.group(2), right=m.group(4)
+            )
+        m = _SET_OP_PHRASE_RE.match(msg.strip())
+        if m:
+            op = _OP_NORM.get(m.group(2).casefold(), m.group(2).casefold())
+            return "ASSERT_SET_OP", _nulled(
+                result=m.group(1), op=op, left=m.group(3), right=m.group(4)
+            )
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL", "ASSERT_RELATION"}:
+        m = _RELATION_DEF_RE.match(msg.strip())
+        if m:
+            return "ASSERT_RELATION", _nulled(
+                name=m.group(1), domain=m.group(2), codomain=m.group(3)
+            )
+    if intent in {"CHITCHAT", "REMEMBER", "RECALL", "ASSERT_PAIR"}:
+        m = _PAIR_LIE_RE.match(msg.strip())
+        if m:
+            return "ASSERT_PAIR", _nulled(
+                left_el=m.group(1), right_el=m.group(2), rel_name=m.group(3)
+            )
 
     # Rename / attach / objet mail — avant REMEMBER qui volerait le message
+    # Roadmap technique world model (avant DAY_STATUS / WORLD_STATUS)
+    if _WORLD_MODEL_PLAN_RE.search(msg) and intent not in {
+        "WORLD_MODEL_PLAN",
+        "WORLD_STATUS",
+        "SIMULATE",
+    }:
+        return "WORLD_MODEL_PLAN", _nulled(content=msg, text=msg, query=None)
+
     # État du monde numérique mal classé → WORLD_STATUS
     if _WORLD_STATUS_RE.search(msg) and intent not in {"WORLD_STATUS", "SIMULATE"}:
         return "WORLD_STATUS", _nulled(content=msg, text=msg, query=None)
@@ -484,6 +752,36 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
     if _LIST_DAY_STATUS_RE.search(msg) and intent not in {"DAY_STATUS", "PLANIFY"}:
         return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
 
+    # Mandat de journée (DayGoal) — corrige PROSPECT / CHITCHAT / PLANIFY
+    _dg = _day_goal_fast(msg)
+    if _dg and intent not in {
+        "SET_DAY_GOAL",
+        "INCREMENT_DAY_GOAL",
+        "DAY_GOAL_STATUS",
+        "LIST_DAY_OPPORTUNITIES",
+        "PAUSE_DAY_GOAL",
+        "RESUME_DAY_GOAL",
+        "DECIDE_NEXT",
+        "DECIDE_STATUS",
+        "AGENT_TICK",
+        "AGENT_STATUS",
+        "AGENT_ENABLE",
+        "CODE_FORGE",
+    }:
+        return _dg
+
+    # Révision ciblée doc/PPTX (avant research / create)
+    if _wants_revise_document(msg) and intent not in {"REVISE_STRUCTURED_DOCUMENT"}:
+        return "REVISE_STRUCTURED_DOCUMENT", _revise_document_payload(msg)
+
+    if _wants_backup_secrets(msg) and intent not in {
+        "BACKUP_SINDIA_DATA",
+        "SECRETS_CHECKLIST",
+    }:
+        if re.search(r"(?i)\b(?:backup|export\s+chiffr|sauvegarde)\b", msg):
+            return "BACKUP_SINDIA_DATA", _backup_payload(msg)
+        return "SECRETS_CHECKLIST", _nulled(content=msg, text=msg)
+
     # Recherche + notes structurées (avant CR XML / SEARCH_WEB seuls)
     if _wants_research_document(msg) and intent not in {"RESEARCH_AND_DOCUMENT"}:
         return "RESEARCH_AND_DOCUMENT", _research_document_payload(msg)
@@ -494,6 +792,7 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         "APPLY_STRUCTURED_DOCUMENT_ACTIONS",
         "LIST_STRUCTURED_TEMPLATES",
         "RESEARCH_AND_DOCUMENT",
+        "REVISE_STRUCTURED_DOCUMENT",
     }:
         return "CREATE_STRUCTURED_DOCUMENT", _structured_document_payload(msg)
 
@@ -530,22 +829,23 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         ):
             return "DRAFT_MAIL", out
 
-    if _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
-        intent = "REMEMBER"
-        if not out.get("content"):
-            parts = _REMEMBER_RE.split(msg.strip(), maxsplit=1)
-            out["content"] = (parts[-1] if parts else msg).strip() or msg
-            out["query"] = None
-        # Date FR relative (« hier », « le 12 mars »…) → valid_from déterministe
-        iso_date, expr = extract_date(out.get("content") or "")
-        if iso_date:
-            out["valid_from"] = iso_date
-            out["content"] = strip_date_expr(out.get("content") or "", expr)
-    elif _RECALL_RE.search(msg) and intent == "REMEMBER":
+    if _RECALL_RE.search(msg) and intent == "REMEMBER":
         intent = "RECALL"
         if not out.get("query"):
             out["query"] = msg
             out["content"] = None
+    elif _REMEMBER_RE.search(msg) and intent in {"RECALL", "CHITCHAT"}:
+        intent = "REMEMBER"
+        raw_after = (_REMEMBER_RE.split(msg.strip(), maxsplit=1)[-1] or msg).strip()
+        out["content"] = remember_content(msg)
+        out["query"] = None
+        iso_date, _expr = extract_date(raw_after)
+        if iso_date:
+            out["valid_from"] = iso_date
+    elif intent == "REMEMBER":
+        # LLM a classé REMEMBER : forcer le texte source (pas de reformulation)
+        out["content"] = remember_content(msg)
+        out["query"] = None
 
     if _FILL_RE.search(msg) and intent in {"SEARCH_WEB", "CHITCHAT", "REMEMBER"}:
         intent = "FILL_RELATIONS"
@@ -629,7 +929,9 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
     if intent in {"CHITCHAT", "REMEMBER", "RECALL", "DEDUCE"}:
         intent, out = _catch_arith(msg, intent, out)
 
-    if intent in {"CHITCHAT", "ASSERT_RULE", "REMEMBER"}:
+    # Inclure SEARCH_WEB : « quand je parle de X, recherche sur le web »
+    # est souvent classé SEARCH_WEB avant ce filet (wants_web_search).
+    if intent in {"CHITCHAT", "ASSERT_RULE", "REMEMBER", "SEARCH_WEB"}:
         intent, out = _catch_trigger(msg, intent, out)
 
     if intent in {
@@ -654,6 +956,16 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         out["query"] = None
         for k in ("child", "parent", "element", "set_name"):
             out[k] = None
+    # Inclusion adjectivale énoncée (« les humains sont mortels ») → mémoire
+    if (
+        intent == "CHITCHAT"
+        and not msg.rstrip().endswith("?")
+        and _SUBSET_ADJ_RE.match(msg)
+    ):
+        intent = "REMEMBER"
+        out["content"] = msg
+        out["query"] = None
+
 
     # Tranchage conversationnel d'un conflit (Phase 2) : « garde les oiseaux »,
     # « c'est vrai, ... », « c'est faux, ... », « je corrige : ... ». Ancré en
@@ -1044,22 +1356,34 @@ def _wants_research_document(msg: str) -> bool:
 
 def _research_document_payload(msg: str) -> dict:
     formats = "md"
+    if re.search(r"(?i)\b(?:pr[eé]sentation|slides?|powerpoint|pptx)\b", msg):
+        formats = "md,pptx,pdf,xml"
     if re.search(r"(?i)\bhtml\b", msg):
-        formats = "md,html" if re.search(r"(?i)\bmd\b|markdown", msg) else "html"
+        if "pptx" in formats:
+            formats = "md,html,pptx,pdf,xml"
+        else:
+            formats = "md,html" if re.search(r"(?i)\bmd\b|markdown", msg) else "html"
+    if re.search(r"(?i)\bpptx\b", msg) and "pptx" not in formats:
+        formats = f"{formats},pptx"
+    if re.search(r"(?i)\bpdf\b", msg) and "pdf" not in formats:
+        formats = f"{formats},pdf"
     title_m = re.search(
         r"(?i)\btitre\s*[:=]?\s*[«\"']([^»\"']+)[»\"']"
         r"|\btitre\s*[:=]\s*([^\n.;]+)",
         msg,
     )
     title = (title_m.group(1) or title_m.group(2) or "").strip() if title_m else None
+    theme = None
     try:
         from tools.research_document import (
+            detect_pptx_theme,
             detect_research_doc_type,
             extract_research_query,
         )
 
         query = extract_research_query(msg)
         doc_type = detect_research_doc_type(msg)
+        theme = detect_pptx_theme(msg)
     except Exception:
         query = _extract_search_query(msg)
         query = re.sub(
@@ -1070,10 +1394,13 @@ def _research_document_payload(msg: str) -> dict:
             query or "",
         ).strip() or _extract_search_query(msg)
         doc_type = "research-notes"
-        if re.search(r"(?i)\bbrief\s+concurren|\bconcurren", msg or ""):
+        if re.search(r"(?i)\b(?:pr[eé]sentation|slides?|pptx)\b", msg or ""):
+            doc_type = "presentation"
+        elif re.search(r"(?i)\bbrief\s+concurren|\bconcurren", msg or ""):
             doc_type = "brief"
         elif re.search(r"(?i)\brapport\b", msg or ""):
             doc_type = "report"
+        theme = "charcoal"
     read_pages = not bool(
         re.search(r"(?i)\bsans\s+(?:lire|lecture)\s+(?:les\s+)?pages?\b", msg)
     )
@@ -1084,8 +1411,87 @@ def _research_document_payload(msg: str) -> dict:
         formats=formats,
         doc_type=doc_type,
         title=title,
+        theme=theme,
         max_sources=3,
-        read_pages=read_pages,
+        read_pages=read_pages if read_pages else 0,
+    )
+
+
+def _wants_revise_document(msg: str) -> bool:
+    return bool(
+        re.search(
+            r"(?i)\b(?:"
+            r"refais\s+(?:uniquement\s+)?(?:la\s+)?(?:slide|diapo)|"
+            r"(?:r[eé]vis(?:e|er)|r[eé]g[eé]n[eè]re)\s+(?:la\s+)?(?:slide|diapo|pr[eé]sentation|document)|"
+            r"passe\s+en\s+ton\s+plus\s+court|"
+            r"plus\s+court\s+(?:sur|pour)\s+(?:la\s+)?(?:slide|diapo)|"
+            r"change\s+(?:le\s+)?th[eè]me\s+(?:en|pour|de)|"
+            r"layout\s+(?:quote|two-column|bullets)|"
+            r"revise_structured_document"
+            r")\b",
+            msg or "",
+        )
+    )
+
+
+def _revise_document_payload(msg: str) -> dict:
+    slide_m = re.search(r"(?i)\b(?:slide|diapo(?:sitive)?)\s*[#:]?\s*(\d+)\b", msg)
+    slide_index = int(slide_m.group(1)) if slide_m else None
+    tone = None
+    if re.search(r"(?i)plus\s+court|condens|raccourci|succinct", msg):
+        tone = "court"
+    elif re.search(r"(?i)plus\s+(?:d[eé]taill|long)|enrich", msg):
+        tone = "detail"
+    theme_m = re.search(
+        r"(?i)\b(?:th[eè]me|palette)\s*[:=]?\s*"
+        r"(charcoal|ocean|paper|forest)\b",
+        msg,
+    )
+    theme = theme_m.group(1).lower() if theme_m else None
+    layout_m = re.search(
+        r"(?i)\b(?:layout|mise\s+en\s+page)\s*[:=]?\s*"
+        r"(bullets|quote|two-column|2\s*col)\b",
+        msg,
+    )
+    layout = layout_m.group(1).lower().replace(" ", "") if layout_m else None
+    if layout in {"2col"}:
+        layout = "two-column"
+    return _nulled(
+        content=msg,
+        text=msg,
+        query=msg,
+        slide_index=slide_index,
+        tone=tone,
+        theme=theme,
+        layout=layout,
+        formats="md,pptx,pdf,xml",
+    )
+
+
+def _wants_backup_secrets(msg: str) -> bool:
+    return bool(
+        re.search(
+            r"(?i)\b(?:"
+            r"checklist\s+secrets?|secrets?\s+checklist|"
+            r"backup(?:_sindia)?(?:_data)?|export\s+chiffr|"
+            r"sauvegarde\s+(?:chiffr|\.env|sindia|data)|"
+            r"backup_sindia_data|secrets_checklist"
+            r")\b",
+            msg or "",
+        )
+    )
+
+
+def _backup_payload(msg: str) -> dict:
+    pass_m = re.search(
+        r"(?i)\b(?:passphrase|mot\s+de\s+passe\s+backup)\s*[:=]\s*[«\"']?([^\n«\"']+)",
+        msg,
+    )
+    return _nulled(
+        content=msg,
+        text=msg,
+        passphrase=pass_m.group(1).strip() if pass_m else None,
+        include_env=True,
     )
 
 
@@ -1175,7 +1581,7 @@ def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
         name = cm.group(1).strip(" .,;:!?)")
         # Couper avant « pour N j » / « de 3 jours » / SIREN / adresse
         name = re.split(
-            r"(?i)\s+(?:de\s+)?\d|\s+(?:jours?|jh)\b|\s+à\s+|\s+siren\b|\s+siret\b|\s+adresse\b|\s+prestation\b",
+            r"(?i)\s+(?:de\s+)?\d|\s+(?:jours?|jh)\b|\s+à\s+|\s+siren\b|\s+siret\b|\s+adresse\b|\s+prestation\b|\s+tjm\b|\s+prix\b|\s+forfait\b|\s+montant\b|\s+total\b",
             name,
             maxsplit=1,
         )[0].strip()
@@ -1234,9 +1640,94 @@ def _invoice_generate_payload(msg: str, base: dict | None = None) -> dict:
                 if re.search(alias, msg, re.I):
                     out["prestation"] = pid
                     break
-    if re.search(r"(?i)\b(?:brouillon|force|draft)\b", msg):
+    # Toute génération chat = brouillon ; FAC uniquement via finalisation.
+    out["draft"] = True
+    if re.search(
+        r"(?i)\b(?:force|r[eé]g[eé]n[eè]r\w*|refaire|recommenc\w*)\b",
+        msg,
+    ):
         out["force"] = True
+    # Prix : TJM / PU / forfait HT
+    if out.get("tjm") is None and out.get("unit_price_ht") is None:
+        pm = re.search(
+            r"(?i)(?:\btjm\b|\bp\.?\s*u\.?\b|\bprix(?:\s+unitaire)?|\bà)\s*[:=]?\s*"
+            r"(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)?"
+            r"(?:\s*(?:ht)?(?:\s*/\s*|\s+par\s+|\s+)?(?:jours?|jh|j\b))?",
+            msg,
+        )
+        if not pm:
+            pm = re.search(
+                r"(?i)(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)\s*(?:ht\s*)?"
+                r"(?:/\s*|\s+par\s+)(?:jours?|jh|j\b)",
+                msg,
+            )
+        if pm:
+            try:
+                out["tjm"] = float(pm.group(1).replace(",", "."))
+                out["unit_price_ht"] = out["tjm"]
+            except Exception:
+                pass
+    if out.get("amount_ht") is None:
+        am = re.search(
+            r"(?i)\b(?:forfait|total|montant)\s*[:=]?\s*"
+            r"(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)?\s*(?:ht)?\b",
+            msg,
+        )
+        if not am and out.get("tjm") is None:
+            # « 266,67€ HT » sans /jour → forfait
+            am = re.search(
+                r"(?i)(?<!/)\b(\d+(?:[.,]\d+)?)\s*(?:€|eur|euros?)\s*ht\b"
+                r"(?!\s*/)",
+                msg,
+            )
+        if am:
+            try:
+                out["amount_ht"] = float(am.group(1).replace(",", "."))
+            except Exception:
+                pass
+    # Multi-instructions : finalise / envoie dans le même message
+    wants_send = bool(
+        re.search(r"(?i)\b(?:envoie|envoyer|envoi)\b", msg)
+        and re.search(r"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", msg, re.I)
+    )
+    wants_finalize = bool(
+        re.search(
+            r"(?i)\b(?:finalise|finaliser|[eé]mets?|[eé]mettre|valide|valider)\b",
+            msg,
+        )
+    )
+    # « génère et envoie » ⇒ finaliser avant envoi (FAC, pas brouillon)
+    if wants_finalize or wants_send:
+        out["auto_finalize"] = True
+    if wants_send:
+        m_to = re.search(
+            r"(?i)(?:à|a|to)\s+([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})",
+            msg,
+        )
+        if not m_to:
+            m_to = re.search(
+                r"([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})",
+                msg,
+                re.I,
+            )
+        if m_to:
+            out["auto_send_to"] = m_to.group(1).strip()
+            out["to"] = out["auto_send_to"]
     return out
+
+
+def _invoice_email_from_msg(msg: str) -> str | None:
+    m_to = re.search(
+        r"(?i)(?:à|a|to)\s+([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})",
+        msg,
+    )
+    if not m_to:
+        m_to = re.search(
+            r"([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})",
+            msg,
+            re.I,
+        )
+    return m_to.group(1).strip() if m_to else None
 
 
 def _nulled(**keep) -> dict:
@@ -1260,9 +1751,31 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     if not msg.strip():
         return None
 
+    # Rédaction / réponse offre (souvent long) — saute le LLM parse
+    if _WRITE_REPLY_RE.search(msg):
+        return "CHITCHAT", _nulled(content=msg, text=msg, query=None)
+
+    # Offre Codeur.com (URL) → analyse + brouillon sans parse LLM
+    try:
+        from world.codeur_offer import wants_codeur_offer
+
+        if wants_codeur_offer(msg):
+            return "CHITCHAT", _nulled(content=msg, text=msg, query=None)
+    except Exception:
+        pass
+
+    # Roadmap technique world model (avant HITL / DigitalState)
+    if _WORLD_MODEL_PLAN_RE.search(msg):
+        return "WORLD_MODEL_PLAN", _nulled(content=msg, text=msg, query=None)
+
     # Liste objectifs + plans HITL (déterministe, pas d'intent inventé par le LLM)
     if _LIST_DAY_STATUS_RE.search(msg):
         return "DAY_STATUS", _nulled(content=msg, text=msg, query=None)
+
+    # Mandat de journée autonome (avant PROSPECT / explore)
+    _dg = _day_goal_fast(msg)
+    if _dg:
+        return _dg
 
     # État du monde numérique (DigitalState s_t)
     if _WORLD_STATUS_RE.search(msg):
@@ -1498,12 +2011,19 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     if _SEARCH_RE.match(msg):
         return "SEARCH_WEB", _nulled(query=_extract_search_query(msg), content=msg)
 
-    # Lecture d'une URL explicite
-    m_url = re.search(r"(?i)(https?://\S+)", msg)
+    # Lecture d'une URL explicite (lis / analyse / profil LinkedIn…)
+    m_url = re.search(r"(?i)((?:https?://|www\.)\S+)", msg)
     if m_url and re.search(
-        r"(?i)\b(?:lis|lire|ouvre|ouvrir|affiche|consulte|charge)\b", msg
+        r"(?i)\b(?:lis|lire|ouvre|ouvrir|affiche|consulte|charge|"
+        r"analy[sz]e(?:r)?|r[eé]sume(?:r)?|d[eé]cortique(?:r)?|"
+        r"passe\s+en\s+revue|regard(?:e|er)?)\b"
+        r"|\bprofil\b.{0,40}\b(?:linkedin|linkeldin|linkdin)\b"
+        r"|\b(?:linkedin|linkeldin|linkdin)\b.{0,40}\bprofil\b",
+        msg,
     ):
         url = m_url.group(1).rstrip(").,;]")
+        if url.lower().startswith("www."):
+            url = "https://" + url
         return "READ_PAGE", _nulled(url=url, content=msg, query=None)
 
     # Catalogue prestations facturables
@@ -1529,6 +2049,100 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             client=cm.group(1).strip() if cm else None,
         )
     m_fac = re.search(r"(?i)\b(FAC-\d{6}-\w+)\b", msg)
+    m_br = re.search(r"(?i)\b(BR-\d{6}-\w+)\b", msg)
+    m_avoir_num = re.search(r"(?i)\b(AVOIR-\d{6}-\w+)\b", msg)
+
+    # Suppression facture émise → refus (immuable) ; brouillon → delete draft
+    if re.search(
+        r"(?i)\b(?:supprime|supprimer|efface|effacer|delete|remove)\b.{0,40}\b"
+        r"(?:facture|avoir|brouillon)\b"
+        r"|\b(?:facture|avoir)\b.{0,20}\b(?:supprime|efface)\b",
+        msg,
+    ):
+        if m_br or re.search(r"(?i)\bbrouillon\b", msg):
+            return "DELETE_INVOICE_DRAFT", _nulled(
+                content=msg,
+                invoice_number=(m_br.group(1).upper() if m_br else None),
+                query=msg,
+            )
+        return "REFUSE_INVOICE_DELETE", _nulled(
+            content=msg,
+            invoice_number=(
+                m_fac.group(1).upper()
+                if m_fac
+                else (m_avoir_num.group(1).upper() if m_avoir_num else None)
+            ),
+            query=msg,
+        )
+
+    # Avoir / annulation (jamais de delete)
+    if re.search(
+        r"(?i)\b(?:avoir|annule|annuler|contre-?passe|cr[eé]dit(?:\s+note)?)\b",
+        msg,
+    ) and (m_fac or re.search(r"(?i)\bfacture\b", msg)):
+        return "GENERATE_AVOIR", _nulled(
+            content=msg,
+            invoice_number=m_fac.group(1).upper() if m_fac else None,
+            query=msg,
+            reason=msg,
+        )
+
+    # Finaliser brouillon → FAC (+ envoi optionnel dans le même message)
+    # Si « génère une facture … finalise … » → laisser GENERATE gérer la chaîne.
+    if (
+        not _GENERATE_INVOICE_RE.search(msg)
+        and (
+            re.search(
+                r"(?i)\b(?:finalise|finaliser|[eé]mets?|[eé]mettre|valide|valider)\b.{0,40}\b"
+                r"(?:brouillon|BR-\d{6})",
+                msg,
+            )
+            or (
+                m_br
+                and re.search(r"(?i)\b(?:finalise|finaliser|[eé]mets?|valide)\b", msg)
+            )
+        )
+    ):
+        fin_payload = _nulled(
+            content=msg,
+            invoice_number=m_br.group(1).upper() if m_br else None,
+            query=msg,
+        )
+        if re.search(r"(?i)\b(?:envoie|envoyer|envoi)\b", msg):
+            email = _invoice_email_from_msg(msg)
+            if email:
+                fin_payload["auto_send_to"] = email
+                fin_payload["to"] = email
+        return "FINALIZE_INVOICE_DRAFT", fin_payload
+
+    # Envoi facture par mail (seul) — pas si génération composite
+    if not _GENERATE_INVOICE_RE.search(msg) and (
+        re.search(
+            r"(?i)\b(?:envoie|envoyer|envoi)\b.{0,60}\b(?:facture|avoir|brouillon|FAC-|BR-|AVOIR-)",
+            msg,
+        )
+        or (
+            (m_fac or m_br or m_avoir_num)
+            and re.search(r"(?i)\b(?:envoie|envoyer)\b", msg)
+            and re.search(r"@", msg)
+        )
+    ):
+        num = (
+            m_fac.group(1).upper()
+            if m_fac
+            else (
+                m_br.group(1).upper()
+                if m_br
+                else (m_avoir_num.group(1).upper() if m_avoir_num else None)
+            )
+        )
+        return "SEND_INVOICE", _nulled(
+            content=msg,
+            invoice_number=num,
+            to=_invoice_email_from_msg(msg),
+            query=msg,
+        )
+
     if m_fac and re.search(
         r"(?i)\b(?:facture|montre|ouvre|retrouver|référence|reference)\b", msg
     ):
@@ -1670,6 +2284,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ):
         return "DRAFT_MAIL", _nulled(content=msg, text=msg, query=None)
 
+    # DayGoal encore une fois juste avant PROSPECT (filet)
+    _dg2 = _day_goal_fast(msg)
+    if _dg2:
+        return _dg2
+
     # Prospection (listes / leads — pas le mot « pipeline » seul)
     if re.search(
         r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
@@ -1701,7 +2320,8 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     urls_in_msg = extract_urls_from_text(msg)
     if urls_in_msg and re.search(
         r"(?i)\b(?:explore(?:r)?|errance|erre|parcours|visite|lis|lire|"
-        r"ouvre|ouvrir|ajoute(?:r)?|mets?|ing[eè]re)\b",
+        r"ouvre|ouvrir|ajoute(?:r)?|mets?|ing[eè]re|"
+        r"analy[sz]e(?:r)?|r[eé]sume(?:r)?)\b",
         msg,
     ):
         return "EXPLORE_WEB", _nulled(urls=urls_in_msg, content=msg, query=None)
@@ -1759,13 +2379,13 @@ def fast_path(message: str) -> tuple[str, dict] | None:
 
     # « note que… » / « retiens que… » → REMEMBER (+ date FR relative)
     if _REMEMBER_RE.search(msg):
-        parts = _REMEMBER_RE.split(msg.strip(), maxsplit=1)
-        content = (parts[-1] if parts else msg).strip() or msg
+        content = remember_content(msg)
         out = _nulled(content=content, query=None)
-        iso_date, expr = extract_date(content)
+        iso_date, expr = extract_date(
+            (_REMEMBER_RE.split(msg.strip(), maxsplit=1)[-1] or msg).strip()
+        )
         if iso_date:
             out["valid_from"] = iso_date
-            out["content"] = strip_date_expr(content, expr)
         return "REMEMBER", out
 
     # Recall personnel à forme ancrée (« qu'as-tu retenu de moi ? »,
@@ -1778,7 +2398,7 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     if caught:
         return caught
 
-    # Question de déduction (plurielle ou « est un »), jamais une croyance.
+    # Question de déduction (plurielle ou « est un » / adjectif), jamais une croyance.
     if msg.rstrip().endswith("?"):
         spat = spatial_pair(msg.strip())
         if spat:
@@ -1797,6 +2417,37 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             set_name = _strip_deduce_noise(m.group(2))
             if element and set_name:
                 return "DEDUCE", _nulled(element=element, set_name=set_name)
+        # « est-ce que X est Y ? » (prédicat adjectival sans un/une/des)
+        m = _DEDUCE_RE.match(msg.strip())
+        if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+            element = _strip_deduce_noise(m.group(1))
+            set_name = _strip_deduce_noise(m.group(2))
+            if element and set_name:
+                return "DEDUCE", _nulled(element=element, set_name=set_name)
+
+    # Opérations d'ensembles / relations / paires (symbolique déterministe)
+    m = _SET_OP_EQ_RE.match(msg.strip())
+    if m:
+        op = _OP_NORM.get(m.group(3).casefold(), m.group(3).casefold())
+        return "ASSERT_SET_OP", _nulled(
+            result=m.group(1), op=op, left=m.group(2), right=m.group(4)
+        )
+    m = _SET_OP_PHRASE_RE.match(msg.strip())
+    if m:
+        op = _OP_NORM.get(m.group(2).casefold(), m.group(2).casefold())
+        return "ASSERT_SET_OP", _nulled(
+            result=m.group(1), op=op, left=m.group(3), right=m.group(4)
+        )
+    m = _RELATION_DEF_RE.match(msg.strip())
+    if m:
+        return "ASSERT_RELATION", _nulled(
+            name=m.group(1), domain=m.group(2), codomain=m.group(3)
+        )
+    m = _PAIR_LIE_RE.match(msg.strip())
+    if m:
+        return "ASSERT_PAIR", _nulled(
+            left_el=m.group(1), right_el=m.group(2), rel_name=m.group(3)
+        )
 
     # Négations explicites (les X ne sont pas des Y, X n'est pas un Y…)
     intent, out = _catch_negative(msg, "CHITCHAT", _nulled())
@@ -1828,7 +2479,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     # Localisation spatiale : pareil — le fait va en mémoire, la candidate
     # pair « situé_dans » est extraite côté mémoire (file À valider).
     if not msg.rstrip().endswith("?"):
-        if _SUBSET_RE.match(msg) or spatial_pair(msg):
+        if (
+            _SUBSET_RE.match(msg)
+            or _SUBSET_ADJ_RE.match(msg)
+            or spatial_pair(msg)
+        ):
             return "REMEMBER", _nulled(content=msg)
         if _INSTANCE_RE.match(msg):
             return "REMEMBER", _nulled(content=msg)

@@ -10,11 +10,15 @@ def test_compose_evening_text():
         open_goals=["[HITL] Tri mail", "[AUTO] Revue graphe"],
         open_n=2,
         recent_facts=["Moïse aime le café", "Techer pipeline Slack"],
+        pending_invoices=[
+            {"id": "abc", "invoice_number": "FAC-202612-0001"},
+        ],
     )
     assert "Résumé du soir" in t
     assert "2 plans" in t
     assert "Tri mail" in t
     assert "café" in t
+    assert "FAC-202612-0001" in t
 
 
 def test_compose_evening_empty():
@@ -110,12 +114,20 @@ def test_run_evening_digest(monkeypatch, tmp_path):
     monkeypatch.setattr(
         digest,
         "_open_plans_summary",
-        lambda uid, limit=12: (["[HITL] Agenda"], 1),
+        lambda uid, limit=12: (
+            ["[HITL] Agenda"],
+            1,
+            [{"id": "p1", "goal": "[HITL] Agenda", "scenario": "organisation"}],
+        ),
     )
     monkeypatch.setattr(
         digest,
         "_recent_facts_summary",
         lambda uid, limit=5: ["Fait A"],
+    )
+    monkeypatch.setattr(
+        "world.predict.predict_brief_line",
+        lambda uid: None,
     )
 
     announced = {}
@@ -184,6 +196,7 @@ def test_run_pack_slots(monkeypatch, tmp_path):
 def test_scheduler_dedup_flag(monkeypatch, tmp_path):
     monkeypatch.setattr(digest, "_STATE_PATH", tmp_path / "digest5.json")
     day = "2026-11-30"
+    monkeypatch.setattr(digest, "_today_local", lambda: day)
     assert not digest._already_fired("moise", "morning", day)
     digest._record_run("moise", "morning", {"ok": True, "text": "x"})
     assert digest._already_fired("moise", "morning", day)

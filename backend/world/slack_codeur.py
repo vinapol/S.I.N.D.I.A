@@ -48,6 +48,28 @@ _TEXER_URL_FULL = re.compile(
     r"https?://[^\s<>\"']+/(?:opportunit(?:ie|[eé])s?|opportunity)/([a-z0-9]{20,})",
     re.I,
 )
+# Stack / build réel (suffit seul ; bat aussi un signal com/SEO)
+_IT_STRONG = re.compile(
+    r"(?i)\b("
+    r"d[eé]velopp(?:eur|ement|er)?|full[- ]?stack|front[- ]?end|back[- ]?end|"
+    r"webapp|saas|api\b|rest\b|logiciel(?:\s+m[eé]tier)?|"
+    r"react|next\.?js|node(?:\.?js)?|typescript|javascript|python|django|"
+    r"fastapi|nestjs|symfony|laravel|"
+    r"mobile|flutter|react\s*native|ios|android|supabase|postgres|"
+    r"firebase|docker|devops|mvp\b|codage|bug\b|"
+    r"transfert\s+de\s+code|agent\s+ia|"
+    r"applications?\s+(?:web|mobile|saas)|app\s+web"
+    r")\b"
+)
+# CMS / vitrine — OK seuls, insuffisants face à du com/SEO
+_IT_WEAK = re.compile(
+    r"(?i)\b("
+    r"site\s+(?:web|internet|vitrine)|wordpress|woocommerce|shopify|"
+    r"no[- ]?code|low[- ]?code|lovable|ovh|h[eé]bergement|"
+    r"int[eé]gration\s+web|refonte\s+(?:web|site)|ecommerce|e[- ]commerce|"
+    r"projet\s+(?:web|tech|informatique)|applications?"
+    r")\b"
+)
 _IT_POS = re.compile(
     r"(?i)\b("
     r"d[eé]velopp(?:eur|ement|er)?|full[- ]?stack|front[- ]?end|back[- ]?end|"
@@ -59,7 +81,8 @@ _IT_POS = re.compile(
     r"firebase|docker|devops|int[eé]gration\s+web|mvp\b|"
     r"projet\s+(?:web|tech|informatique)|agent\s+ia|codage|bug\b|"
     r"no[- ]?code|low[- ]?code|lovable|ovh|h[eé]bergement|"
-    r"transfert\s+de\s+code|refonte\s+(?:web|site)|ecommerce|e[- ]commerce"
+    r"transfert\s+de\s+code|refonte\s+(?:web|site)|ecommerce|e[- ]commerce|"
+    r"app\s+web"
     r")\b"
 )
 _IT_NEG = re.compile(
@@ -72,9 +95,11 @@ _IT_NEG = re.compile(
     r"apporteurs?\s+d['’\s]*affaires|apporteur\b|affiliation|"
     r"prospection|t[eé]l[eé]?prospect(?:eur|ion)|closing\b|lead\s*gen|"
     r"graphiste|motion\s+design|montage\s+vid[eé]o|traduct(?:eur|ion)|"
-    r"r[eé]dacteur\s+web(?!\s+d[eé]v)|seo\s+uniquement|"
+    r"r[eé]dacteur\s+web(?!\s+d[eé]v)|"
+    r"seo\b|r[eé]f[eé]rencement|"
     r"comptable|logo\b|monteur\s+film|"
-    r"assistante?\s+administratif|community\b"
+    r"assistante?\s+administratif|community\b|"
+    r"r[eé]partition\s+codeur"
     r")\b"
 )
 
@@ -97,21 +122,21 @@ def is_it_dev_message(text: str) -> bool:
     """Heuristique : IT/dev à répondre — refuse com/ads/apporteur et neutres.
 
     Un lien Codeur seul ne suffit plus : il faut un signal tech (titre ou slug).
+    Face à du SEO/com : exige un signal *fort* (stack/build), pas juste WordPress.
     """
     t = (text or "").strip()
     if not t:
         return False
     blob = _signal_blob(t)
-    pos_n = len(_IT_POS.findall(blob))
-    neg_n = len(_IT_NEG.findall(blob))
-    pos = pos_n > 0
-    neg = neg_n > 0
-    if neg and not pos:
+    strong = bool(_IT_STRONG.search(blob))
+    weak = bool(_IT_WEAK.search(blob))
+    neg = bool(_IT_NEG.search(blob))
+    if neg and not strong:
         return False
-    if pos and not neg:
+    if strong:
         return True
-    if pos and neg:
-        return pos_n >= neg_n
+    if weak and not neg:
+        return True
     # Neutre (ex. « Projet confidentiel ») : pas dans la file « à répondre »
     return False
 
@@ -167,7 +192,42 @@ def _parse_structured(out: dict[str, Any]) -> Any:
         return raw
 
 
-def _find_opp_by_source_id(source_id: str) -> dict[str, Any] | None:
+def _row_matches_source_id(row: dict[str, Any], source_id: str) -> bool:
+    sid = str(row.get("sourceId") or row.get("source_id") or "")
+    url = str(row.get("url") or "")
+    if sid == source_id or (source_id and source_id in url):
+        return True
+    # id parfois dans le path Codeur
+    if source_id and (f"/{source_id}-" in url or f"/{source_id}/" in url):
+        return True
+    return False
+
+
+def _title_match_score(title: str, title_hint: str) -> int:
+    """Score heuristique pour prioriser opportunity_get (list Texer sans sourceId)."""
+    hint = (title_hint or "").casefold().strip()
+    t = (title or "").casefold().strip()
+    if not hint or not t:
+        return 0
+    if hint == t or hint in t or t in hint:
+        return 3
+    if hint[:48] in t or t[:48] in hint:
+        return 2
+    ht = set(re.findall(r"[a-z0-9àâäéèêëïîôùûüç]{4,}", hint))
+    tt = set(re.findall(r"[a-z0-9àâäéèêëïîôùûüç]{4,}", t))
+    if ht and tt and len(ht & tt) >= 2:
+        return 1
+    return 0
+
+
+def _find_opp_by_source_id(
+    source_id: str,
+    *,
+    title_hint: str = "",
+) -> dict[str, Any] | None:
+    """Retrouve une opp Codeur. ``opportunity_list`` omet souvent sourceId/url → enrichit via get."""
+    if not source_id:
+        return None
     listed = _mcp(
         "opportunity_list",
         {
@@ -177,27 +237,41 @@ def _find_opp_by_source_id(source_id: str) -> dict[str, Any] | None:
         },
     )
     data = _parse_structured(listed)
-    rows = []
+    rows: list[Any] = []
     if isinstance(data, list):
         rows = data
     elif isinstance(data, dict):
         rows = data.get("data") or data.get("items") or data.get("opportunities") or []
     for row in rows or []:
-        if not isinstance(row, dict):
+        if isinstance(row, dict) and _row_matches_source_id(row, source_id):
+            return row
+
+    # List tronquée : prioriser les titres proches puis opportunity_get
+    ranked: list[tuple[int, dict[str, Any]]] = []
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("id"):
             continue
-        sid = str(row.get("sourceId") or row.get("source_id") or "")
-        url = str(row.get("url") or "")
-        if sid == source_id or source_id in url:
-            return row
-        # id parfois dans le path
-        if f"/{source_id}-" in url or f"/{source_id}/" in url:
-            return row
+        score = _title_match_score(str(row.get("title") or ""), title_hint)
+        ranked.append((score, row))
+    ranked.sort(key=lambda x: (-x[0], str(x[1].get("id") or "")))
+    has_hint_hits = bool(ranked and ranked[0][0] > 0)
+    probed = 0
+    for score, row in ranked:
+        if has_hint_hits and score <= 0:
+            break
+        if not has_hint_hits and probed >= 15:
+            break
+        probed += 1
+        got = _mcp("opportunity_get", {"opportunityId": str(row["id"])})
+        detail = _parse_structured(got)
+        if isinstance(detail, dict) and _row_matches_source_id(detail, source_id):
+            return detail
     return None
 
 
 def _ensure_from_codeur(url: str, source_id: str, title_hint: str) -> dict[str, Any]:
     """Crawl puis match ; sinon create manuelle."""
-    found = _find_opp_by_source_id(source_id)
+    found = _find_opp_by_source_id(source_id, title_hint=title_hint)
     if found and found.get("id"):
         return {"ok": True, "opportunity": found, "created": False}
 
@@ -208,7 +282,7 @@ def _ensure_from_codeur(url: str, source_id: str, title_hint: str) -> dict[str, 
     if not crawl.get("ok"):
         # on tente quand même create
         pass
-    found = _find_opp_by_source_id(source_id)
+    found = _find_opp_by_source_id(source_id, title_hint=title_hint)
     if found and found.get("id"):
         return {"ok": True, "opportunity": found, "created": False, "crawled": True}
 
@@ -230,7 +304,7 @@ def _ensure_from_codeur(url: str, source_id: str, title_hint: str) -> dict[str, 
         oid = data.get("id") or (data.get("data") or {}).get("id")
     if not oid:
         # Souvent déjà créée côté Slack/Texer → re-match
-        found = _find_opp_by_source_id(source_id)
+        found = _find_opp_by_source_id(source_id, title_hint=title_hint)
         if found and found.get("id"):
             return {"ok": True, "opportunity": found, "created": False, "recovered": True}
         return {
@@ -498,7 +572,8 @@ def process_slack_text(text: str, *, ref: str | None = None) -> dict[str, Any]:
             error=soft_msg,
         )
         report["suivi_id"] = soft.get("id")
-        _notify("Codeur · IT détecté", soft_msg)
+        # Pas de toast soft : trop bruyant ; visible dans Suivi seulement
+        report["notified"] = False
         return report
 
     link = ""

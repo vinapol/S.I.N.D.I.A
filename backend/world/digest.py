@@ -115,8 +115,11 @@ def status(user_id: str | None = None) -> dict[str, Any]:
     }
 
 
-def _open_plans_summary(user_id: str, limit: int = 12) -> tuple[list[str], int]:
+def _open_plans_summary(
+    user_id: str, limit: int = 12
+) -> tuple[list[str], int, list[dict]]:
     lines: list[str] = []
+    rows_out: list[dict] = []
     try:
         from world.plan import list_plans
 
@@ -125,10 +128,30 @@ def _open_plans_summary(user_id: str, limit: int = 12) -> tuple[list[str], int]:
         for p in plans:
             goal = (p.get("goal") or "?").strip()
             scen = (p.get("scenario") or "?").upper()
+            pid = str(p.get("id") or "")
             lines.append(f"[{scen}] {goal}")
-        return lines, len(plans)
+            inv = None
+            for step in p.get("steps") or []:
+                if not isinstance(step, dict):
+                    continue
+                action = step.get("action") if isinstance(step.get("action"), dict) else {}
+                inv = action.get("invoice_number") or inv
+            rows_out.append(
+                {
+                    "id": pid,
+                    "goal": goal,
+                    "scenario": p.get("scenario"),
+                    "invoice_number": inv,
+                    "pending_send_invoice": bool(inv),
+                }
+            )
+        return lines, len(plans), rows_out
     except Exception:
-        return [], 0
+        return [], 0, []
+
+
+def _pending_invoice_sends(plans: list[dict]) -> list[dict]:
+    return [p for p in plans if p.get("pending_send_invoice") and p.get("invoice_number")]
 
 
 def _recent_facts_summary(user_id: str, limit: int = 5) -> list[str]:
@@ -152,8 +175,29 @@ def compose_evening_text(
     open_goals: list[str] | None = None,
     open_n: int = 0,
     recent_facts: list[str] | None = None,
+    pending_invoices: list[dict] | None = None,
+    predict_line: str | None = None,
+    day_goal_line: str | None = None,
+    day_goal_opps: list[dict] | None = None,
 ) -> str:
     parts = ["Résumé du soir."]
+    if day_goal_line:
+        parts.append(day_goal_line)
+        for o in (day_goal_opps or [])[:5]:
+            title = (o.get("title") or o.get("url") or "?")[:80]
+            url = (o.get("url") or "").strip()
+            parts.append(f"— {title}" + (f"\n  {url}" if url else ""))
+    pend = pending_invoices or []
+    if pend:
+        parts.append(
+            f"{len(pend)} facture{'s' if len(pend) != 1 else ''} "
+            f"en attente d'envoi HITL :"
+        )
+        for p in pend[:5]:
+            parts.append(
+                f"— {p.get('invoice_number')} "
+                f"(plan {str(p.get('id') or '')[:8]}…)"
+            )
     if open_n:
         parts.append(
             f"{open_n} plan{'s' if open_n != 1 else ''} HITL encore ouvert"
@@ -168,7 +212,33 @@ def compose_evening_text(
         parts.append(f"{len(facts)} fait{'s' if len(facts) != 1 else ''} récent{'s' if len(facts) != 1 else ''} :")
         for f in facts[:3]:
             parts.append(f"· {f}")
-    return " ".join(parts)
+    if predict_line:
+        parts.append(predict_line)
+    return "\n".join(parts)
+
+
+def _day_goal_evening(user_id: str) -> tuple[str | None, list[dict], dict | None]:
+    """Ligne + top opportunités pour le digest soir."""
+    try:
+        from world.day_goal import day_goal_status, list_day_opportunities
+
+        st = day_goal_status(user_id)
+        if not st.get("active"):
+            return None, [], None
+        goal = st.get("goal") or {}
+        inbox = list_day_opportunities(user_id, limit=8)
+        opps = list(inbox.get("data") or [])
+        n = int(inbox.get("count") or st.get("opportunity_count") or 0)
+        stats = goal.get("stats") or {}
+        line = (
+            f"Mandat « {str(goal.get('goal') or '')[:80]} » : "
+            f"{n} opportunité(s) "
+            f"(seed queries={stats.get('queries', 0)}, "
+            f"pages={stats.get('pages_read', 0)})."
+        )
+        return line, opps, st
+    except Exception:
+        return None, [], None
 
 
 def run_morning_digest(
@@ -263,12 +333,28 @@ def run_evening_digest(
     if not ACTIVE and not force:
         return {"ok": True, "skipped": True, "reason": "inactive", "kind": "evening"}
 
-    open_goals, open_n = _open_plans_summary(uid)
+    open_goals, open_n, plan_rows = _open_plans_summary(uid)
+    pending_inv = _pending_invoice_sends(plan_rows)
     recent = _recent_facts_summary(uid, limit=5)
+    dg_line, dg_opps, dg_status = _day_goal_evening(uid)
+    predict_line = None
+    predict_payload: dict[str, Any] | None = None
+    try:
+        from world.predict import predict_brief_line
+
+        predict_payload = predict_brief_line(uid)
+        if isinstance(predict_payload, dict):
+            predict_line = predict_payload.get("line")
+    except Exception:
+        predict_payload = None
     text = compose_evening_text(
         open_goals=open_goals,
         open_n=open_n,
         recent_facts=recent,
+        pending_invoices=pending_inv,
+        predict_line=predict_line,
+        day_goal_line=dg_line,
+        day_goal_opps=dg_opps,
     )
 
     briefing: dict[str, Any] = {}
@@ -298,7 +384,11 @@ def run_evening_digest(
         "open_goals": open_goals,
         "recent_facts": recent,
         "briefing": briefing,
-        "plans": [{"goal": g} for g in open_goals],
+        "plans": plan_rows or [{"goal": g} for g in open_goals],
+        "pending_invoice_sends": pending_inv,
+        "predict": predict_payload,
+        "day_goal": dg_status,
+        "day_goal_opportunities": dg_opps,
     }
     if isinstance(briefing, dict) and briefing.get("error"):
         out["error"] = briefing["error"]

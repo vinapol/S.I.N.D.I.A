@@ -19,10 +19,15 @@ from documents.structured import _escape_xml, create_structured_document
 from tools.web_search import web_search
 
 MAX_RESULTS = int(os.getenv("RESEARCH_DOC_MAX_RESULTS", "5"))
-READ_PAGES_DEFAULT = int(os.getenv("RESEARCH_DOC_READ_PAGES", "2"))
+READ_PAGES_DEFAULT = int(
+    os.getenv("RESEARCH_DOC_READ_PAGES")
+    or os.getenv("WEB_SEARCH_READ_PAGES")
+    or "2"
+)
 READ_CHARS_DEFAULT = int(os.getenv("RESEARCH_DOC_READ_CHARS", "2500"))
 
 _DOC_TYPE_RULES = (
+    (r"(?i)\b(?:pr[eé]sentation|slides?|powerpoint|pptx)\b", "presentation"),
     (r"(?i)\bbrief\s+concurren|\bconcurren(?:t|ce|tiel)|benchmark\b", "brief"),
     (r"(?i)\brapport\b|\breport\b", "report"),
     (r"(?i)\bresearch[- ]?notes?\b|\bnotes?\s+de\s+recherche\b", "research-notes"),
@@ -59,7 +64,25 @@ def detect_research_doc_type(text: str) -> str:
 _ORCHESTRATION_HINT_RE = re.compile(
     r"(?i)\b(?:research_and_document|documente|recherche\s+et|"
     r"note(?:s)?\s+de\s+recherche|brief\s+concurren|veille\s+document|"
-    r"fais\s+(?:moi\s+)?une?\s+(?:note|brief|rapport))\b"
+    r"fais\s+(?:moi\s+)?une?\s+(?:note|brief|rapport|pr[eé]sentation)|"
+    r"pr[eé]sentation|slides?|powerpoint|\bpptx\b)\b"
+)
+
+# Format de sortie / intent ≠ sujet web (sinon Serper cherche « powerpoint »)
+_OUTPUT_FORMAT_RE = re.compile(
+    r"(?i)\b(?:"
+    r"une?\s+pr[eé]sentation(?:\s+pptx)?|"
+    r"pr[eé]sentation(?:\s+pptx)?|"
+    r"slides?(?:\s+pptx)?|"
+    r"powerpoint|\bpptx\b|\bppt\b|"
+    r"en\s+(?:md|markdown|html|docx|pdf)|"
+    r"format\s+[:=]?\s*\w+"
+    r")\b"
+)
+
+_BAD_FINDING_RE = re.compile(
+    r"(?i)couldn.?t\s+load|ad\s+blockers?|browser\s+extension|"
+    r"check\s+your\s+connection|site\s+couldn"
 )
 
 
@@ -71,6 +94,7 @@ def extract_research_query(msg: str, query: str | None = None) -> str:
         candidate
         and len(candidate) <= 120
         and not _ORCHESTRATION_HINT_RE.search(candidate)
+        and not _OUTPUT_FORMAT_RE.search(candidate)
     ):
         return candidate[:300]
 
@@ -95,12 +119,13 @@ def extract_research_query(msg: str, query: str | None = None) -> str:
         r"brief\s+concurren\w*|"
         r"notes?\s+de\s+recherche|"
         r"document\s+structur\w*|"
-        r"en\s+(?:md|markdown|html)|"
         r"avec\s+sources?|"
         r"sur\s+le\s+web)\b",
         " ",
         cleaned,
     )
+    # Retirer format de sortie (présentation / pptx / md…) du sujet web
+    cleaned = _OUTPUT_FORMAT_RE.sub(" ", cleaned)
     cleaned = re.sub(
         r"(?i)^\s*(?:sur|à\s+propos\s+de|au\s+sujet\s+de|concernant)\s+",
         "",
@@ -133,9 +158,16 @@ def _guess_title(query: str, doc_type: str, content: str | None = None) -> str:
     prefixes = {
         "brief": "Brief concurrent — ",
         "report": "Rapport — ",
+        "presentation": "",
         "research-notes": "Recherche — ",
     }
-    return (prefixes.get(doc_type, "Recherche — ") + q)[:120]
+    # Titre propre : sans restes « pptx / présentation »
+    q_clean = _OUTPUT_FORMAT_RE.sub(" ", q)
+    q_clean = re.sub(r"\s+", " ", q_clean).strip(" ?.!,;:-") or q
+    prefix = prefixes.get(doc_type, "Recherche — ")
+    if doc_type == "presentation":
+        return q_clean[:120]
+    return (prefix + q_clean)[:120]
 
 
 def _today() -> str:
@@ -156,6 +188,27 @@ def _clip(text: str, n: int) -> str:
     return t[: max(0, n - 1)].rstrip() + "…"
 
 
+def detect_pptx_theme(text: str) -> str:
+    """Palette demandée dans le message (charcoal|ocean|paper|forest)."""
+    m = re.search(
+        r"(?i)\b(?:th[eè]me|palette|style)\s*[:=]?\s*"
+        r"(charcoal|ocean|paper|forest|ambre|teal|clair|creme|cream|vert|green|blue)\b",
+        text or "",
+    )
+    if m:
+        return m.group(1).lower()
+    for name in ("charcoal", "ocean", "paper", "forest"):
+        if re.search(rf"(?i)\b{name}\b", text or ""):
+            # éviter faux positifs trop larges sauf mots palette
+            if name in ("paper", "forest") and not re.search(
+                r"(?i)\b(?:th[eè]me|palette|style|pptx|pr[eé]sentation)\b",
+                text or "",
+            ):
+                continue
+            return name
+    return "charcoal"
+
+
 def build_research_xml(
     *,
     query: str,
@@ -163,29 +216,37 @@ def build_research_xml(
     pages: list[dict] | None = None,
     doc_type: str = "research-notes",
     title: str | None = None,
+    theme: str | None = None,
 ) -> str:
     """XML catalogue avec URLs/sources + findings (snippets / pages lues)."""
-    dtype = doc_type if doc_type in {
-        "research-notes", "brief", "report", "note", "generic",
+    raw_type = (doc_type or "").strip().lower().replace("_", "-")
+    if raw_type in {"slides", "slide", "pptx"}:
+        raw_type = "presentation"
+    dtype = raw_type if raw_type in {
+        "research-notes", "brief", "report", "note", "generic", "presentation",
     } else "research-notes"
     doc_title = (title or _guess_title(query, dtype)).strip() or "Recherche"
     today = _today()
     pages = pages or []
+    theme_name = (theme or "charcoal").strip().lower() or "charcoal"
 
-    source_items: list[str] = []
+    source_rows: list[dict[str, str]] = []
     for h in hits:
         if not isinstance(h, dict):
             continue
         url = (h.get("url") or "").strip()
         ht = (h.get("title") or "").strip() or "sans titre"
-        if url:
-            source_items.append(f"{ht} — {url}")
-        elif ht:
-            source_items.append(ht)
-    if not source_items:
-        source_items.append(f"Aucun résultat web pour « {query} ».")
+        source_rows.append({"title": ht, "url": url, "label": f"{ht} — {url}" if url else ht})
+    if not source_rows:
+        source_rows.append(
+            {
+                "title": f"Aucun résultat web pour « {query} ».",
+                "url": "",
+                "label": f"Aucun résultat web pour « {query} ».",
+            }
+        )
 
-    findings: list[str] = []
+    findings: list[dict[str, str]] = []
     page_by_url = {
         (p.get("url") or "").strip(): p
         for p in pages
@@ -199,21 +260,36 @@ def build_research_xml(
         snip = (h.get("snippet") or "").strip()
         page = page_by_url.get(url) or {}
         body = (page.get("text") or "").strip()
-        if body:
-            findings.append(f"{ht} : {_clip(body, 320)}")
-        elif snip:
-            findings.append(f"{ht} : {_clip(snip, 220)}")
+        if body and not _BAD_FINDING_RE.search(body):
+            findings.append({"title": ht, "url": url, "text": _clip(body, 320)})
+        elif snip and not _BAD_FINDING_RE.search(snip):
+            findings.append({"title": ht, "url": url, "text": _clip(snip, 220)})
     if not findings:
         findings.append(
-            f"Veille documentée sur « {query} » — sources listées, contenu à enrichir."
+            {
+                "title": query,
+                "url": "",
+                "text": f"Veille documentée sur « {query} » — sources listées, contenu à enrichir.",
+            }
         )
 
+    def _item_xml(title: str, url: str, body: str = "") -> str:
+        attrs = ""
+        if url:
+            attrs += f' url="{_escape_xml(url)}"'
+        if title:
+            attrs += f' title="{_escape_xml(title)}"'
+        text = body or (f"{title} — {url}" if url else title)
+        return f"    <item{attrs}>{_escape_xml(text)}</item>"
+
     sources_xml = "\n".join(
-        f"    <item>{_escape_xml(s)}</item>" for s in source_items[:10]
+        _item_xml(r["title"], r["url"], r["label"]) for r in source_rows[:10]
     )
     findings_xml = "\n".join(
-        f"    <item>{_escape_xml(f)}</item>" for f in findings[:10]
+        _item_xml(f["title"], f["url"], f"{f['title']} : {f['text']}")
+        for f in findings[:10]
     )
+    source_items = [r["label"] for r in source_rows]
     summary = _escape_xml(
         _clip(
             f"Recherche web sur « {query} » — {len(hits)} source(s)"
@@ -223,7 +299,71 @@ def build_research_xml(
         )
     )
 
-    if dtype == "brief":
+    if dtype == "presentation":
+        # Pas de slide titre ici : pptx_export en crée une depuis <meta>.
+        # Layouts : 1ère finding courte → quote ; sources → two-column ; sinon bullets.
+        slide_chunks: list[str] = []
+        for i, finding in enumerate(findings[:6], 1):
+            st = finding.get("title") or f"Point {i}"
+            body = finding.get("text") or ""
+            url = finding.get("url") or ""
+            chunks = [c.strip() for c in re.split(r"(?<=[.!?])\s+", body) if c.strip()]
+            if not chunks:
+                chunks = [body] if body else [st]
+            layout = "quote" if i == 1 and len(chunks[0]) <= 160 else "bullets"
+            if layout == "quote":
+                inner = f"<p>{_escape_xml(_clip(chunks[0], 180))}</p>"
+                if url:
+                    inner += (
+                        f'<item url="{_escape_xml(url)}" title="{_escape_xml(st)}">'
+                        f"{_escape_xml(url)}</item>"
+                    )
+            else:
+                inner = "".join(
+                    f"<p>{_escape_xml(_clip(c, 140))}</p>" for c in chunks[:3]
+                )
+                if url:
+                    inner += (
+                        f'<item url="{_escape_xml(url)}" title="Source">'
+                        f"{_escape_xml(url)}</item>"
+                    )
+            slide_chunks.append(
+                f'    <slide title="{_escape_xml(_clip(st, 80))}" '
+                f'layout="{layout}">{inner}</slide>'
+            )
+        # Sources en 2 colonnes cliquables
+        left_src = source_rows[:3]
+        right_src = source_rows[3:6]
+        col_l = "\n".join(
+            f"        <item url=\"{_escape_xml(r['url'])}\" "
+            f"title=\"{_escape_xml(r['title'])}\">"
+            f"{_escape_xml(_clip(r['title'], 80))}</item>"
+            for r in left_src
+            if r.get("title")
+        )
+        col_r = "\n".join(
+            f"        <item url=\"{_escape_xml(r['url'])}\" "
+            f"title=\"{_escape_xml(r['title'])}\">"
+            f"{_escape_xml(_clip(r['title'], 80))}</item>"
+            for r in right_src
+            if r.get("title")
+        )
+        if not col_r:
+            col_r = (
+                f"        <item>{_escape_xml('Pages lues : ' + str(len(pages)))}</item>"
+            )
+        slide_chunks.append(
+            '    <slide title="Sources" layout="two-column">\n'
+            f"      <column>\n{col_l}\n      </column>\n"
+            f"      <column>\n{col_r}\n      </column>\n"
+            "    </slide>"
+        )
+        sections = (
+            f'  <section id="slides">\n'
+            + "\n".join(slide_chunks)
+            + "\n  </section>"
+        )
+    elif dtype == "brief":
         sections = (
             f'  <section id="context"><p>{summary}</p></section>\n'
             f'  <section id="objectives">\n'
@@ -261,12 +401,26 @@ def build_research_xml(
         )
         dtype = "research-notes"
 
+    meta_extra = f"    <theme>{_escape_xml(theme_name)}</theme>\n"
+    if dtype == "presentation":
+        meta_extra += (
+            "    <project>"
+            + _escape_xml(
+                _clip(
+                    f"{len(hits)} sources · {len(pages)} pages lues · veille web",
+                    120,
+                )
+            )
+            + "</project>\n"
+        )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<document type="{_escape_xml(dtype)}" template="default">\n'
+        f'<document type="{_escape_xml(dtype)}" template="default" '
+        f'theme="{_escape_xml(theme_name)}">\n'
         f"  <meta>\n"
         f"    <title>{_escape_xml(doc_title)}</title>\n"
         f"    <date>{today}</date>\n"
+        f"{meta_extra}"
         f"  </meta>\n"
         f"{sections}\n"
         f"</document>\n"
@@ -355,6 +509,7 @@ def research_and_document(
     formats: str | None = "md",
     doc_type: str | None = None,
     title: str | None = None,
+    theme: str | None = None,
     max_chars: int | None = None,
     skip_rewrite: bool | str | None = None,
     allow_offline: bool | str | None = False,
@@ -364,20 +519,32 @@ def research_and_document(
 ) -> dict:
     """web_search (+ read_page) → document structuré sourcé.
 
-    formats: md par défaut (md,html accepté).
+    formats: md par défaut ; présentation → md,pptx,pdf,xml.
     max_sources / max_results: nb de hits web (défaut env/5).
     read_pages: True/int = lire N pages (défaut 2) ; False/0 = snippets seuls.
     allow_offline: si recherche vide, créer le doc depuis le brief (sans web).
     skip_rewrite: défaut True (query déjà nettoyée par extract_research_query).
+    theme: charcoal|ocean|paper|forest (présentations / PDF).
     """
     raw_msg = (content or "").strip()
     q = extract_research_query(raw_msg, query)
     if not q:
         return {"ok": False, "error": "query requis", "sources_count": 0}
 
-    dtype = (doc_type or "").strip().lower()
-    if dtype not in {"research-notes", "brief", "report", "note", "generic"}:
+    dtype = (doc_type or "").strip().lower().replace("_", "-")
+    if dtype in {"slides", "slide", "pptx"}:
+        dtype = "presentation"
+    if dtype not in {
+        "research-notes",
+        "brief",
+        "report",
+        "note",
+        "generic",
+        "presentation",
+    }:
         dtype = detect_research_doc_type(raw_msg or q)
+
+    theme_name = (theme or "").strip() or detect_pptx_theme(raw_msg)
 
     n = _as_int(
         max_sources if max_sources is not None else max_results,
@@ -395,7 +562,17 @@ def research_and_document(
     else:
         n_read = 0
     chars = _as_int(max_chars, READ_CHARS_DEFAULT, lo=500, hi=20000)
-    fmt = (formats or "md").strip() or "md"
+    fmt = (formats or "").strip()
+    if not fmt:
+        fmt = "md,pptx,pdf,xml" if dtype == "presentation" else "md"
+    elif dtype == "presentation":
+        low = fmt.lower()
+        for extra in ("pptx", "pdf", "xml"):
+            if extra not in low:
+                fmt = f"{fmt},{extra}"
+                low = fmt.lower()
+    if re.search(r"(?i)\bpdf\b", raw_msg) and "pdf" not in fmt.lower():
+        fmt = f"{fmt},pdf"
     # Query déjà extraite → pas de rewrite LLM (évite requêtes dégradées)
     do_skip_rewrite = True if skip_rewrite is None else _as_bool(skip_rewrite)
     offline = _as_bool(allow_offline)
@@ -497,6 +674,7 @@ def research_and_document(
             pages=pages,
             doc_type=dtype,
             title=doc_title,
+            theme=theme_name,
         )
 
     save = save_fn or create_structured_document

@@ -95,3 +95,17 @@ def test_get_world_state_shape(monkeypatch):
     assert "legacy" in st
     assert "state" in st  # DigitalState ou null selon DIGITAL_STATE_V1
     assert "digital_state_v1" in st
+
+
+def test_merge_latest_mesures_prefers_freshest():
+    a = [
+        {"metrique": "cpu_pct", "valeur": 10, "mesure_at": "2026-12-01T10:00:00"},
+        {"metrique": "ram_pct", "valeur": 50, "mesure_at": "2026-12-01T10:00:00"},
+    ]
+    b = [
+        {"metrique": "cpu_pct", "valeur": 90, "mesure_at": "2026-12-01T11:00:00"},
+    ]
+    merged = ws._merge_latest_mesures(a, b)
+    by = {m["metrique"]: m["valeur"] for m in merged}
+    assert by["cpu_pct"] == 90
+    assert by["ram_pct"] == 50

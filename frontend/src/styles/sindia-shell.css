@@ -813,7 +813,8 @@ button.viewer-expand {
   min-height: 0;
   flex: 1;
   display: grid;
-  grid-template-rows: minmax(180px, 0.46fr) minmax(0, 0.54fr);
+  /* Zone avatar plus haute → skin SINDIA plus grand en dock */
+  grid-template-rows: minmax(240px, 0.56fr) minmax(0, 0.44fr);
   gap: 0;
 }
 
@@ -918,9 +919,9 @@ button.viewer-expand {
   grid-template-rows: auto minmax(0, 1fr);
   border-radius: var(--radius);
   overflow: hidden;
-  min-width: 200px;
-  min-height: 320px;
-  max-width: min(420px, calc(100vw - 16px));
+  min-width: 240px;
+  min-height: 400px;
+  max-width: min(480px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   background: var(--glass-strong);
   border: 1px solid var(--stroke-strong);
@@ -1009,7 +1010,7 @@ button.viewer-expand {
 
 @media (max-width: 720px) {
   .chat-stage {
-    grid-template-rows: minmax(140px, 0.38fr) minmax(0, 0.62fr);
+    grid-template-rows: minmax(200px, 0.48fr) minmax(0, 0.52fr);
   }
   .chat-stage.chat-stage--avatar-float {
     grid-template-rows: minmax(0, 1fr);
@@ -1586,7 +1587,7 @@ button.viewer-expand {
 }
 
 @media (max-width: 1024px) {
-  .app {
+  .app:not(.app--mobile) {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
     gap: 12px;
@@ -1598,6 +1599,87 @@ button.viewer-expand {
   .ws-body { grid-template-columns: 1fr; }
   .ws-list-pane { max-height: 38%; }
   .chat-heading-float { max-width: calc(100% - 120px); }
+}
+
+/* ——— Mobile shell : une colonne + tabbar ——— */
+.app.app--mobile {
+  grid-template-columns: 1fr;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  background: var(--bg, #0b1020);
+}
+
+.app.app--mobile > .workspace,
+.app.app--mobile > .chat {
+  grid-row: 1;
+  grid-column: 1;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  height: 100%;
+}
+
+.app.app--mobile-chat > .workspace,
+.app.app--mobile-workspace > .chat {
+  visibility: hidden;
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.app.app--mobile-chat > .chat,
+.app.app--mobile-workspace > .workspace {
+  visibility: visible;
+  pointer-events: auto;
+  position: relative;
+  z-index: 1;
+}
+
+.mobile-tabbar {
+  grid-row: 2;
+  grid-column: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  min-height: 52px;
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: color-mix(in srgb, var(--glass-strong, rgba(16, 22, 40, 0.92)) 92%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  border-top: 1px solid var(--stroke, rgba(255, 255, 255, 0.12));
+  z-index: 30;
+}
+
+.mobile-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim, #9aa3b5);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.mobile-tab.is-active {
+  color: var(--text, #f4f6fb);
+  background: color-mix(in srgb, var(--neon, #6ee7ff) 16%, transparent);
+}
+
+@media (max-width: 720px) {
+  .app.app--mobile .chat-stage.chat-stage--avatar-float {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .app.app--mobile .chat .composer,
+  .app.app--mobile .chat .composer-dock {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

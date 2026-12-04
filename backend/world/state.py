@@ -67,13 +67,14 @@ def group_by_provenance(rows: list[dict]) -> dict[str, list[dict]]:
     return out
 
 
-def _latest_mesures(user_id: str, limit: int = 12) -> list[dict]:
+def _latest_mesures(user_id: str, limit: int = 64) -> list[dict]:
+    """Dernière valeur par métrique pour un user (plafond large : ~30 métriques)."""
     conn = get_connection()
     try:
         rows = conn.execute(
             """
             SELECT DISTINCT ON (metrique)
-                metrique, valeur, unite, anomalie, mesure_at, source
+                metrique, valeur, unite, anomalie, mesure_at, capteur
             FROM mesures
             WHERE user_id = %s
             ORDER BY metrique, mesure_at DESC
@@ -84,6 +85,9 @@ def _latest_mesures(user_id: str, limit: int = 12) -> list[dict]:
         out = []
         for r in rows or []:
             r = dict(r)
+            # Alias historique : projecteurs DigitalState lisent `source`
+            if "source" not in r:
+                r["source"] = r.get("capteur")
             if r.get("mesure_at") is not None and hasattr(r["mesure_at"], "isoformat"):
                 r["mesure_at"] = r["mesure_at"].isoformat()
             out.append(r)
@@ -92,6 +96,25 @@ def _latest_mesures(user_id: str, limit: int = 12) -> list[dict]:
         return []
     finally:
         conn.close()
+
+
+def _merge_latest_mesures(*batches: list[dict]) -> list[dict]:
+    """Fusionne plusieurs lots (user + system) : 1 ligne / métrique, la plus récente."""
+    best: dict[str, dict] = {}
+    for batch in batches:
+        for row in batch or []:
+            key = str(row.get("metrique") or "")
+            if not key:
+                continue
+            prev = best.get(key)
+            if prev is None:
+                best[key] = row
+                continue
+            a = str(row.get("mesure_at") or "")
+            b = str(prev.get("mesure_at") or "")
+            if a >= b:
+                best[key] = row
+    return list(best.values())
 
 
 def _facts_sample(user_id: str, limit: int = 8) -> list[dict]:
@@ -217,7 +240,13 @@ def _causal_brief(user_id: str) -> dict[str, Any]:
 def build_legacy_world_state(user_id: str | None = None) -> dict[str, Any]:
     """Snapshot Phase 14 (facettes) — lecture seule, sans DigitalState."""
     uid = user_id or DEFAULT_USER
-    machine_mesures = _latest_mesures(SYSTEM_USER)
+    # Les jobs perception écrivent les mesures sous le user_id du job (moise),
+    # tandis que les faits d'anomalie restent cloisonnés sous SYSTEM_USER.
+    # On fusionne les deux pour remplir machine/time/agenda/network.
+    machine_mesures = _merge_latest_mesures(
+        _latest_mesures(uid),
+        _latest_mesures(SYSTEM_USER),
+    )
     facts = _facts_sample(uid)
     by_prov = group_by_provenance(list(facts))
     mail_brief: dict[str, Any] = {}
