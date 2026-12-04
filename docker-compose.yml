@@ -33,7 +33,11 @@ services:
   neo4j:
     image: neo4j:5-community
     environment:
-      NEO4J_AUTH: neo4j/sindia2026
+      # Même secret que NEO4J_PASSWORD (backend/.env). Défaut local : sindia.
+      # `make up` charge backend/.env avant l'interpolation.
+      # Un volume déjà créé avec un autre mot de passe le conserve :
+      # aligner NEO4J_PASSWORD, ou recréer le volume neo4j.
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-sindia}
     ports:
       - "7474:7474"   # Browser HTTP
       - "7687:7687"   # Bolt

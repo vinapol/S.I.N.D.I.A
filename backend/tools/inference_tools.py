@@ -287,6 +287,7 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
         "set_ops": sorted(g["set_ops"]),
         "rules": sorted(g.get("rules") or set()),
         "pairs": sorted(derived["pairs"]),
+        "inconsistencies": list(derived.get("inconsistencies") or []),
     }
 
 
@@ -312,10 +313,12 @@ def derive_graph(user_id: str, cap: int = 15, new_only: bool = True) -> dict:
         "new_subsets": sorted(derived["subsets"] - g["subsets"])[:cap],
         "new_instances": sorted(derived["instances"] - g["instances"])[:cap],
         "new_pairs": sorted(derived["pairs"] - g["pairs"])[:cap],
+        "inconsistencies": list(derived.get("inconsistencies") or []),
         "counts": {
             "subsets": len(derived["subsets"]),
             "instances": len(derived["instances"]),
             "pairs": len(derived["pairs"]),
+            "inconsistencies": len(derived.get("inconsistencies") or []),
         },
     }
     if not new_only:
@@ -426,4 +429,5 @@ def deduce_pair(
         "belongs": hit or in_set,
         "negated": negated,
         "pairs": sorted(derived["pairs"]),
+        "inconsistencies": list(derived.get("inconsistencies") or []),
     }

@@ -1,20 +1,36 @@
-# SINDIA backend — dépendances directes
+# SINDIA backend — dépendances du cœur (installables sans torch).
+# Voix lourde : requirements-voice.txt (make setup l'essaie, l'échec n'est pas bloquant).
+
 fastapi>=0.115
 uvicorn>=0.30
 watchfiles>=0.24  # requis pour --reload-exclude (sinon StatReload ignore les excludes)
+python-multipart>=0.0.9  # UploadFile / Form
 psycopg[binary]>=3.2
 openai>=1.60
 python-dotenv>=1.0
+httpx>=0.27
+
+# Mémoire / graphe
 qdrant-client>=1.12
 neo4j>=5.25
+
+# Moteur symbolique optionnel (INFER_BACKEND=clingo). Le défaut reste Python.
+clingo>=5.7
+
+# Documents, web, système
+lxml>=5
+pypdf>=4
+psutil>=5.9
+numpy>=1.26
+scipy>=1.11
+
+# Intégrations (imports paresseux : Google, MCP)
+mcp>=1.8
+google-api-python-client>=2.140
+google-auth>=2.30
+google-auth-oauthlib>=1.2
+
 pytest>=8
-python-pptx>=1.0.0
-python-docx>=1.1.0
-# reportlab déjà via requirements-tools.txt (factures + formats=pdf)
+
+# reportlab, python-pptx, python-docx, ddgs, trimesh
 -r requirements-tools.txt
-# Voix (voice/tts.py) — optionnel : TTS_ENABLED=0 sans ces paquets.
-piper-tts>=1.2  # TTS_ENGINE=piper
-coqui-tts[codec]>=0.28  # TTS_ENGINE=xtts (clone local)
-# edge-tts>=6.1  # TTS_ENGINE=edge
-# kokoro + numpy + scipy : TTS_ENGINE=kokoro
-pyworld>=0.3  # prosodie plate ; requiert setuptools<81 (pkg_resources)

@@ -19,10 +19,10 @@ Couche **exécution**. Pas de parsing de texte libre ici.
 
 | Tool | Intent | Backend |
 |------|--------|---------|
-| `create_memory` | REMEMBER | Postgres |
-| `recall_memory` | RECALL | Postgres (+ RAG plus tard) |
-| `infer_membership` | INFER | `core/infer.py` → Neo4j plus tard |
-| `search_docs` | SEARCH | Qdrant |
+| `create_memory` | REMEMBER | Postgres (+ Qdrant, best-effort) |
+| `recall_memory` | RECALL | Postgres + Qdrant |
+| `deduce_membership` | DEDUCE | `core/infer.py` (clingo si `INFER_BACKEND`) ; persistance Postgres ou Neo4j |
+| `search_facts` | RECALL (RAG) | Qdrant |
 | `run_python` | RUN_PYTHON | sandbox subprocess + whitelist stdlib |
 | `analyze_image` | VISION | `perception/vision.py` (Ollama `LLM_MODEL_VISION` / remote / stub) |
 
