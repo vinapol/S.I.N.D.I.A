@@ -1,6 +1,9 @@
-/** Patch fetch : credentials + Bearer + détection 401. */
+/** Patch fetch : cookie de session (credentials) + détection 401.
+ *  Le jeton n'est pas relu depuis le Web Storage : seul le cookie HttpOnly
+ *  voyage, et un script de la page ne peut pas le lire.
+ */
 
-import { getStoredToken, setStoredToken } from "../api/auth";
+import { purgeLegacyAuthToken } from "../api/auth";
 
 type AuthListener = () => void;
 const listeners = new Set<AuthListener>();
@@ -11,7 +14,7 @@ export function onAuthRequired(fn: AuthListener): () => void {
 }
 
 function emitAuthRequired() {
-  setStoredToken(null);
+  purgeLegacyAuthToken();
   listeners.forEach((fn) => fn());
 }
 
@@ -24,10 +27,6 @@ export function installAuthFetch() {
   const original = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers || undefined);
-    const tok = getStoredToken();
-    if (tok && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${tok}`);
-    }
     const next: RequestInit = {
       ...init,
       headers,
