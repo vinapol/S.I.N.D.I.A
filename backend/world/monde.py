@@ -20,6 +20,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from core.compare import canon_op, holds_number
 from core.infer import infer_all
 from core.write_guard import new_contradictions
 
@@ -35,15 +36,22 @@ _EXTRA: dict[str, Projector] = {}
 
 @dataclass(frozen=True)
 class Atom:
-    """Fait du monde commun. ``value is None`` : le fait n'a pas de charge."""
+    """Fait du monde commun.
+
+    ``value is None`` : pas de charge. ``cmp`` est une précondition numérique
+    (``eq`` ``ne`` ``gt`` ``ge`` ``lt`` ``le`` ``range``). ``range`` lit
+    ``value`` comme borne basse et ``high`` comme borne haute, inclusives.
+    """
 
     domain: str
     pred: str
     args: tuple[str, ...]
     value: str | None = None
+    cmp: str | None = None
+    high: str | None = None
 
     def key(self) -> tuple:
-        return (self.domain, self.pred, self.args, self.value)
+        return (self.domain, self.pred, self.args, self.value, self.cmp, self.high)
 
 
 def _canon_value(value: Any) -> str | None:
@@ -160,13 +168,28 @@ class Monde:
     extra: dict
 
     def holds(self, atom: Atom) -> bool:
-        """Vrai si l'atome est projeté. ``value is None`` ignore la charge."""
+        """Vrai si l'atome est projeté.
+
+        Sans ``cmp`` (ou ``eq``) : égalité de la charge, ou charge ignorée
+        si ``value is None``. Avec un seuil, la charge observée est un nombre.
+        """
+        kind = None
+        if atom.cmp:
+            kind = canon_op(atom.cmp)
+        elif atom.value is not None:
+            kind = "eq"
         for got in self.atoms:
             if got.domain != atom.domain or got.pred != atom.pred:
                 continue
             if got.args != atom.args:
                 continue
-            if atom.value is None or got.value == atom.value:
+            if kind is None:
+                return True
+            if kind == "eq" and atom.cmp is None:
+                if got.value == atom.value:
+                    return True
+                continue
+            if holds_number(got.value, kind, atom.value, atom.high):
                 return True
         return False
 
