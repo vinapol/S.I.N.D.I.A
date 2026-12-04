@@ -77,6 +77,10 @@ make help           # liste des cibles
 | Neo4j | `7474` / `7687` |
 | Redis | `6380` |
 
+Moteur symbolique : Python par défaut (`INFER_BACKEND=python`). `clingo`
+reproduit la même clôture et accepte des règles à variables. Détail :
+`backend/core/MODELE_SYMBOLIQUE_ASP.md`.
+
 Seed graphe / mémoire (optionnel, ontologie générique) :
 
 ```bash

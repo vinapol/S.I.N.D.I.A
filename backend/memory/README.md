@@ -1,25 +1,27 @@
-# Mémoire SINDIA (MVP)
+# Mémoire SINDIA
 
 ## SQL — `schema.sql`
 
-À remplir ici. Postgres **SINDIA** (compose dédié) :
+Postgres **SINDIA** (compose dédié) :
 
 `postgresql://sindia:sindia@127.0.0.1:5433/sindia`
 
-Le fichier est auto-appliqué au **premier** `docker compose up` (initdb).
+Le schéma initial est appliqué au **premier** `docker compose up` (initdb).
+Les évolutions suivantes sont dans `memory/migrations/`.
 
-### Contrat tool `remember_fact`
+### Contrat tool `create_memory`
 
-Entrée : texte (+ tags optionnels).  
-Sortie : fait persisté avec `id`.
+Entrée : texte (+ tags optionnels), `user_id`.  
+Sortie : fait persisté avec `id`. Une écriture qui contredit un fait vivant
+ne supprime rien : les deux sont marqués `conflit` (tranchage HITL).
 
-Colonnes utiles (indicatif) :
-- `facts.id`
-- `facts.content` (texte du fait)
-- `facts.tags` (tableau texte ou table `fact_tags`)
-- `facts.created_at`
-- `facts.user_id` (si multi-utilisateur plus tard)
+Colonnes utiles :
+- `facts.id`, `facts.content`, `facts.tags`, `facts.user_id`
+- `facts.valid_from` / `facts.valid_until` (rétractation)
+- `facts.source`, `facts.confiance`, `facts.conflit`
 
-### RAG — `search_docs`
+### RAG
 
-Hors SQL (Qdrant). Les docs / embeddings viendront ensuite ; le déterminisme route déjà `RECALL` vers ce tool.
+Qdrant (`memory/qdrant_store.py`), embeddings Ollama. L'index est best-effort :
+le fait SQL reste si Qdrant est absent. Le routage `RECALL` appelle
+`recall_memory` (SQL + recherche vectorielle).

@@ -78,8 +78,17 @@ Relations binaires :
 7. déclaration \(R \subseteq A \times B\)
 8. paire \((a,b) \in R\) ⇒ \(a \in A\), \(b \in B\), \((a,b) \in A \times B\)
 
-Stockage MVP : Postgres (`relation_*`). Neo4j prévu plus tard.  
-Code : `infer.py`, `infer_ops.py`, `infer_pairs.py`, `sets.py`.
+Stockage : Postgres (`relation_*`) ou Neo4j (`RELATIONS_BACKEND=neo4j`).
+Le moteur par défaut est Python (`infer_all`). `INFER_BACKEND=clingo` compile
+le même graphe vers un programme ASP (clingo) : même clôture, plus des règles
+à variables et des contraintes d'intégrité. Voir `MODELE_SYMBOLIQUE_ASP.md`.
+
+Un cycle ⊆ ou un atome à la fois ∈ et ∉ n'est pas effacé en silence : la clé
+`inconsistencies` le signale (HITL). La négation explicite reste prioritaire
+dans les ensembles dérivés, comme une exception.
+
+Code : `infer.py`, `infer_close.py`, `infer_ops.py`, `infer_pairs.py`,
+`infer_rules.py`, `asp_backend.py`, `inconsistencies.py`, `sets.py`.
 
 ## Ensembles en Python (bases)
 
@@ -107,21 +116,21 @@ for x in A:
     ...
 ```
 
-Règle SINDIA : pour les constantes d’archi (`INTENTS`, `TOOLS`, `REQUIRED_ARGS`),
-préférer **`frozenset`** (pas de mutation accidentelle).
+Règle SINDIA : pour les constantes d’archi (`INTENTS`, `TOOLS`),
+préférer **`frozenset`** (pas de mutation accidentelle). Le contrat des
+arguments est `TOOL_SPECS` (`req` / `opt`).
 
 Essayer :
 
 ```bash
-cd sindia/backend
-source ../.venv/bin/activate
+cd backend
 PYTHONPATH=. python -c "
-from determinism.sets import INTENTS, REQUIRED_ARGS, is_known_intent
-print('REMEMBER ∈ I ?', is_known_intent('REMEMBER'))
-print('required create_memory:', REQUIRED_ARGS['create_memory'])
-print('⊆ check:', REQUIRED_ARGS['create_memory'] <= frozenset({'user_id','content','tags'}))
+from core.sets import INTENTS, TOOL_SPECS
+from core.infer import infer_all
+print('REMEMBER' in INTENTS)
+print(TOOL_SPECS['create_memory']['req'])
+print(infer_all({('humain','mortel')}, {('platon','humain')})['instances'])
 "
-PYTHONPATH=. python -m determinism.infer   # Platon ∈ mortel
 ```
 
 ## Fichiers
@@ -130,4 +139,7 @@ PYTHONPATH=. python -m determinism.infer   # Platon ∈ mortel
 |---------|------|
 | `sets.py` | Ensembles \(I\), \(T\), `required`, mapping \(f\) |
 | `route_task.py` | Routage intent → tool + check ⊆ |
-| `infer.py` | Mini moteur ∈ / ⊆ (ex. Platon) |
+| `infer.py` | Moteur ∈ / ⊆ / opérations / règles (`infer_all`) |
+| `asp_backend.py` | Même clôture via clingo + règles à variables |
+| `inconsistencies.py` | Cycles ⊆ et contradictions ∈/∉, ⊆/⊄ |
+| `MODELE_SYMBOLIQUE_ASP.md` | Note de conception : ASP, actions, monde unique |

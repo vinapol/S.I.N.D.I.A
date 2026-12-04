@@ -57,6 +57,8 @@ setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
 	@test -d $(VENV) || python3 -m venv $(VENV)
 	@$(PY) -m pip install -U pip
 	@$(PY) -m pip install -r $(BACKEND)/requirements.txt
+	@-echo "→ Voix (optionnelle) : $(BACKEND)/requirements-voice.txt"
+	@-$(PY) -m pip install -r $(BACKEND)/requirements-voice.txt
 	@$(PY) -m pip install pocket-tts --extra-index-url https://download.pytorch.org/whl/cpu
 	@cd $(FRONTEND) && npm install
 	@$(MAKE) -s env
@@ -97,7 +99,8 @@ clean-tts: ## Supprime les WAV générés (backend/data/tts)
 	@echo "→ WAV de synthèse supprimés"
 
 up: ## Démarre la stack (Postgres, Qdrant, Neo4j, Redis)
-	$(COMPOSE) up -d
+	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
+		$(COMPOSE) up -d
 	@$(MAKE) -s banner
 
 banner: ## Affiche les adresses de démarrage

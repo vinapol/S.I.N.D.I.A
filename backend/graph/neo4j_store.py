@@ -25,14 +25,33 @@ from __future__ import annotations
 
 import os
 
-from core.relations_store import norm_symbol
+from pathlib import Path
 
-URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-USER = os.getenv("NEO4J_USER", "neo4j")
-PASSWORD = os.getenv("NEO4J_PASSWORD", "sindia2026")
+from dotenv import load_dotenv
+
+from core.relations_store import norm_symbol
 
 _driver = None
 _contraintes = False
+
+
+def _credentials() -> tuple[str, str, str]:
+    """URI, utilisateur, mot de passe — uniquement depuis l'environnement.
+
+    Aucun secret codé en dur. ``NEO4J_PASSWORD`` doit correspondre au mot de
+    passe qui a initialisé le volume (``NEO4J_AUTH`` dans docker-compose,
+    défaut local ``sindia``, voir ``.env.example``).
+    """
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
+    user = os.getenv("NEO4J_USER", "neo4j")
+    password = os.getenv("NEO4J_PASSWORD", "")
+    if not password:
+        raise ConnectionError(
+            "NEO4J_PASSWORD est vide. Le renseigner dans backend/.env "
+            "(même valeur que docker-compose, voir .env.example)."
+        )
+    return uri, user, password
 
 
 def get_driver():
@@ -40,13 +59,14 @@ def get_driver():
     global _driver
     from neo4j import GraphDatabase
 
+    uri, user, password = _credentials()
     if _driver is None:
-        _driver = GraphDatabase.driver(URI, auth=(USER, PASSWORD))
+        _driver = GraphDatabase.driver(uri, auth=(user, password))
     try:
         _driver.verify_connectivity()
     except Exception as e:
         _driver = None
-        raise ConnectionError(f"Neo4j injoignable sur {URI} : {e}") from e
+        raise ConnectionError(f"Neo4j injoignable sur {uri} : {e}") from e
     return _driver
 
 

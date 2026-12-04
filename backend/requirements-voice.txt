@@ -1,0 +1,8 @@
+# Voix — optionnelle. TTS_ENABLED=0 si ces paquets ne sont pas installés.
+# pyworld réclame setuptools<81 (pkg_resources). coqui / piper tirent torch.
+piper-tts>=1.2
+coqui-tts[codec]>=0.28
+pyworld>=0.3
+# edge-tts>=6.1
+# kokoro>=0.9
+soundfile>=0.12
