@@ -496,3 +496,43 @@ def test_world_snapshots_feed_side_effects(monkeypatch):
     assert decided["outcome"]["status"] == "success"
     assert comp["side_effects"] is True
     assert comp["side_effect_atoms"][0]["args"] == ["intrus", "ensemble"]
+
+
+def test_submit_action_passive_drift_explained(monkeypatch):
+    """Intégration : explains passive → check drift_explained, status inchangé (vocabulaire)."""
+    import world.monde_hitl as hitl
+    import world.passive_transitions as pt
+
+    uid = "test-exec-passive"
+    stored = {}
+    monkeypatch.setattr("world.executors._write_text", lambda p, c: stored.update({str(p): c}) or {"ok": True})
+    monkeypatch.setattr("world.executors._read_text", lambda path: stored.get(str(path)))
+
+    # Entraîne une dérive mail pour explains (hors chemin action).
+    for i in range(8):
+        pt.observe(
+            uid,
+            [{"domain": "digital", "pred": "slot", "args": ["mail.pending_total"], "value": 10 + i}],
+            source="train",
+            now=1_800_000_000.0 + i * 3600,
+        )
+
+    before = assemble(digital={"slots": {"mail.pending_total": {"value": 18, "confidence": 1}}})
+    after = assemble(
+        digital={"slots": {"mail.pending_total": {"value": 19, "confidence": 1}}},
+        graph={"instances": set()},
+    )
+    worlds = iter([before, after])
+    monkeypatch.setattr(hitl, "_observe_world", lambda u: next(worlds))
+
+    action = action_for_goal("créer une note passif : ok", "organisation")
+    queued = submit_action(uid, action, before)
+    assert queued["queued"] is True
+    pred = queued["proposal"]["prediction"]
+    assert "expected_passive" in pred
+    decided = decide_proposal(uid, queued["proposal"]["id"], accept=True, writers=_writers())
+    outcome = decided["outcome"]
+    assert outcome["status"] in {"success", "partial", "failed", "model_only"}
+    comp = outcome["comparison"]
+    assert "n_drift_explained" in comp
+    assert "passive_changes" in comp

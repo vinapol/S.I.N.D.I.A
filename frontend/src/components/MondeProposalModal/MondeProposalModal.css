@@ -128,3 +128,23 @@
 .monde-compare[data-class="run_failed"] {
   border-left-color: #e07a7a;
 }
+
+.monde-passive {
+  margin-top: 0.55rem;
+}
+
+.monde-passive h4 {
+  margin: 0.35rem 0 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted, #9ab);
+}
+
+.monde-passive-label {
+  list-style: none;
+  margin-left: -1.1rem;
+  margin-top: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted, #9ab);
+}

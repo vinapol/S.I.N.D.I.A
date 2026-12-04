@@ -1607,14 +1607,20 @@ def execute_and_verify(
     *,
     before: Any = None,
     observe_world: Callable[[str], Any] | None = None,
+    passive: Any = None,
+    started_at: float | None = None,
 ) -> dict[str, Any]:
     """Appelé seulement après Approuver.
 
     ``before`` est le monde observé juste avant l'exécution. Avec
     ``observe_world``, le monde est relu après ``observe`` pour comparer la
     prédiction (``entry["prediction"]``) et repérer les effets de bord.
+    ``passive`` / ``started_at`` permettent de séparer causé / dérive passive.
     """
     _install()
+    from world.action_stats import now_ts
+
+    t0 = now_ts(started_at)
     plan = dict(entry.get("execution") or {})
     name = str(plan.get("executor") or entry.get("name") or "")
     plan["user_id"] = entry.get("user_id")
@@ -1638,6 +1644,7 @@ def execute_and_verify(
             after = observe_world(str(entry.get("user_id") or ""))
         except Exception:
             after = None
+    dt_s = max(0.0, now_ts() - t0)
     prediction = entry.get("prediction") if isinstance(entry.get("prediction"), dict) else None
     checks = _judge(
         entry.get("add") or [],
@@ -1646,9 +1653,6 @@ def execute_and_verify(
         after=after,
         prediction=prediction,
     )
-    status = _status_of(checks, model_only=False)
-    if run.get("ok") is False:
-        status = "failed"
     notes = list(plan.get("steps") or [])
     if run.get("error"):
         notes.append(str(run["error"]))
@@ -1660,6 +1664,21 @@ def execute_and_verify(
     event_id = str(run.get("event_id") or "")
     if event_id:
         notes.append(f"id événement : {event_id}")
+    from world.compare_outcome import compare
+
+    comparison = compare(
+        prediction,
+        checks,
+        before=before if after is not None else None,
+        after=after,
+        run=run,
+        passive=passive,
+        dt_s=dt_s,
+    )
+    # Après marquage drift_explained (ok=None), comme unverifiable pour le status.
+    status = _status_of(checks, model_only=False)
+    if run.get("ok") is False:
+        status = "failed"
     out: dict[str, Any] = {
         "status": status,
         "real": True,
@@ -1670,6 +1689,7 @@ def execute_and_verify(
             for key, val in observed.items()
         ],
         "run": {k: v for k, v in run.items() if k != "status"},
+        "comparison": comparison,
     }
     if sources:
         out["sources"] = sources
@@ -1677,13 +1697,4 @@ def execute_and_verify(
         out["event_id"] = event_id
     if status == "success" and isinstance(run.get("undo"), dict):
         out["undo"] = run["undo"]
-    from world.compare_outcome import compare
-
-    out["comparison"] = compare(
-        prediction,
-        checks,
-        before=before if after is not None else None,
-        after=after,
-        run=run,
-    )
     return out

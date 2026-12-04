@@ -3,6 +3,7 @@ import {
   decideMondeProposal,
   listMondeProposals,
   type MondeAtom,
+  type MondeExpectedPassive,
   type MondeProposal,
   type MondeThresholdDetail,
 } from "../../api/monde";
@@ -143,7 +144,35 @@ const VERDICT: Record<string, string> = {
   contradicted: "contredit",
   missing: "absent",
   unverifiable: "non vérifiable",
+  drift_explained: "expliqué par la dérive",
 };
+
+const PASSIVE_KIND: Record<string, string> = {
+  drift: "dérive",
+  transition: "transition",
+  ttl: "TTL",
+  observation_only: "observation",
+};
+
+function horizonLabel(seconds: number | undefined): string {
+  if (typeof seconds !== "number" || seconds <= 0) return "l'horizon";
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h`;
+  return `${Math.round(seconds / 86400)} j`;
+}
+
+function passiveLine(row: MondeExpectedPassive, horizonS: number | undefined): string {
+  const head =
+    row.pred === "slot" && row.args.length === 1
+      ? SLOT_FR[row.args[0]] ?? row.args[0]
+      : row.args.length
+        ? `${row.pred}(${row.args.join(", ")})`
+        : row.pred;
+  const cur = row.current ?? "—";
+  const exp = row.expected ?? "—";
+  return `${head} : ${cur} → ≈ ${exp} d'ici ${horizonLabel(horizonS)}`;
+}
 
 /** Popup bloquant : une action imaginée attend une décision. */
 export function MondeProposalModal({ userId }: Props) {
@@ -236,6 +265,30 @@ export function MondeProposalModal({ userId }: Props) {
                 </ul>
               ) : report.comparison.side_effects_checked ? (
                 <p className="monde-muted">Aucun effet non prévu.</p>
+              ) : null}
+              {(report.comparison.passive_changes ?? []).length > 0 ||
+              (report.comparison.n_drift_explained ?? 0) > 0 ? (
+                <div className="monde-passive">
+                  <h4>Changements passifs (non imputés à l&apos;action)</h4>
+                  {(report.comparison.n_drift_explained ?? 0) > 0 ? (
+                    <p className="monde-muted">
+                      {report.comparison.n_drift_explained} vérification(s) expliquée(s) par
+                      la dérive
+                    </p>
+                  ) : null}
+                  <ul>
+                    {(report.comparison.passive_changes ?? []).map((ch, i) => (
+                      <li key={`pc-${i}`}>
+                        {(PASSIVE_KIND[ch.kind ?? ""] ?? ch.kind ?? "passif") +
+                          " · " +
+                          (ch.pred === "slot" && ch.args[0]
+                            ? SLOT_FR[ch.args[0]] ?? ch.args[0]
+                            : ch.args.join(", ") || ch.pred)}
+                        {` : ${ch.before ?? "—"} → ${ch.after ?? "—"}`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               ) : null}
             </section>
           ) : null}
@@ -387,6 +440,14 @@ export function MondeProposalModal({ userId }: Props) {
                   … et {(current.prediction.expected_derived ?? []).length - 5} autre(s)
                   conséquence(s)
                 </li>
+              ) : null}
+              {(current.prediction.expected_passive ?? []).length > 0 ? (
+                <>
+                  <li className="monde-passive-label">Dérive attendue</li>
+                  {(current.prediction.expected_passive ?? []).map((row, i) => (
+                    <li key={`pp-${i}`}>{passiveLine(row, current.prediction?.horizon_s)}</li>
+                  ))}
+                </>
               ) : null}
               {(current.prediction.notes ?? []).map((n, i) => (
                 <li key={`pn-${i}`}>{n}</li>

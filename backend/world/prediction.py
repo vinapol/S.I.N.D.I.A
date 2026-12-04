@@ -104,6 +104,47 @@ def _before(monde: Monde, atoms: list[Atom]) -> list[dict[str, Any]]:
     return out
 
 
+def _passive_lookup(passive: Any, ref: tuple, current: Any, horizon: float, now: float) -> dict | None:
+    """``passive`` : callable ``(ref, horizon, current)`` / ``expected_change``-like, ou dict."""
+    if passive is None:
+        return None
+    try:
+        if callable(passive):
+            out = passive(ref, horizon, current)
+        elif isinstance(passive, dict):
+            key = f"{ref[0]}:{ref[1]}:{':'.join(ref[2])}"
+            out = passive.get(ref)
+            if out is None:
+                out = passive.get(key)
+        else:
+            out = None
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
+def _apply_passive_conf(row: dict[str, Any], info: dict[str, Any] | None) -> None:
+    """Réduit la confiance par ``1 − p_expired`` si base passif connue ; ajoute drift/p_persist."""
+    if not info:
+        return
+    basis = str(info.get("basis") or "")
+    if not basis.startswith("passif("):
+        return
+    p_expired = float(info.get("p_expired") or 0.0)
+    p_persist = min(1.0, max(0.05, 1.0 - p_expired))
+    notable = p_expired > 0.0 or abs(float(info.get("sigma") or 0.0)) > 0.0
+    notable = notable or abs(float(info.get("p_change") or 0.0)) > 0.0
+    if row.get("expires_at") is not None or notable:
+        row["conf"] = round(float(row.get("conf") or 0.0) * p_persist, 3)
+        row["p_persist"] = round(p_persist, 4)
+        if info.get("expected_value") is not None and info.get("kind") == "drift":
+            row["drift"] = {
+                "expected": info.get("expected_value"),
+                "sigma": info.get("sigma"),
+                "mean_rate": info.get("mean_rate"),
+            }
+
+
 def predict(
     monde: Monde,
     action: Action,
@@ -112,6 +153,7 @@ def predict(
     now: float | None = None,
     horizon_s: int | None = None,
     stats: dict | None = None,
+    passive: Any = None,
 ) -> dict[str, Any] | None:
     """Prédiction sérialisable, ou ``None`` si l'action est impossible."""
     imagined = imagine(monde, action)
@@ -199,6 +241,45 @@ def predict(
                 seen_slots.add(tunable.slot)
     except Exception:
         pass
+
+    # Dérive passive : atomes touchés / préconditions / tunables, si base connue.
+    expected_passive: list[dict[str, Any]] = []
+    seen_passive: set[tuple] = set()
+    current_by_ref: dict[tuple, Any] = {}
+    for atom in monde.atoms:
+        current_by_ref[atom_ref(atom)] = atom.value
+    for atom in before_atoms:
+        ref = atom_ref(atom)
+        if ref in seen_passive:
+            continue
+        seen_passive.add(ref)
+        cur = current_by_ref.get(ref, atom.value)
+        info = _passive_lookup(passive, ref, cur, float(horizon), now)
+        if not info:
+            continue
+        if not str(info.get("basis") or "").startswith("passif("):
+            continue
+        expected_passive.append(
+            {
+                "domain": ref[0],
+                "pred": ref[1],
+                "args": list(ref[2]),
+                "current": cur,
+                "expected": info.get("expected_value"),
+                "sigma": info.get("sigma"),
+                "p_change": info.get("p_change"),
+                "p_expired": info.get("p_expired"),
+                "basis": info.get("basis"),
+            }
+        )
+
+    # Confiance des effets attendus : persistance / dérive.
+    for row in expected_add:
+        ref = atom_ref(row)
+        cur = row.get("value")
+        info = _passive_lookup(passive, ref, cur, float(horizon), now)
+        _apply_passive_conf(row, info)
+
     return {
         "version": VERSION,
         "action": action.name,
@@ -215,6 +296,7 @@ def predict(
         "expected_add": expected_add,
         "expected_derived": derived,
         "expected_remove": expected_remove,
+        "expected_passive": expected_passive,
         "before": _before(monde, before_atoms),
         "notes": notes,
     }

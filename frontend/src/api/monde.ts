@@ -13,6 +13,34 @@ export type MondePredictedAtom = MondeAtom & {
   conf?: number;
   kind?: "direct" | "derived";
   expires_at?: number;
+  p_persist?: number;
+  drift?: {
+    expected?: number | string | null;
+    sigma?: number | null;
+    mean_rate?: number | null;
+  };
+};
+
+export type MondeExpectedPassive = {
+  domain: string;
+  pred: string;
+  args: string[];
+  current?: string | number | null;
+  expected?: string | number | null;
+  sigma?: number | null;
+  p_change?: number | null;
+  p_expired?: number | null;
+  basis?: string;
+};
+
+export type MondePassiveChange = {
+  domain: string;
+  pred: string;
+  args: string[];
+  before?: string | number | null;
+  after?: string | number | null;
+  kind?: "drift" | "transition" | "ttl" | "observation_only" | string;
+  p?: number | null;
 };
 
 export type MondeActionStats = {
@@ -42,6 +70,7 @@ export type MondePrediction = {
   expected_add?: MondePredictedAtom[];
   expected_derived?: MondePredictedAtom[];
   expected_remove?: MondePredictedAtom[];
+  expected_passive?: MondeExpectedPassive[];
   notes?: string[];
 };
 
@@ -53,9 +82,12 @@ export type MondeComparison = {
   n_contradicted?: number;
   n_missing?: number;
   n_unverifiable?: number;
+  n_drift_explained?: number;
   side_effects?: boolean;
   side_effects_checked?: boolean;
   side_effect_atoms?: Array<MondeAtom & { change?: "added" | "removed" }>;
+  passive_changes?: MondePassiveChange[];
+  n_passive?: number;
   p_success?: number | null;
   basis?: string | null;
   predicted?: boolean;
@@ -110,7 +142,13 @@ export type MondeProposal = {
       cmp?: string;
       ok?: boolean | null;
       effect?: "add" | "delete";
-      verdict?: "confirmed" | "contradicted" | "missing" | "unverifiable";
+      verdict?:
+        | "confirmed"
+        | "contradicted"
+        | "missing"
+        | "unverifiable"
+        | "drift_explained";
+      explained_by?: { kind?: string; p?: number | null };
     }>;
     comparison?: MondeComparison;
   } | null;
