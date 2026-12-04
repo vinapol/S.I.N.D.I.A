@@ -50,6 +50,7 @@ export function MondeProposalModal({ userId }: Props) {
   const [items, setItems] = useState<MondeProposal[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [report, setReport] = useState<MondeProposal["outcome"] | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -68,12 +69,13 @@ export function MondeProposalModal({ userId }: Props) {
   }, [refresh]);
 
   const current = items[0];
-  if (!current) return null;
 
   async function onDecide(accept: boolean) {
+    if (!current) return;
     setBusy(true);
     try {
-      await decideMondeProposal(current.id, accept, userId);
+      const body = await decideMondeProposal(current.id, accept, userId);
+      if (accept && body.outcome) setReport(body.outcome);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "échec");
@@ -81,6 +83,47 @@ export function MondeProposalModal({ userId }: Props) {
       setBusy(false);
     }
   }
+
+  if (report) {
+    const label =
+      report.status === "success"
+        ? "Réussi"
+        : report.status === "partial"
+          ? "Partiel"
+          : report.status === "model_only"
+            ? "Modèle seulement"
+            : "Échec";
+    return (
+      <div className="monde-backdrop" role="presentation">
+        <div className="monde-dialog" role="alertdialog" aria-label="Résultat de l'action">
+          <p className="monde-kicker">Résultat</p>
+          <h2>{label}</h2>
+          <p className="monde-lead">
+            {report.real === false
+              ? "Aucune commande n'a été lancée sur la machine."
+              : "Le monde retient l'état observé, pas la valeur prédite."}
+          </p>
+          <ul>
+            {(report.checks ?? []).map((c, i) => (
+              <li key={i}>
+                {c.slot} : observé {c.observed ?? "—"}, attendu {c.cmp} {c.expected}
+              </li>
+            ))}
+            {(report.notes ?? []).map((n, i) => (
+              <li key={`n-${i}`}>{n}</li>
+            ))}
+          </ul>
+          <div className="monde-actions">
+            <button type="button" className="monde-accept" onClick={() => setReport(null)}>
+              Fermer
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!current) return null;
 
   return (
     <div className="monde-backdrop" role="presentation">
@@ -96,8 +139,19 @@ export function MondeProposalModal({ userId }: Props) {
         </p>
         <h2 id="monde-proposal-title">{current.name}</h2>
         <p className="monde-lead">
-          Rien n'est écrit tant que vous n'avez pas choisi.
+          {current.execution?.model_only
+            ? "Modèle seulement : aucune commande machine."
+            : "Rien n'est lancé tant que vous n'avez pas approuvé."}
         </p>
+        <section>
+          <h3>Ce qui sera fait</h3>
+          <ul>
+            {(current.execution?.steps ?? []).map((step, i) => (
+              <li key={`s-${i}`}>{step}</li>
+            ))}
+            {(current.execution?.steps ?? []).length === 0 ? <li>• voir le résumé</li> : null}
+          </ul>
+        </section>
         <section>
           <h3>Préconditions</h3>
           <ul>
