@@ -195,14 +195,15 @@ n'en est pas un.
 | Action | Geste réel | Observation | Sinon |
 |--------|------------|-------------|--------|
 | `ajouter_fait` / `corriger_fait` | `assert_instance`, `assert_subset` ou `assert_negative` (refus si contradiction) | le fait est dans le graphe ; une appartenance porte la source `hitl:owner` | — |
-| `verifier_fait` | `web_search`, puis `assert_instance` avec `media_uri=web:<url>` | le fait est là avec cette source | sans URL : `model_only`, rien n'est écrit |
+| `verifier_fait` | `web_search`, jusqu'à 3 domaines distincts, puis `assert_instance` avec ces URL dans `media_uri` | le fait porte toute la liste | sans URL : `model_only`, rien n'est écrit |
 | `classer_mails` | `set_guess` sur les messages listés | `guess:` relu | liste vide : `model_only` |
 | `archiver_mails` | `mail_archive` sur les ids listés | `INBOX` absent (`mail_state`) | pas d'envoi ; retour en boîte par `mail_modify` |
 | `etiqueter_mails` | `mail_mark_utile` ou `mail_modify` | le nom du label est relu | le message reste en boîte |
-| `creer_note` | fichier sous `data/notes` | chemin, sha256 et taille | hors de ce dossier : refus |
-| `deplacer_fichier` | `shutil.move` entre deux chemins de `data/notes` | le fichier d'arrivée a le même empreinte | pas de suppression séparée ; destination déjà là : refus |
+| `creer_note` | fichier sous `data/notes`, `projet/…` ou `SINDIA_FILE_ROOTS` | chemin, sha256 et taille | `..`, absolu ou lien sortant : refus |
+| `deplacer_fichier` | `shutil.move` dans ces dossiers | l'arrivée a la même empreinte | succès : le déplacement inverse est enfilé. L'annulation ne ré-enfile pas |
 | `resumer_document` | extrait déterministe (taille + premières lignes), écrit à côté | empreinte du résumé | pas d'appel à un modèle |
-| `creer_rappel` | `agenda_create` si Google est déjà configuré | l'événement est relu dans `agenda_list` | sinon `model_only` |
+| `creer_rappel` | `agenda_create` si Google est déjà configuré | l'événement est relu ; le résultat porte son id | sinon `model_only` |
+| `supprimer_rappel` | `agenda_delete` sur cet id | l'événement n'est plus listé | id inconnu ou agenda absent : `model_only` |
 | `explorer_code` | `exploration.engine.start()` | `status().active` | `stop()` pour revenir en arrière |
 | `lancer_tests` | `pytest` sur un fichier `test_*.py` du dépôt | le rapport `data/reports` contient `passed` et `failed` | pas d'autre commande |
 
@@ -225,14 +226,7 @@ n'en est pas un.
 - `action_for_goal` couvre faits, mails, notes, agenda, exploration et
   pytest. Faut-il y ajouter le reste des scénarios regex (rédiger un mail,
   prospection) ?
-- Le déplacement retire le chemin source parce que c'est un renommage.
-  Faut-il une action inverse déjà enfilée, plutôt que le chemin inverse
-  décrit dans le popup ?
-- `creer_rappel` ne sait pas retirer l'événement. Faut-il l'assumer tant
-  que l'API Google du dépôt n'a pas de suppression ?
-- `verifier_fait` attache la première URL renvoyée. Faut-il exiger plusieurs
-  sources concordantes ?
-- Le résumé de document est un extrait, pas une synthèse de modèle. Faut-il
-  le laisser ainsi pour que l'empreinte reste déterministe ?
-- `data/notes` est le seul dossier de rangement. Faut-il y ajouter le projet
-  de code actif ?
+- Le résumé de document reste un extrait, pour que l'empreinte soit
+  déterministe. Faut-il un modèle plus tard ?
+- L'annulation d'un déplacement ne propose pas un troisième aller-retour.
+  Faut-il enchaîner quand même ?

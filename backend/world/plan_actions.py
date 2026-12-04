@@ -118,6 +118,17 @@ def action_for_goal(goal: str, scenario: str) -> Action | None:
     if summary:
         return Action("resumer_document", add=(Atom("digital", "file", (summary.group(1),), ""),))
 
+    removed = re.search(
+        r"(?i)supprimer\s+(?:le\s+|l['’])?(?:rappel|[eé]v[eé]nement)\s+(\S+)",
+        g,
+    )
+    if removed:
+        event_id = removed.group(1).strip().strip(".,;")
+        return Action(
+            "supprimer_rappel",
+            add=(Atom("digital", "event", (event_id,), "absent"),),
+        )
+
     if re.search(r"(?i)rappel|agenda|[eé]v[eé]nement|calendrier", g):
         timed = re.search(
             r"(?i)(?:rappel|agenda|[eé]v[eé]nement|calendrier)\s+(.+?)\s+"

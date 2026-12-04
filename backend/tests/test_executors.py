@@ -6,7 +6,13 @@ from pathlib import Path
 
 from world.executors import execute_and_verify, known_executors, preview_for
 from world.monde import Action, Atom, assemble
-from world.monde_hitl import clear_proposals, decide_proposal, set_queue_backend, submit_action
+from world.monde_hitl import (
+    clear_proposals,
+    decide_proposal,
+    list_proposals,
+    set_queue_backend,
+    submit_action,
+)
 from world.plan_actions import action_for_goal
 
 
@@ -44,7 +50,7 @@ def test_registry_drops_machine_actions():
         "ajouter_fait", "corriger_fait", "verifier_fait",
         "classer_mails", "archiver_mails", "etiqueter_mails",
         "creer_note", "deplacer_fichier", "resumer_document",
-        "creer_rappel", "explorer_code", "lancer_tests",
+        "creer_rappel", "supprimer_rappel", "explorer_code", "lancer_tests",
     ):
         assert kept in names
 
@@ -110,7 +116,13 @@ def test_verify_fact_attaches_search_source(monkeypatch):
         "world.executors._search",
         lambda user_id, query: {
             "ok": True,
-            "data": [{"title": "Platon", "url": "https://exemple.test/platon"}],
+            "data": [
+                {"title": "A", "url": "https://a.example/platon"},
+                {"title": "A bis", "url": "https://www.a.example/autre"},
+                {"title": "B", "url": "https://b.example/platon"},
+                {"title": "C", "url": "https://c.example/platon"},
+                {"title": "D", "url": "https://d.example/platon"},
+            ],
         },
     )
     seen = {}
@@ -120,16 +132,27 @@ def test_verify_fact_attaches_search_source(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr("world.executors._assert_fact", fake_assert)
-    monkeypatch.setattr(
-        "world.executors._read_fact",
-        lambda *a: "web:https://exemple.test/platon",
+    provenance = (
+        "web:https://a.example/platon | web:https://b.example/platon | "
+        "web:https://c.example/platon"
     )
+    monkeypatch.setattr("world.executors._read_fact", lambda *a: provenance)
     action = action_for_goal("vérifier le fait Platon est un humain", "organisation")
     queued = submit_action("ada", action, assemble())
-    assert "https://exemple.test/platon" in queued["proposal"]["summary"]
+    summary = queued["proposal"]["summary"]
+    assert "https://a.example/platon" in summary
+    assert "https://b.example/platon" in summary
+    assert "https://c.example/platon" in summary
+    assert "d.example" not in summary
+    assert "www.a.example" not in summary
     decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
-    assert seen["call"][4] == "web:https://exemple.test/platon"
+    assert seen["call"][4] == provenance
     assert decided["outcome"]["status"] == "success"
+    assert [item["domain"] for item in decided["outcome"]["sources"]] == [
+        "a.example",
+        "b.example",
+        "c.example",
+    ]
 
 
 def test_verify_without_source_does_not_write(monkeypatch):
@@ -256,7 +279,12 @@ def test_calendar_creates_only_the_named_event(monkeypatch):
     monkeypatch.setattr("world.executors._calendar_ready", lambda: (True, ""))
     monkeypatch.setattr(
         "world.executors._calendar_create",
-        lambda user_id, title, start: {"ok": True, "title": title, "start": start},
+        lambda user_id, title, start: {
+            "ok": True,
+            "id": "evt-9",
+            "title": title,
+            "start": start,
+        },
     )
     monkeypatch.setattr("world.executors._calendar_seen", lambda *a, **k: True)
     action = action_for_goal("rappel standup 2026-12-05T09:00", "organisation")
@@ -266,6 +294,8 @@ def test_calendar_creates_only_the_named_event(monkeypatch):
     decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
     assert decided["outcome"]["status"] == "success"
     assert decided["outcome"]["checks"][0]["observed"] == "2026-12-05T09:00"
+    assert decided["outcome"]["event_id"] == "evt-9"
+    assert "evt-9" in " ".join(decided["outcome"]["notes"])
 
 
 def test_explore_starts_only_on_approve(monkeypatch):
@@ -310,3 +340,98 @@ def test_pytest_report_records_counts(monkeypatch):
     decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
     assert decided["outcome"]["status"] == "success"
     assert decided["outcome"]["checks"][0]["observed"] == "passed=4 failed=1"
+
+
+def test_move_enqueues_one_inverse(monkeypatch):
+    from pathlib import Path
+
+    files = {"a.txt": "bonjour\n"}
+
+    def read(path):
+        return files.get(Path(path).name)
+
+    def move(src, dest):
+        files[Path(dest).name] = files.pop(Path(src).name, "bonjour\n")
+        return {"ok": True, "path": str(dest)}
+
+    monkeypatch.setattr("world.executors._read_text", read)
+    monkeypatch.setattr("world.executors._move_path", move)
+    action = Action(
+        "deplacer_fichier",
+        add=(Atom("digital", "file", ("b.txt",), "from:a.txt"),),
+    )
+    queued = submit_action("ada", action, assemble())
+    assert "chemin inverse" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert decided["outcome"]["status"] == "success"
+    pending = list_proposals("ada")["data"]
+    assert len(pending) == 1
+    undo = pending[0]
+    assert "Annuler" in undo["summary"]
+    assert undo["add"][0]["high"] == "undo"
+    assert "b.txt" in undo["summary"] and "a.txt" in undo["summary"]
+    second = decide_proposal("ada", undo["id"], accept=True, writers=_writers())
+    assert second["outcome"]["status"] == "success"
+    assert list_proposals("ada")["count"] == 0
+    assert "undo_proposal" not in second
+
+
+def test_delete_event_observes_absence(monkeypatch):
+    state = {"found": True}
+    monkeypatch.setattr("world.executors._calendar_ready", lambda: (True, ""))
+
+    def get(user_id, event_id):
+        return {
+            "ok": True,
+            "found": state["found"],
+            "id": event_id,
+            "title": "standup",
+            "start": "2026-12-05T09:00",
+        }
+
+    def delete(user_id, event_id):
+        state["found"] = False
+        return {"ok": True, "id": event_id}
+
+    monkeypatch.setattr("world.executors._calendar_get", get)
+    monkeypatch.setattr("world.executors._calendar_delete", delete)
+    action = action_for_goal("supprimer le rappel evt-9", "organisation")
+    assert action is not None and action.name == "supprimer_rappel"
+    queued = submit_action("ada", action, assemble())
+    assert "agenda_delete(evt-9)" in queued["proposal"]["summary"]
+    assert "standup" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert decided["outcome"]["status"] == "success"
+    assert decided["outcome"]["checks"][0]["observed"] == "absent"
+
+
+def test_project_and_env_roots_stay_inside(tmp_path, monkeypatch):
+    from world.executors import resolve_allowed
+
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (proj / "escape").symlink_to(outside / "secret.txt")
+    extra = tmp_path / "archivebox"
+    extra.mkdir()
+    monkeypatch.setattr(
+        "world.executors._active_project_root",
+        lambda user_id=None: proj.resolve(),
+    )
+    monkeypatch.setenv("SINDIA_FILE_ROOTS", str(extra))
+    note = resolve_allowed("projet/note.txt", kind="notes", user_id="ada")
+    assert note == (proj / "note.txt").resolve()
+    boxed = resolve_allowed("archivebox/note.txt", kind="notes", user_id="ada")
+    assert boxed == (extra / "note.txt").resolve()
+    assert resolve_allowed("projet/../outside/secret.txt", kind="notes", user_id="ada") is None
+    assert resolve_allowed("projet/escape", kind="notes", user_id="ada") is None
+    assert resolve_allowed("/etc/passwd", kind="notes", user_id="ada") is None
+    action = Action(
+        "creer_note",
+        add=(Atom("digital", "file", ("projet/note.txt",), "hello"),),
+    )
+    queued = submit_action("ada", action, assemble())
+    assert str(proj / "note.txt") in queued["proposal"]["summary"]
+    assert queued["proposal"]["execution"]["model_only"] is False

@@ -15,10 +15,12 @@ Sans geste sûr, ou sans l'intégration déjà présente, l'action reste
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 _MACHINE_ACTIONS = frozenset(
     {"reduire_cpu", "reduire_ram", "verifier_batterie", "traiter_mails"}
@@ -62,17 +64,111 @@ def _under(path: Path, root: Path) -> bool:
     return resolved == root or root in resolved.parents
 
 
-def resolve_allowed(rel: str, *, kind: str) -> Path | None:
-    """Chemin sous ``data/notes`` ou ``data/reports``. Refuse ``..`` et le reste du disque."""
-    text = (rel or "").strip()
-    if not text or text.startswith("/") or "\\" in text:
+def _env_roots() -> list[Path]:
+    """Dossiers supplémentaires, ``SINDIA_FILE_ROOTS`` séparé par ``os.pathsep``."""
+    raw = os.environ.get("SINDIA_FILE_ROOTS", "")
+    found: list[Path] = []
+    for piece in raw.split(os.pathsep):
+        piece = piece.strip()
+        if not piece:
+            continue
+        path = Path(piece).expanduser()
+        if not path.is_absolute():
+            continue
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if not resolved.is_dir() or len(resolved.parts) < 3:
+            continue
+        found.append(resolved)
+    return found
+
+
+def _active_project_root(user_id: str | None) -> Path | None:
+    """Racine du projet de code actif, déjà résolue. None si elle manque."""
+    if os.environ.get("SINDIA_FILE_PROJECT", "1") == "0":
+        return None
+    try:
+        from session.projects import get_active_project
+
+        proj = get_active_project(user_id or "")
+    except Exception:
+        return None
+    if not isinstance(proj, dict) or (proj.get("kind") or "code") != "code":
+        return None
+    root = str(proj.get("root_path") or "").strip()
+    if not root:
+        return None
+    path = Path(root).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    if not resolved.is_dir() or len(resolved.parts) < 3:
+        return None
+    return resolved
+
+
+def _confined(path: Path) -> bool:
+    """Le chemin résolu reste dans un dossier autorisé. Un lien qui sort est refusé."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    roots = [_notes_root(), _reports_root(), *_env_roots()]
+    proj = _active_project_root(None)
+    if proj is not None:
+        roots.append(proj)
+    for root in roots:
+        try:
+            base = root.resolve()
+        except OSError:
+            continue
+        if resolved != base and _under(resolved, base):
+            return True
+    return False
+
+
+def resolve_allowed(rel: str, *, kind: str, user_id: str | None = None) -> Path | None:
+    """Chemin sous un dossier autorisé.
+
+    ``data/notes`` et ``data/reports`` restent les racines par défaut.
+    ``projet/…`` vise le projet de code actif. Un préfixe du nom d'un dossier
+    de ``SINDIA_FILE_ROOTS`` vise ce dossier. ``..``, un absolu, ou un lien
+    qui sort du dossier sont refusés.
+    """
+    text = (rel or "").strip().replace("\\", "/")
+    if not text or text.startswith("/") or text.startswith("~"):
         return None
     parts = Path(text).parts
-    if not parts or any(part in {"..", ""} for part in parts):
+    if not parts or any(part in {"..", ".", ""} for part in parts):
         return None
-    root = _notes_root() if kind == "notes" else _reports_root()
-    path = (root / text).resolve()
-    if not _under(path, root) or path == root:
+    if kind == "reports":
+        root = _reports_root()
+        path = (root / text).resolve()
+        if path == root.resolve() or not _under(path, root):
+            return None
+        return path
+    root: Path | None = None
+    rest = text
+    if text.startswith("projet/"):
+        root = _active_project_root(user_id)
+        rest = text[len("projet/") :]
+    else:
+        for extra in _env_roots():
+            prefix = extra.name + "/"
+            if text.startswith(prefix):
+                root = extra
+                rest = text[len(prefix) :]
+                break
+    if root is None:
+        root = _notes_root()
+    rest_parts = Path(rest).parts
+    if not rest or not rest_parts or any(part in {"..", ".", ""} for part in rest_parts):
+        return None
+    path = (root / rest).resolve()
+    if path == root.resolve() or not _under(path, root):
         return None
     return path
 
@@ -138,7 +234,40 @@ def _read_fact(user_id: str, kind: str, left: str, right: str) -> str | None:
 def _search(user_id: str, query: str) -> dict:
     from tools.web_search import web_search
 
-    return web_search(user_id, query, max_results=3, skip_rewrite=True)
+    return web_search(user_id, query, max_results=8, skip_rewrite=True)
+
+
+def _domain_of(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _distinct_sources(rows: list[dict], limit: int = 3) -> list[dict[str, str]]:
+    """Jusqu'à ``limit`` URL de domaines distincts."""
+    seen: set[str] = set()
+    picked: list[dict[str, str]] = []
+    for row in rows:
+        url = str(row.get("url") or "").strip()
+        domain = _domain_of(url)
+        if not url or not domain or domain in seen:
+            continue
+        seen.add(domain)
+        picked.append(
+            {
+                "url": url,
+                "domain": domain,
+                "title": str(row.get("title") or "").strip(),
+            }
+        )
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def _provenance(sources: list[dict[str, str]]) -> str:
+    return " | ".join(f"web:{item['url']}" for item in sources)
 
 
 def _preview_fact(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
@@ -151,6 +280,7 @@ def _preview_fact(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
         )
     kind, left, right = facts[0]
     source = "hitl:owner"
+    sources: list[dict[str, str]] = []
     steps = [
         f"assert_{'instance' if kind == 'in' else 'subset' if kind == 'subset' else 'negative'}"
         f"({left}, {right}) pour {user_id}. "
@@ -166,22 +296,24 @@ def _preview_fact(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
             )
         hit = _search(user_id, f"{left} {right}")
         rows = list(hit.get("data") or []) if hit.get("ok") else []
-        url = ""
-        title = ""
-        if rows:
-            url = str(rows[0].get("url") or "").strip()
-            title = str(rows[0].get("title") or "").strip()
-        if not url:
+        sources = _distinct_sources(rows, 3)
+        if not sources:
             return _model_only(
                 name,
-                [f"Recherche « {left} {right} » sans source. Le fait n'est pas écrit."],
+                [f"Recherche « {left} {right} » sans URL. Le fait n'est pas écrit."],
                 why="pas de source",
             )
-        source = f"web:{url}"
+        source = _provenance(sources)
         steps = [
-            f"web_search « {left} {right} » → {title or url}. "
-            f"Puis assert_instance({left}, {right}, media_uri={source}). "
-            "Rien n'est écrit si le garde-fou refuse."
+            f"web_search « {left} {right} » : {len(sources)} domaine(s).",
+            *[
+                f"{item['domain']} — {item['title'] or item['url']} — {item['url']}"
+                for item in sources
+            ],
+            (
+                f"assert_instance({left}, {right}, media_uri={source}). "
+                "Rien n'est écrit si le garde-fou refuse."
+            ),
         ]
     bound = {
         "domain": "symbolic",
@@ -198,9 +330,15 @@ def _preview_fact(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
         "reversible": True,
         "delegate_graph": True,
         "steps": steps,
-        "targets": [{"kind": kind, "left": left, "right": right, "source": source}],
+        "targets": [{"kind": kind, "left": left, "right": right, "source": source, "sources": sources}],
         "before": {},
-        "payload": {"kind": kind, "left": left, "right": right, "source": source},
+        "payload": {
+            "kind": kind,
+            "left": left,
+            "right": right,
+            "source": source,
+            "sources": sources if name == "verifier_fait" else [],
+        },
         "bound_add": [bound],
     }
 
@@ -214,7 +352,12 @@ def _run_fact(plan: dict[str, Any]) -> dict[str, Any]:
         str(payload.get("right") or ""),
         payload.get("source"),
     )
-    return {"ok": bool(res.get("ok")), "result": res, "error": res.get("error")}
+    return {
+        "ok": bool(res.get("ok")) if isinstance(res, dict) else False,
+        "result": res if isinstance(res, dict) else {},
+        "error": None if not isinstance(res, dict) else res.get("error"),
+        "sources": list(payload.get("sources") or []),
+    }
 
 
 def _observe_fact(plan: dict[str, Any]) -> dict[str, Any]:
@@ -404,7 +547,7 @@ def _observe_mail(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def _write_text(path: Path, content: str) -> dict[str, Any]:
-    if not _under(path, _notes_root()) and not _under(path, _reports_root()):
+    if not _confined(path):
         return {"ok": False, "error": "hors dossiers autorisés"}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
@@ -412,16 +555,17 @@ def _write_text(path: Path, content: str) -> dict[str, Any]:
 
 
 def _read_text(path: Path) -> str | None:
-    if not path.is_file():
+    if not _confined(path):
         return None
-    if not _under(path, _notes_root()) and not _under(path, _reports_root()):
+    resolved = path.resolve()
+    if not resolved.is_file():
         return None
-    return path.read_text(encoding="utf-8")
+    return resolved.read_text(encoding="utf-8")
 
 
 def _move_path(src: Path, dest: Path) -> dict[str, Any]:
-    if not _under(src, _notes_root()) or not _under(dest, _notes_root()):
-        return {"ok": False, "error": "déplacement hors data/notes"}
+    if not _confined(src) or not _confined(dest):
+        return {"ok": False, "error": "déplacement hors dossiers autorisés"}
     if not src.is_file():
         return {"ok": False, "error": "source absente"}
     if dest.exists():
@@ -438,17 +582,20 @@ def _digest(source_name: str, text: str) -> str:
 
 
 def _preview_note(user_id: str, ctx: dict) -> dict[str, Any]:
-    del user_id
     atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
     if not atom:
         return _model_only("creer_note", ["Note sans chemin. Aucun fichier."], why="chemin absent")
     rel = str((atom.get("args") or [""])[0])
     content = str(atom.get("value") or "")
-    path = resolve_allowed(rel, kind="notes")
+    path = resolve_allowed(rel, kind="notes", user_id=user_id)
     if path is None or not content.strip():
         return _model_only(
             "creer_note",
-            [f"Chemin refusé ou contenu vide ({rel}). Écriture limitée à data/notes. Aucun fichier."],
+            [
+                f"Chemin refusé ou contenu vide ({rel}). "
+                "Dossiers : data/notes, projet/… (projet de code actif), "
+                "ou un préfixe de SINDIA_FILE_ROOTS. Aucun fichier."
+            ],
             why="chemin refusé",
         )
     mark = fingerprint(content if content.endswith("\n") else content + "\n")
@@ -486,20 +633,24 @@ def _run_note(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def _preview_move(user_id: str, ctx: dict) -> dict[str, Any]:
-    del user_id
     atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
     if not atom:
         return _model_only("deplacer_fichier", ["Déplacement sans chemins."], why="chemins absents")
     dest_rel = str((atom.get("args") or [""])[0])
     raw = str(atom.get("value") or "")
     src_rel = raw.split(":", 1)[1] if raw.startswith("from:") else ""
-    src = resolve_allowed(src_rel, kind="notes")
-    dest = resolve_allowed(dest_rel, kind="notes")
+    undo = str(atom.get("high") or "") == "undo"
+    src = resolve_allowed(src_rel, kind="notes", user_id=user_id)
+    dest = resolve_allowed(dest_rel, kind="notes", user_id=user_id)
     if src is None or dest is None:
         return _model_only(
             "deplacer_fichier",
-            [f"Refusé : {src_rel or '?'} → {dest_rel or '?'}. Les deux chemins doivent rester dans data/notes."],
-            why="hors data/notes",
+            [
+                f"Refusé : {src_rel or '?'} → {dest_rel or '?'}. "
+                "Les deux chemins restent dans data/notes, le projet actif (projet/…) "
+                "ou SINDIA_FILE_ROOTS."
+            ],
+            why="hors dossier autorisé",
         )
     text = _read_text(src)
     if text is None:
@@ -509,19 +660,34 @@ def _preview_move(user_id: str, ctx: dict) -> dict[str, Any]:
             why="source absente",
         )
     mark = fingerprint(text)
+    if undo:
+        step = (
+            f"Annuler le déplacement : remettre {src} → {dest} ({mark}). "
+            "Aucune autre suppression."
+        )
+    else:
+        step = (
+            f"Déplacer {src} → {dest} ({mark}). "
+            "Après succès, le chemin inverse est mis en attente d'un clic. "
+            "Aucune suppression hors de ce déplacement."
+        )
     return {
         "executor": "deplacer_fichier",
         "real": True,
         "model_only": False,
         "reversible": True,
         "delegate_graph": False,
-        "steps": [
-            f"Déplacer {src} → {dest} ({mark}). "
-            "Réversible : le chemin inverse. Aucune suppression hors de ce déplacement."
-        ],
+        "steps": [step],
         "targets": [{"src": str(src), "dest": str(dest)}],
         "before": {},
-        "payload": {"src": str(src), "dest": str(dest), "mark": mark},
+        "payload": {
+            "src": str(src),
+            "dest": str(dest),
+            "src_rel": src_rel,
+            "dest_rel": dest_rel,
+            "mark": mark,
+            "enqueue_inverse": not undo,
+        },
         "bound_add": [
             {
                 "domain": "digital",
@@ -529,7 +695,7 @@ def _preview_move(user_id: str, ctx: dict) -> dict[str, Any]:
                 "args": [str(dest)],
                 "value": mark,
                 "cmp": None,
-                "high": None,
+                "high": "undo" if undo else None,
             }
         ],
     }
@@ -537,16 +703,25 @@ def _preview_move(user_id: str, ctx: dict) -> dict[str, Any]:
 
 def _run_move(plan: dict[str, Any]) -> dict[str, Any]:
     payload = plan.get("payload") or {}
-    return _move_path(Path(str(payload.get("src") or "")), Path(str(payload.get("dest") or "")))
+    moved = _move_path(Path(str(payload.get("src") or "")), Path(str(payload.get("dest") or "")))
+    if not moved.get("ok") or not payload.get("enqueue_inverse"):
+        return moved
+    out = dict(moved)
+    out["undo"] = {
+        "src_rel": payload.get("dest_rel"),
+        "dest_rel": payload.get("src_rel"),
+    }
+    return out
 
 
 def _preview_summary(user_id: str, ctx: dict) -> dict[str, Any]:
-    del user_id
     atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "file"), None)
     if not atom:
         return _model_only("resumer_document", ["Résumé sans document."], why="chemin absent")
     rel = str((atom.get("args") or [""])[0])
-    src = resolve_allowed(rel, kind="notes") or resolve_allowed(rel, kind="reports")
+    src = resolve_allowed(rel, kind="notes", user_id=user_id) or resolve_allowed(
+        rel, kind="reports", user_id=user_id
+    )
     if src is None:
         return _model_only(
             "resumer_document",
@@ -561,7 +736,7 @@ def _preview_summary(user_id: str, ctx: dict) -> dict[str, Any]:
             why="document absent",
         )
     body = _digest(src.name, text)
-    dest = resolve_allowed(f"{src.stem}.resume.txt", kind="notes")
+    dest = resolve_allowed(f"{src.stem}.resume.txt", kind="notes", user_id=user_id)
     if dest is None:
         return _model_only("resumer_document", ["Nom de résumé refusé."], why="chemin refusé")
     mark = fingerprint(body)
@@ -618,6 +793,18 @@ def _calendar_create(user_id: str, title: str, start: str) -> dict[str, Any]:
     from tools.google_api import agenda_create
 
     return agenda_create(user_id, title, start)
+
+
+def _calendar_get(user_id: str, event_id: str) -> dict[str, Any]:
+    from tools.google_api import agenda_get
+
+    return agenda_get(user_id, event_id)
+
+
+def _calendar_delete(user_id: str, event_id: str) -> dict[str, Any]:
+    from tools.google_api import agenda_delete
+
+    return agenda_delete(user_id, event_id)
 
 
 def _calendar_seen(user_id: str, title: str, start: str) -> bool:
@@ -684,7 +871,15 @@ def _run_event(plan: dict[str, Any]) -> dict[str, Any]:
         str(payload.get("title") or ""),
         str(payload.get("start") or ""),
     )
-    return {"ok": bool(res.get("ok")), "result": res, "error": res.get("error")}
+    event_id = str(res.get("id") or "")
+    if event_id:
+        payload["event_id"] = event_id
+    return {
+        "ok": bool(res.get("ok")),
+        "result": res,
+        "error": res.get("error"),
+        "event_id": event_id,
+    }
 
 
 def _observe_event(plan: dict[str, Any]) -> dict[str, Any]:
@@ -694,6 +889,66 @@ def _observe_event(plan: dict[str, Any]) -> dict[str, Any]:
     if not _calendar_seen(str(plan.get("user_id") or ""), title, start):
         return {}
     return {f"event:{title}": start}
+
+
+def _preview_delete(user_id: str, ctx: dict) -> dict[str, Any]:
+    atom = next((a for a in (ctx.get("add") or []) if a.get("pred") == "event"), None)
+    event_id = str((atom.get("args") or [""])[0]).strip() if atom else ""
+    ready, why = _calendar_ready()
+    if not ready or not event_id:
+        return _model_only(
+            "supprimer_rappel",
+            [f"Suppression impossible ({why or 'id absent'}). agenda_delete n'est pas appelé."],
+            why=why or "id absent",
+        )
+    found = _calendar_get(user_id, event_id)
+    if not found.get("ok") or not found.get("found", False):
+        return _model_only(
+            "supprimer_rappel",
+            [f"Événement {event_id} introuvable. Rien n'est supprimé."],
+            why="événement absent",
+        )
+    title = str(found.get("title") or event_id)
+    start = str(found.get("start") or "")
+    return {
+        "executor": "supprimer_rappel",
+        "real": True,
+        "model_only": False,
+        "reversible": False,
+        "delegate_graph": False,
+        "steps": [
+            f"agenda_delete({event_id}) « {title} » {start}. "
+            "Seul cet id est retiré de l'agenda Google déjà configuré."
+        ],
+        "targets": [{"id": event_id, "title": title, "start": start}],
+        "before": {},
+        "payload": {"event_id": event_id, "title": title, "start": start},
+        "bound_add": [
+            {
+                "domain": "digital",
+                "pred": "event",
+                "args": [event_id],
+                "value": "absent",
+                "cmp": None,
+                "high": None,
+            }
+        ],
+    }
+
+
+def _run_delete(plan: dict[str, Any]) -> dict[str, Any]:
+    event_id = str((plan.get("payload") or {}).get("event_id") or "")
+    res = _calendar_delete(str(plan.get("user_id") or ""), event_id)
+    return {"ok": bool(res.get("ok")), "error": res.get("error"), "event_id": event_id}
+
+
+def _observe_delete(plan: dict[str, Any]) -> dict[str, Any]:
+    event_id = str((plan.get("payload") or {}).get("event_id") or "")
+    found = _calendar_get(str(plan.get("user_id") or ""), event_id)
+    if not found.get("ok"):
+        return {}
+    present = bool(found.get("found"))
+    return {f"event:{event_id}": "present" if present else "absent"}
 
 
 def _explore_status() -> dict[str, Any]:
@@ -907,6 +1162,10 @@ def _install() -> None:
         del name
         return _preview_event(user_id, ctx)
 
+    def _drop(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+        del name
+        return _preview_delete(user_id, ctx)
+
     def _code(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
         del name
         return _preview_code(user_id, ctx)
@@ -919,6 +1178,7 @@ def _install() -> None:
     add("deplacer_fichier", _move, _run_move, _observe_file)
     add("resumer_document", _summary, _run_note, _observe_file)
     add("creer_rappel", _event, _run_event, _observe_event)
+    add("supprimer_rappel", _drop, _run_delete, _observe_delete)
     add("explorer_code", _code, _run_code, _observe_code)
     add("lancer_tests", _tests, _run_tests, _observe_tests)
 
@@ -1045,7 +1305,13 @@ def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
         notes.append(str(run["error"]))
     if run.get("counts"):
         notes.append(str(run["counts"]))
-    return {
+    sources = [item for item in (run.get("sources") or []) if isinstance(item, dict)]
+    for item in sources:
+        notes.append(f"source {item.get('domain') or '?'} : {item.get('url') or ''}")
+    event_id = str(run.get("event_id") or "")
+    if event_id:
+        notes.append(f"id événement : {event_id}")
+    out: dict[str, Any] = {
         "status": status,
         "real": True,
         "checks": checks,
@@ -1056,3 +1322,10 @@ def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
         ],
         "run": {k: v for k, v in run.items() if k != "status"},
     }
+    if sources:
+        out["sources"] = sources
+    if event_id:
+        out["event_id"] = event_id
+    if status == "success" and isinstance(run.get("undo"), dict):
+        out["undo"] = run["undo"]
+    return out

@@ -117,6 +117,12 @@ export function MondeProposalModal({ userId }: Props) {
                 {c.slot} : observé {c.observed ?? "—"}, attendu {c.cmp} {c.expected}
               </li>
             ))}
+            {(report.sources ?? []).map((src, i) => (
+              <li key={`src-${i}`}>
+                {src.domain || "source"} : {src.url}
+              </li>
+            ))}
+            {report.event_id ? <li>id événement : {report.event_id}</li> : null}
             {(report.notes ?? []).map((n, i) => (
               <li key={`n-${i}`}>{n}</li>
             ))}

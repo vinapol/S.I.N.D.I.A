@@ -691,4 +691,27 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     }
     if entry.get("outcome"):
         out["outcome"] = entry["outcome"]
+        undo = entry["outcome"].get("undo") if isinstance(entry["outcome"], dict) else None
+        if entry["outcome"].get("status") == "success" and isinstance(undo, dict):
+            inverse = _enqueue_inverse_move(user_id, undo)
+            if inverse and inverse.get("queued"):
+                out["undo_proposal"] = inverse.get("proposal")
     return out
+
+
+def _enqueue_inverse_move(user_id: str, undo: dict) -> dict[str, Any] | None:
+    """Met le déplacement inverse en attente, pour un clic d'annulation."""
+    src_rel = str(undo.get("src_rel") or "").strip()
+    dest_rel = str(undo.get("dest_rel") or "").strip()
+    if not src_rel or not dest_rel:
+        return None
+    from world.monde import assemble
+
+    action = Action(
+        "deplacer_fichier",
+        add=(Atom("digital", "file", (dest_rel,), f"from:{src_rel}", high="undo"),),
+    )
+    try:
+        return submit_action(user_id, action, assemble())
+    except Exception:
+        return None
