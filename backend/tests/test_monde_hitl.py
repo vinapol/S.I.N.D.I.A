@@ -7,6 +7,9 @@ from world.monde_hitl import clear_proposals, decide_proposal, list_proposals, s
 
 
 def setup_function():
+    from world.monde_hitl import set_queue_backend
+
+    set_queue_backend("memory")
     clear_proposals()
 
 

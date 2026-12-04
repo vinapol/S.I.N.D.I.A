@@ -167,14 +167,21 @@ proposition, un dialogue modal bloque l'écran (`MondeProposalModal`) :
 préconditions, effets, boutons Approuver et Refuser. On ne le ferme pas
 en cliquant à côté.
 
-Le planificateur regex et `world/ops.py` restent à part. La file des
-actions imaginées est en mémoire de processus, comme les opérateurs de slots.
+Le planificateur (`propose_plan`) tente d'abord une `Action` via
+`action_for_goal` (seuils cpu / ram / batterie / mails, exploration de code)
+et `submit_action`. Si les préconditions ne tiennent pas, ou si le but ne
+se traduit pas, le scénario regex est enregistré comme avant. Rien n'est
+appliqué sans Approuver dans le popup.
+
+La file est la table `monde_proposals` (migration `0028`, aussi dans
+`schema.sql`, créée au premier usage). Sans Postgres, elle reste en
+mémoire : les tests hors-ligne passent, un redémarrage les oublie. Avec
+Postgres, une proposition `pending` survit au redémarrage et le popup la
+revoit.
 
 ## Ce qui reste
 
 - Indexer les atomes par le temps (`holds(F, t)`, `occurs(A, t)`).
-- Faire proposer au planificateur regex une `Action` au lieu d'un scénario.
-- Persister la file HITL au-delà de la mémoire du processus.
 - Relier un vrai flux capteur au domaine `physical`.
 - Le horizon ASP (16 pas d'opérations, 25 pas de règles) suffit aux jeux de
   tests. Un graphe plus profond devra peut-être un vrai point fixe.
@@ -188,3 +195,5 @@ actions imaginées est en mémoire de processus, comme les opérateurs de slots.
   reste-t-il une vue pure ?
 - Un slot approuvé dans le popup met à jour le cache `DigitalState` seulement
   si le cache est déjà là. Faut-il une table durable pour ces décisions ?
+- `action_for_goal` ne couvre que cpu, ram, batterie, mail et code. Faut-il
+  l'étendre au reste des scénarios regex ?

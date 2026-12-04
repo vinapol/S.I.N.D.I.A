@@ -5,11 +5,13 @@ proposition reste ``pending`` jusqu'à un humain. Accepter rejoue les effets
 symboliques par les écritures habituelles (donc le refus de contradiction).
 Refuser n'écrit rien.
 
-La file est en mémoire de processus, comme ``world.ops``.
+Persistance : table ``monde_proposals`` (migration 0028). Si Postgres n'est
+pas joignable, la file reste en mémoire pour les tests hors-ligne.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -19,6 +21,32 @@ from world.monde import Action, Atom, Monde, imagine
 _pending: dict[str, dict[str, Any]] = {}
 _history: list[dict[str, Any]] = []
 _physical: list[dict[str, Any]] = []
+# "auto" : Postgres, repli mémoire. "memory" : tests hors-ligne.
+_backend = "auto"
+_schema_ready = False
+
+_ENSURE_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS monde_proposals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        statut TEXT NOT NULL DEFAULT 'pending'
+            CHECK (statut IN ('pending', 'accepted', 'rejected')),
+        name TEXT NOT NULL,
+        preconditions JSONB NOT NULL DEFAULT '[]'::jsonb,
+        add_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
+        delete_effects JSONB NOT NULL DEFAULT '[]'::jsonb,
+        summary TEXT NOT NULL DEFAULT '',
+        symbolic JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        decided_at TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS monde_proposals_user_statut_idx
+        ON monde_proposals (user_id, statut, created_at)
+    """,
+)
 
 _CMP_FR = {
     "eq": "=",
@@ -31,11 +59,203 @@ _CMP_FR = {
 }
 
 
+def set_queue_backend(mode: str) -> None:
+    """``memory`` force le repli. ``auto`` tente Postgres."""
+    global _backend, _schema_ready
+    if mode not in {"auto", "memory"}:
+        raise ValueError("backend ∈ {auto, memory}")
+    _backend = mode
+    _schema_ready = False
+
+
+def queue_backend() -> str:
+    return _backend
+
+
 def clear_proposals() -> None:
-    """Tests : vide la file."""
+    """Tests : vide la file mémoire (pas la table Postgres)."""
     _pending.clear()
     _history.clear()
     _physical.clear()
+
+
+def forget_memory() -> None:
+    """Simule un redémarrage : seule la table Postgres doit rester."""
+    _pending.clear()
+
+
+def _iso(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _json_load(value: Any, fallback: Any) -> Any:
+    if value is None:
+        return fallback
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return fallback
+    return value
+
+
+def _row_to_entry(row: dict) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "user_id": row["user_id"],
+        "statut": row["statut"],
+        "name": row["name"],
+        "preconditions": _json_load(row.get("preconditions"), []),
+        "add": _json_load(row.get("add_effects"), []),
+        "delete": _json_load(row.get("delete_effects"), []),
+        "summary": row.get("summary") or "",
+        "symbolic": _json_load(row.get("symbolic"), {}),
+        "created_at": _iso(row.get("created_at")) or "",
+        "decided_at": _iso(row.get("decided_at")),
+    }
+
+
+def _ensure_schema(conn) -> None:
+    global _schema_ready
+    if _schema_ready:
+        return
+    for stmt in _ENSURE_SQL:
+        conn.execute(stmt)
+    conn.commit()
+    _schema_ready = True
+
+
+def _pg_conn():
+    from db import get_connection
+
+    conn = get_connection()
+    _ensure_schema(conn)
+    return conn
+
+
+def _remember(entry: dict[str, Any]) -> None:
+    _pending[entry["id"]] = entry
+
+
+def _persist(entry: dict[str, Any]) -> str:
+    """Écrit la proposition. Retourne ``postgres`` ou ``memory``."""
+    if _backend == "memory":
+        _remember(entry)
+        return "memory"
+    try:
+        conn = _pg_conn()
+    except Exception:
+        _remember(entry)
+        return "memory"
+    try:
+        conn.execute(
+            """
+            INSERT INTO monde_proposals (
+                id, user_id, statut, name, preconditions, add_effects,
+                delete_effects, summary, symbolic, created_at, decided_at
+            )
+            VALUES (
+                %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s::jsonb,
+                %s, %s
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                statut = EXCLUDED.statut,
+                decided_at = EXCLUDED.decided_at,
+                summary = EXCLUDED.summary
+            """,
+            (
+                entry["id"],
+                entry["user_id"],
+                entry["statut"],
+                entry["name"],
+                json.dumps(entry["preconditions"], ensure_ascii=False),
+                json.dumps(entry["add"], ensure_ascii=False),
+                json.dumps(entry["delete"], ensure_ascii=False),
+                entry["summary"],
+                json.dumps(entry.get("symbolic") or {}, ensure_ascii=False),
+                entry["created_at"],
+                entry.get("decided_at"),
+            ),
+        )
+        conn.commit()
+        _pending.pop(entry["id"], None)
+        return "postgres"
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _remember(entry)
+        return "memory"
+    finally:
+        conn.close()
+
+
+def _fetch(proposal_id: str) -> dict[str, Any] | None:
+    if _backend != "memory":
+        try:
+            conn = _pg_conn()
+        except Exception:
+            conn = None
+        if conn is not None:
+            try:
+                row = conn.execute(
+                    """
+                    SELECT id, user_id, statut, name, preconditions, add_effects,
+                           delete_effects, summary, symbolic, created_at, decided_at
+                    FROM monde_proposals WHERE id = %s
+                    """,
+                    (proposal_id,),
+                ).fetchone()
+                if row:
+                    return _row_to_entry(dict(row))
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            finally:
+                conn.close()
+    return _pending.get(proposal_id)
+
+
+def _list_rows(user_id: str, statut: str) -> list[dict[str, Any]]:
+    if _backend != "memory":
+        try:
+            conn = _pg_conn()
+        except Exception:
+            conn = None
+        if conn is not None:
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, user_id, statut, name, preconditions, add_effects,
+                           delete_effects, summary, symbolic, created_at, decided_at
+                    FROM monde_proposals
+                    WHERE user_id = %s AND statut = %s
+                    ORDER BY created_at
+                    """,
+                    (user_id, statut),
+                ).fetchall()
+                return [_row_to_entry(dict(r)) for r in rows or []]
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            finally:
+                conn.close()
+    rows = [
+        e
+        for e in _pending.values()
+        if e.get("user_id") == user_id and e.get("statut") == statut
+    ]
+    rows.sort(key=lambda e: e.get("created_at") or "")
+    return rows
 
 
 def atom_to_dict(atom: Atom) -> dict[str, Any]:
@@ -260,18 +480,14 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
         },
         "created_at": _now(),
     }
-    _pending[pid] = entry
-    return {"ok": True, "queued": True, "statut": "pending", "proposal": _public(entry)}
+    store = _persist(entry)
+    out = {"ok": True, "queued": True, "statut": "pending", "store": store, "proposal": _public(entry)}
+    return out
 
 
 def list_proposals(user_id: str, *, statut: str = "pending") -> dict[str, Any]:
     uid = (user_id or "").strip() or "default"
-    rows = [
-        _public(e)
-        for e in _pending.values()
-        if e.get("user_id") == uid and e.get("statut") == statut
-    ]
-    rows.sort(key=lambda e: e.get("created_at") or "")
+    rows = [_public(e) for e in _list_rows(uid, statut)]
     return {"ok": True, "user_id": uid, "data": rows, "count": len(rows)}
 
 
@@ -283,7 +499,7 @@ def decide_proposal(
     writers: dict[str, Callable] | None = None,
 ) -> dict[str, Any]:
     uid = (user_id or "").strip() or "default"
-    entry = _pending.get(proposal_id)
+    entry = _fetch(proposal_id)
     if not entry or entry.get("user_id") != uid:
         return {"ok": False, "error": "proposition introuvable"}
     if entry.get("statut") != "pending":
@@ -292,7 +508,7 @@ def decide_proposal(
         entry["statut"] = "rejected"
         entry["decided_at"] = _now()
         _history.append(dict(entry))
-        _pending.pop(proposal_id, None)
+        _persist(entry)
         return {"ok": True, "statut": "rejected", "proposal": _public(entry)}
 
     graph = _sets(entry.get("symbolic"))
@@ -388,7 +604,7 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     entry["decided_at"] = _now()
     entry["applied"] = results
     _history.append(dict(entry))
-    _pending.pop(entry["id"], None)
+    _persist(entry)
     return {
         "ok": True,
         "statut": "accepted",
