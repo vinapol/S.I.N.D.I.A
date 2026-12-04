@@ -41,6 +41,8 @@ EXECUTOR_PRIORS: dict[str, float] = {
     "lancer_tests": 0.7,
 }
 DEFAULT_PRIOR = 0.6
+# Nombre (décru) d'essais à partir duquel les statistiques remplacent le prior.
+STATS_MIN_N = 5.0
 MODEL_ONLY_PRIOR = 0.5
 # Une conséquence dérivée dépend de l'effet direct et de la règle.
 DERIVED_FACTOR = 0.95
@@ -124,6 +126,7 @@ def predict(
     execution: dict | None = None,
     now: float | None = None,
     horizon_s: int | None = None,
+    stats: dict | None = None,
 ) -> dict[str, Any] | None:
     """Prédiction sérialisable, ou ``None`` si l'action est impossible."""
     imagined = imagine(monde, action)
@@ -139,6 +142,21 @@ def predict(
         or bool(plan.get("model_only"))
         or (bool(plan) and plan.get("real") is False)
     )
+    basis = "prior"
+    top = ((stats or {}).get("action_stats") or {}) if not model_only else {}
+    effects = ((stats or {}).get("effects") or {}) if not model_only else {}
+    if float(top.get("n_model") or 0) >= STATS_MIN_N:
+        base = float(top["model_mean"])
+        basis = f"stats(n={round(float(top['n_model']))})"
+    exec_rel = 1.0
+    if float(top.get("n_exec") or 0) >= STATS_MIN_N:
+        exec_rel = float(top.get("exec_mean") or 1.0)
+
+    def conf_for(atom: Atom, effect: str) -> float:
+        row = effects.get(f"{effect}:{atom.domain}:{atom.pred}") or {}
+        if float(row.get("n_model") or 0) >= STATS_MIN_N:
+            return float(row["model_mean"])
+        return base
     expires = round(now + horizon, 3)
     notes: list[str] = []
     if action.name in MACHINE_ACTIONS:
@@ -154,8 +172,8 @@ def predict(
 
     direct_add = {atom_ref(a) for a in action.add}
     direct_del = {atom_ref(a) for a in action.delete}
-    expected_add = [entry(a, base, "direct") for a in action.add]
-    expected_remove = [entry(a, base, "direct") for a in action.delete]
+    expected_add = [entry(a, conf_for(a, "add"), "direct") for a in action.add]
+    expected_remove = [entry(a, conf_for(a, "delete"), "direct") for a in action.delete]
 
     before_keys = {a.key() for a in monde.atoms}
     after_keys = {a.key() for a in successor.atoms}
@@ -176,7 +194,7 @@ def predict(
         derived = derived[:MAX_DERIVED]
 
     n_direct = len(expected_add) + len(action.delete)
-    p_success = base * (0.98 ** max(0, n_direct - 1)) if n_direct else base
+    p_success = (base * (0.98 ** max(0, n_direct - 1)) if n_direct else base) * exec_rel
     return {
         "version": VERSION,
         "action": action.name,
@@ -184,8 +202,10 @@ def predict(
         "made_at_ts": round(now, 3),
         "horizon_s": horizon,
         "expires_at": expires,
-        "basis": "prior",
-        "prior": round(base, 3),
+        "basis": basis,
+        "prior": round(prior_for(action.name, execution), 3),
+        "model_conf": round(base, 3),
+        "stats": dict(top) if (stats or {}).get("has_data") and not model_only else None,
         "p_success": round(p_success, 3),
         "real": not model_only,
         "expected_add": expected_add,
@@ -215,9 +235,9 @@ def conf_of(prediction: dict | None, atom: dict, default: float = 0.8) -> float:
                     return float(row.get("conf"))
                 except (TypeError, ValueError):
                     return default
-    if prediction and prediction.get("prior") is not None:
+    if prediction and (prediction.get("model_conf") or prediction.get("prior")) is not None:
         try:
-            return float(prediction["prior"])
+            return float(prediction.get("model_conf") or prediction["prior"])
         except (TypeError, ValueError):
             pass
     return default
@@ -231,6 +251,12 @@ def describe(prediction: dict | None, describe_atom) -> list[str]:
         f"Réussite estimée : {round(100 * float(prediction.get('p_success') or 0))} % "
         f"(base : {'a priori' if prediction.get('basis') == 'prior' else prediction.get('basis')})"
     ]
+    st = prediction.get("stats") or {}
+    if st:
+        lines.append(
+            f"Historique : réussi {st.get('k_confirmed', 0):g}/{st.get('n_model', 0):g} fois, "
+            f"{st.get('k_run_failed', 0):g} échec(s) d'exécution, {st.get('k_rejected', 0):g} refus"
+        )
     for row in prediction.get("expected_add") or []:
         lines.append(f"+ {describe_atom(row)} ({round(100 * float(row.get('conf') or 0))} %)")
     for row in prediction.get("expected_remove") or []:

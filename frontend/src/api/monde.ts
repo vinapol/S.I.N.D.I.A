@@ -15,6 +15,19 @@ export type MondePredictedAtom = MondeAtom & {
   expires_at?: number;
 };
 
+export type MondeActionStats = {
+  n_model?: number;
+  k_confirmed?: number;
+  k_partial?: number;
+  k_contradicted?: number;
+  model_mean?: number;
+  n_exec?: number;
+  k_run_failed?: number;
+  n_decided?: number;
+  k_rejected?: number;
+  mean_surprise?: number | null;
+};
+
 export type MondePrediction = {
   version?: number;
   action?: string;
@@ -24,6 +37,8 @@ export type MondePrediction = {
   prior?: number;
   p_success?: number;
   real?: boolean;
+  model_conf?: number;
+  stats?: MondeActionStats | null;
   expected_add?: MondePredictedAtom[];
   expected_derived?: MondePredictedAtom[];
   expected_remove?: MondePredictedAtom[];

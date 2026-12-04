@@ -505,6 +505,27 @@ def _prediction_text(prediction: dict | None) -> str:
     return "\n\nJe m'attends à\n" + "\n".join(lines) if lines else ""
 
 
+def _stats_for(user_id: str, name: str, execution: dict | None) -> dict | None:
+    try:
+        from world.action_stats import action_stats
+
+        return action_stats(user_id, name, execution=execution)
+    except Exception:
+        return None
+
+
+def _learn(user_id: str, name: str, *, accepted: bool, outcome: dict | None = None) -> None:
+    """Statistiques : préférence (Approuver/Refuser) et, si exécuté, modèle + exécution."""
+    try:
+        from world.action_stats import record_decision, record_outcome
+
+        record_decision(user_id, name, accepted=accepted)
+        if accepted and outcome:
+            record_outcome(user_id, name, outcome)
+    except Exception:
+        return
+
+
 def _observe_world(user_id: str) -> Monde | None:
     """Monde observé (avant / après exécution). Rien en mode mémoire (tests)."""
     if _backend == "memory":
@@ -557,9 +578,10 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
             add=tuple(atom_from_dict(a) for a in add),
             delete=action.delete,
         )
-        prediction = predict(monde, bound, execution=execution)
+        stats = _stats_for(uid, action.name, execution)
+        prediction = predict(monde, bound, execution=execution, stats=stats)
         if prediction is None and bound != action:
-            prediction = predict(monde, action, execution=execution)
+            prediction = predict(monde, action, execution=execution, stats=stats)
     except Exception:
         prediction = None
     pid = uuid.uuid4().hex
@@ -612,6 +634,7 @@ def decide_proposal(
         entry["decided_at"] = _now()
         _history.append(dict(entry))
         _persist(entry)
+        _learn(uid, entry["name"], accepted=False)
         return {"ok": True, "statut": "rejected", "proposal": _public(entry)}
 
     graph = _sets(entry.get("symbolic"))
@@ -749,6 +772,7 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
     entry["statut"] = "accepted"
     entry["decided_at"] = _now()
     entry["applied"] = results
+    _learn(user_id, entry["name"], accepted=True, outcome=outcome)
     _history.append(dict(entry))
     _persist(entry)
     out = {

@@ -59,7 +59,15 @@ function pct(n: number | null | undefined): string {
 
 function basisLabel(basis: string | null | undefined): string {
   if (!basis) return "inconnue";
-  return basis === "prior" ? "a priori, pas encore d'historique" : basis;
+  if (basis === "prior") return "a priori, pas assez d'historique";
+  const n = /^stats\(n=(\d+)\)$/.exec(basis);
+  return n ? `historique de ${n[1]} essai(s)` : basis;
+}
+
+/** Compte décru (oubli à 30 jours) affiché arrondi. */
+function count(n: number | undefined): string {
+  const v = n ?? 0;
+  return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }
 
 const VERDICT: Record<string, string> = {
@@ -242,6 +250,18 @@ export function MondeProposalModal({ userId }: Props) {
               Réussite estimée {pct(current.prediction.p_success)} · base :{" "}
               {basisLabel(current.prediction.basis)}
             </p>
+            {current.prediction.stats ? (
+              <p className="monde-muted">
+                Réussi {count(current.prediction.stats.k_confirmed)}/
+                {count(current.prediction.stats.n_model)} fois
+                {(current.prediction.stats.k_partial ?? 0) > 0
+                  ? ` (+${count(current.prediction.stats.k_partial)} partiel)`
+                  : ""}{" "}
+                · {count(current.prediction.stats.k_run_failed)} échec(s) d'exécution sur{" "}
+                {count(current.prediction.stats.n_exec)} · refusée{" "}
+                {count(current.prediction.stats.k_rejected)} fois
+              </p>
+            ) : null}
             <ul>
               {(current.prediction.expected_add ?? []).map((atom, i) => (
                 <li key={`pa-${i}`}>

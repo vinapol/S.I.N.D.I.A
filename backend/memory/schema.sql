@@ -566,6 +566,25 @@ ALTER TABLE monde_proposals ADD COLUMN IF NOT EXISTS prediction JSONB;
 CREATE INDEX IF NOT EXISTS monde_proposals_user_statut_idx
     ON monde_proposals (user_id, statut, created_at);
 
+-- Migration 0032 — statistiques par action (modèle, exécution, préférence)
+CREATE TABLE IF NOT EXISTS monde_action_stats (
+    user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    effect_key TEXT NOT NULL DEFAULT '',
+    n_model DOUBLE PRECISION NOT NULL DEFAULT 0,
+    k_confirmed DOUBLE PRECISION NOT NULL DEFAULT 0,
+    k_partial DOUBLE PRECISION NOT NULL DEFAULT 0,
+    k_contradicted DOUBLE PRECISION NOT NULL DEFAULT 0,
+    n_exec DOUBLE PRECISION NOT NULL DEFAULT 0,
+    k_run_failed DOUBLE PRECISION NOT NULL DEFAULT 0,
+    n_decided DOUBLE PRECISION NOT NULL DEFAULT 0,
+    k_rejected DOUBLE PRECISION NOT NULL DEFAULT 0,
+    sum_surprise DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, action, effect_key)
+);
+
 -- Migration 0030 — ancrage fait ↔ graphe (projection mémoire)
 CREATE TABLE IF NOT EXISTS fact_graph_links (
     fact_id UUID NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
