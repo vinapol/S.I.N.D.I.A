@@ -3,7 +3,8 @@
 Le navigateur n'expose une réponse cross-origin que si l'origine de la
 page est listée ici. Le frontend envoie ``credentials: include``
 (cookie + Bearer) : l'en-tête ``Access-Control-Allow-Credentials`` est
-donc requis pour ces origines, et un joker ``*`` est interdit.
+donc requis pour ces origines, et un joker ``*`` ou l'origine ``null``
+sont interdits.
 
 L'app Expo native (fetch React Native) n'envoie pas d'en-tête Origin :
 ces requêtes ne sont pas des requêtes CORS et ne dépendent pas de cette
@@ -12,55 +13,110 @@ liste. ``CORSMiddleware`` ignore aussi les scopes non HTTP (WebSocket).
 from __future__ import annotations
 
 import os
+import re
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Clients du dépôt. Correspondance exacte (schéma + hôte + port), jamais
-# une plage d'adresses.
+# Desktop uniquement. Vite est figé sur 5175 (Makefile / tauri.conf devUrl).
+# Tauri 2, binaire : tauri://localhost (Linux, macOS, iOS),
+# http://tauri.localhost (Windows, Android), https://tauri.localhost
+# (useHttpsScheme).
 DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
-    # Vite — Makefile FRONTEND_PORT=5175 ; 5176 est le repli cité par
-    # frontend/vite.config.ts (strictPort évite la dérive, on le garde).
     "http://127.0.0.1:5175",
     "http://localhost:5175",
-    "http://127.0.0.1:5176",
-    "http://localhost:5176",
-    # Tauri 2, binaire desktop / mobile webview :
-    #   Linux, macOS, iOS → tauri://localhost
-    #   Windows, Android  → http://tauri.localhost
-    #   useHttpsScheme    → https://tauri.localhost
-    # En dev, la webview charge devUrl (http://127.0.0.1:5175), déjà ci-dessus.
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
-    # Expo web (Metro, SDK 58) : `expo start` puis « w ». Le fetch natif
-    # (téléphone, émulateur) n'a pas d'Origin et n'a pas besoin d'être ici.
+)
+
+# Hors défaut : port Vite de repli et Expo web. BACKEND_CORS_DEV=1 ou true.
+DEV_CORS_ORIGINS: tuple[str, ...] = (
+    "http://127.0.0.1:5176",
+    "http://localhost:5176",
     "http://127.0.0.1:8081",
     "http://localhost:8081",
 )
 
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+# scheme://host[:port] — minuscules, sans userinfo, chemin, query ni fragment.
+# Le port, s'il est présent, est 1–65535 (le chiffre de tête exclut 0).
+_ORIGIN_RE = re.compile(
+    r"^(?P<scheme>https?|tauri)://"
+    r"(?P<host>\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)"
+    r"(?::(?P<port>[1-9][0-9]{0,4}))?$"
+)
+
+
+def cors_dev_enabled() -> bool:
+    """Vrai seulement pour BACKEND_CORS_DEV=1, true, yes ou on."""
+    return os.getenv("BACKEND_CORS_DEV", "").strip().lower() in _TRUTHY
+
+
+def _reject(origin: str, reason: str) -> None:
+    raise ValueError(
+        f"BACKEND_CORS_ORIGINS : {origin!r} refusé ({reason}). "
+        "Forme attendue : scheme://host[:port] avec scheme http, https ou tauri, "
+        "port 1–65535. Interdit : « * », « null », joker, userinfo, "
+        "slash final, chemin, query, fragment."
+    )
+
+
+def validate_cors_origin(origin: str) -> str:
+    """Lève ``ValueError`` si ``origin`` n'est pas une origine exacte."""
+    if origin.lower() == "null":
+        _reject(origin, "origine « null »")
+    if origin == "*" or "*" in origin:
+        _reject(origin, "joker")
+    if "://" not in origin:
+        _reject(origin, "schéma absent")
+    if "@" in origin:
+        _reject(origin, "userinfo")
+    if "?" in origin:
+        _reject(origin, "query")
+    if "#" in origin:
+        _reject(origin, "fragment")
+    if origin.endswith("/"):
+        _reject(origin, "slash final")
+    rest = origin.split("://", 1)[1]
+    if "/" in rest:
+        _reject(origin, "chemin")
+    match = _ORIGIN_RE.fullmatch(origin)
+    if match is None:
+        _reject(origin, "forme invalide")
+    port = match.group("port")
+    if port is not None and int(port) > 65535:
+        _reject(origin, "port hors plage")
+    return origin
+
+
+def _extra_origins() -> list[str]:
+    raw = os.getenv("BACKEND_CORS_ORIGINS", "")
+    extras: list[str] = []
+    for part in raw.split(","):
+        origin = part.strip()
+        if not origin:
+            continue
+        extras.append(validate_cors_origin(origin))
+    return extras
+
 
 def cors_allow_origins() -> list[str]:
-    """Défauts du dépôt + origines exactes de ``BACKEND_CORS_ORIGINS``.
+    """Défauts desktop, origines de dev si le drapeau est posé, puis l'env.
 
-    La variable est une liste séparée par des virgules
-    (``http://192.168.1.20:8081,http://192.168.1.20:5175``). Chaque entrée
-    est une origine, pas un motif. ``*`` est refusé : avec credentials,
-    un joker autoriserait n'importe quelle page à lire les réponses.
+    ``BACKEND_CORS_ORIGINS`` est une liste d'origines exactes séparées par
+    des virgules. Une entrée invalide lève ``ValueError`` : l'API ne démarre
+    pas avec une configuration ambiguë.
     """
-    extra = [
-        part.strip()
-        for part in os.getenv("BACKEND_CORS_ORIGINS", "").split(",")
-        if part.strip()
-    ]
+    configured = list(DEFAULT_CORS_ORIGINS)
+    if cors_dev_enabled():
+        configured.extend(DEV_CORS_ORIGINS)
+    configured.extend(_extra_origins())
     origins: list[str] = []
     seen: set[str] = set()
-    for origin in (*DEFAULT_CORS_ORIGINS, *extra):
-        if origin == "*":
-            raise ValueError(
-                "BACKEND_CORS_ORIGINS refuse « * » : indiquer chaque origine "
-                "(schéma://hôte[:port]). Les credentials sont activés."
-            )
+    for origin in configured:
         if origin in seen:
             continue
         seen.add(origin)

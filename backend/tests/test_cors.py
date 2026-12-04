@@ -13,16 +13,25 @@ from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
-from app.cors import DEFAULT_CORS_ORIGINS, cors_allow_origins, install_cors
+from app.cors import (
+    DEFAULT_CORS_ORIGINS,
+    DEV_CORS_ORIGINS,
+    cors_allow_origins,
+    install_cors,
+    validate_cors_origin,
+)
 
 _LAN_REPRO = "http://192.168.1.66:1234"
 _ALLOWED = (
     "http://localhost:5175",
     "http://127.0.0.1:5175",
-    "http://localhost:5176",
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
+)
+_DEV_ONLY = (
+    "http://localhost:5176",
+    "http://127.0.0.1:5176",
     "http://localhost:8081",
     "http://127.0.0.1:8081",
 )
@@ -62,12 +71,15 @@ def _preflight(client: TestClient, origin: str) -> object:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.delenv("BACKEND_CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
     return _client()
 
 
 def test_defaults_cover_project_clients():
-    for origin in _ALLOWED:
-        assert origin in DEFAULT_CORS_ORIGINS
+    assert set(DEFAULT_CORS_ORIGINS) == set(_ALLOWED)
+    assert not set(DEFAULT_CORS_ORIGINS) & set(_DEV_ONLY)
+    for origin in (*DEFAULT_CORS_ORIGINS, *DEV_CORS_ORIGINS):
+        assert validate_cors_origin(origin) == origin
 
 
 def test_defaults_do_not_list_private_lan():
@@ -127,6 +139,10 @@ def test_preflight_allowed_origin(client: TestClient, origin: str):
         "https://evil.example",
         "http://localhost:5175.evil.example",
         "http://localhost:9999",
+        "http://localhost:5176",
+        "http://127.0.0.1:5176",
+        "http://localhost:8081",
+        "http://127.0.0.1:8081",
         "http://tauri.localhost:1234",
         "https://tauri.localhost.evil.example",
     ],
@@ -178,6 +194,7 @@ def test_websocket_from_allowed_origin(client: TestClient):
 
 
 def test_env_adds_one_explicit_origin_not_the_whole_lan(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
     monkeypatch.setenv(
         "BACKEND_CORS_ORIGINS",
         "http://192.168.1.20:8081, http://localhost:5175",
@@ -195,6 +212,103 @@ def test_env_adds_one_explicit_origin_not_the_whole_lan(monkeypatch: pytest.Monk
 
 
 def test_wildcard_origin_is_rejected(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
     monkeypatch.setenv("BACKEND_CORS_ORIGINS", "*")
-    with pytest.raises(ValueError, match="refuse"):
+    with pytest.raises(ValueError, match="BACKEND_CORS_ORIGINS"):
         cors_allow_origins()
+
+
+def test_default_does_not_allow_dev_ports(client: TestClient):
+    origins = cors_allow_origins()
+    for origin in _DEV_ONLY:
+        assert origin not in origins
+        assert origin not in DEFAULT_CORS_ORIGINS
+        response = client.get("/ping", headers={"Origin": origin})
+        assert response.status_code == 200
+        assert "access-control-allow-origin" not in response.headers
+        preflight = _preflight(client, origin)
+        assert preflight.status_code == 400
+        assert "access-control-allow-origin" not in preflight.headers
+
+
+@pytest.mark.parametrize("flag", ["1", "true", "TRUE", "yes", "on"])
+def test_dev_flag_enables_5176_and_8081(monkeypatch: pytest.MonkeyPatch, flag: str):
+    monkeypatch.delenv("BACKEND_CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("BACKEND_CORS_DEV", flag)
+    origins = cors_allow_origins()
+    for origin in _DEV_ONLY:
+        assert origin in origins
+        assert origin in DEV_CORS_ORIGINS
+    client = _client()
+    for origin in _DEV_ONLY:
+        response = client.get("/ping", headers={"Origin": origin})
+        assert response.headers["access-control-allow-origin"] == origin
+        assert response.headers["access-control-allow-credentials"] == "true"
+        preflight = _preflight(client, origin)
+        assert preflight.status_code == 200
+        assert preflight.headers["access-control-allow-origin"] == origin
+
+
+@pytest.mark.parametrize("flag", ["", "0", "false", "no", "off"])
+def test_dev_flag_off_values_keep_dev_ports_out(monkeypatch: pytest.MonkeyPatch, flag: str):
+    monkeypatch.delenv("BACKEND_CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("BACKEND_CORS_DEV", flag)
+    origins = cors_allow_origins()
+    for origin in _DEV_ONLY:
+        assert origin not in origins
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "null",
+        "NULL",
+        "Null",
+        "*",
+        "http://*.lan",
+        "http://*",
+        "localhost:3000",
+        "http://x.com/",
+        "http://x.com/path",
+        "http://x.com?q=1",
+        "http://x.com#frag",
+        "http://user:pass@x.com",
+        "http://user@x.com",
+        "ftp://x.com",
+        "http://x.com:65536",
+        "http://x.com:0",
+    ],
+)
+def test_invalid_backend_cors_origins_raise(monkeypatch: pytest.MonkeyPatch, bad: str):
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
+    monkeypatch.setenv("BACKEND_CORS_ORIGINS", bad)
+    with pytest.raises(ValueError, match="BACKEND_CORS_ORIGINS"):
+        cors_allow_origins()
+    with pytest.raises(ValueError, match="BACKEND_CORS_ORIGINS"):
+        install_cors(FastAPI())
+
+
+def test_one_invalid_entry_rejects_the_whole_list(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
+    monkeypatch.setenv(
+        "BACKEND_CORS_ORIGINS",
+        "http://192.168.1.20:5175, null",
+    )
+    with pytest.raises(ValueError, match="null"):
+        cors_allow_origins()
+
+
+def test_explicit_origin_without_port_is_accepted(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("BACKEND_CORS_DEV", raising=False)
+    monkeypatch.setenv("BACKEND_CORS_ORIGINS", "https://app.example")
+    assert "https://app.example" in cors_allow_origins()
+
+
+@pytest.mark.parametrize("origin", ["null", "Null", "NULL"])
+def test_acao_is_never_null(client: TestClient, origin: str):
+    response = client.get("/ping", headers={"Origin": origin})
+    assert response.headers.get("access-control-allow-origin", "").lower() != "null"
+    preflight = _preflight(client, origin)
+    assert preflight.headers.get("access-control-allow-origin", "").lower() != "null"
+    cors = [m for m in client.app.user_middleware if m.cls is CORSMiddleware]
+    assert "null" not in {item.lower() for item in cors[0].kwargs["allow_origins"]}
