@@ -153,10 +153,10 @@ class _OwnedFd:
 def open_verified(root: Path, target: Path) -> tuple[int, os.stat_result]:
     """Ouvre ``target`` depuis le descripteur de ``root``, sans suivre de lien.
 
-    ``target`` a déjà été résolu sous ``root``. Chaque composant est ouvert
-    avec ``O_NOFOLLOW`` : un lien glissé après ``resolve`` (fichier ou
-    répertoire) est refusé. ``fstat`` doit retrouver le fichier régulier
-    identifié juste avant l'ouverture.
+    ``target`` a déjà été résolu sous ``root``. La racine et chaque composant
+    sont ouverts avec ``O_NOFOLLOW`` : un lien glissé après ``resolve``
+    (racine, répertoire ou fichier) est refusé. ``fstat`` doit retrouver le
+    fichier régulier identifié juste avant l'ouverture.
     """
     root_real = Path(root).resolve()
     try:
@@ -174,7 +174,10 @@ def open_verified(root: Path, target: Path) -> tuple[int, os.stat_result]:
         raise _missing()
 
     try:
-        root_fd = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        root_fd = os.open(
+            root_real,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        )
     except OSError as exc:
         raise _missing() from exc
 
