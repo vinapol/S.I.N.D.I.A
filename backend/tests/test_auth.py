@@ -86,78 +86,70 @@ def test_csrf_cookie_accepte_et_refuse(monkeypatch):
     """POST cookie sans en-tête → 403. Avec l'en-tête, ou avec un Bearer, → 200.
 
     Couvre logout et les routes Form (upload, vision, stt) : elles passent
-    toutes par le même middleware avant le handler.
+    toutes par le même middleware avant le handler. Le middleware est l'ASGI
+    de main (réécriture de user_id) ; l'appel passe donc par ``__call__``.
     """
-    import asyncio
-
-    from starlette.requests import Request
+    from starlette.applications import Starlette
     from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
 
     from auth.config import COOKIE_NAME
     from auth.middleware import AuthMiddleware
     from auth.tokens import issue_token
 
-    monkeypatch.setattr("auth.middleware.AUTH_ENABLED", True)
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
     token = issue_token("moise", ttl_s=60)
 
-    async def dummy(scope, receive, send):
-        return
-
-    mw = AuthMiddleware(dummy)
-
-    async def call_next(request):
+    async def ok(request):
         return JSONResponse({"ok": True, "user": request.state.user_id})
 
-    def make(method: str, path: str, headers: list[tuple[bytes, bytes]]) -> Request:
-        return Request(
-            {
-                "type": "http",
-                "method": method,
-                "path": path,
-                "headers": headers,
-                "query_string": b"",
-            }
-        )
+    app = Starlette(
+        routes=[
+            Route("/documents", ok, methods=["GET", "POST"]),
+            Route("/perception/vision/observe", ok, methods=["POST", "PUT"]),
+            Route("/media/stt", ok, methods=["DELETE"]),
+            Route("/auth/logout", ok, methods=["POST"]),
+        ]
+    )
+    app.add_middleware(AuthMiddleware)
+    client = TestClient(app)
+    cookies = {COOKIE_NAME: token}
+    csrf = {"X-SINDIA-Request": "1"}
+    bearer = {"Authorization": f"Bearer {token}"}
+    bad_bearer = {"Authorization": "Bearer pas-un-jeton"}
 
-    async def go(method: str, path: str, headers: list[tuple[bytes, bytes]]):
-        return await mw.dispatch(make(method, path, headers), call_next)
-
-    cookie = (b"cookie", f"{COOKIE_NAME}={token}".encode())
-    csrf = (b"x-sindia-request", b"1")
-    bearer = (b"authorization", f"Bearer {token}".encode())
-    bad_bearer = (b"authorization", b"Bearer pas-un-jeton")
-
-    denied = asyncio.run(go("POST", "/documents", [cookie]))
+    denied = client.post("/documents", cookies=cookies)
     assert denied.status_code == 403
 
-    form_denied = asyncio.run(go("POST", "/perception/vision/observe", [cookie]))
+    form_denied = client.post("/perception/vision/observe", cookies=cookies)
     assert form_denied.status_code == 403
 
-    stt_denied = asyncio.run(go("DELETE", "/media/stt", [cookie]))
+    stt_denied = client.delete("/media/stt", cookies=cookies)
     assert stt_denied.status_code == 403
 
-    logout_denied = asyncio.run(go("POST", "/auth/logout", [cookie]))
+    logout_denied = client.post("/auth/logout", cookies=cookies)
     assert logout_denied.status_code == 403
 
-    accepted = asyncio.run(go("POST", "/documents", [cookie, csrf]))
+    accepted = client.post("/documents", cookies=cookies, headers=csrf)
     assert accepted.status_code == 200
 
-    logout_ok = asyncio.run(go("POST", "/auth/logout", [cookie, csrf]))
+    logout_ok = client.post("/auth/logout", cookies=cookies, headers=csrf)
     assert logout_ok.status_code == 200
 
-    mobile = asyncio.run(go("POST", "/documents", [bearer]))
+    mobile = client.post("/documents", headers=bearer)
     assert mobile.status_code == 200
 
-    mobile_no_csrf_on_form = asyncio.run(
-        go("PUT", "/perception/vision/observe", [bearer])
+    mobile_no_csrf_on_form = client.put(
+        "/perception/vision/observe", headers=bearer
     )
     assert mobile_no_csrf_on_form.status_code == 200
 
-    get_ok = asyncio.run(go("GET", "/documents", [cookie]))
+    get_ok = client.get("/documents", cookies=cookies)
     assert get_ok.status_code == 200
 
-    bypass = asyncio.run(go("POST", "/documents", [cookie, bad_bearer]))
+    bypass = client.post("/documents", cookies=cookies, headers=bad_bearer)
     assert bypass.status_code == 403
 
-    anon = asyncio.run(go("POST", "/auth/logout", []))
+    anon = client.post("/auth/logout")
     assert anon.status_code == 401

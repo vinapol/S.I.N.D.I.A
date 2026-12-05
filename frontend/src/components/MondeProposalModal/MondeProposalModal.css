@@ -92,3 +92,28 @@
   opacity: 0.55;
   cursor: default;
 }
+
+.monde-muted {
+  margin: 0.2rem 0 0.4rem;
+  opacity: 0.75;
+  font-size: 0.8rem;
+}
+
+.monde-predict,
+.monde-compare {
+  border-left: 2px solid var(--line, #345);
+  padding-left: 0.6rem;
+}
+
+.monde-compare[data-class="confirmed"] {
+  border-left-color: #1f6b45;
+}
+
+.monde-compare[data-class="partial"] {
+  border-left-color: #b8892b;
+}
+
+.monde-compare[data-class="contradicted"],
+.monde-compare[data-class="run_failed"] {
+  border-left-color: #e07a7a;
+}

@@ -11,11 +11,17 @@ import {
   type NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
 import {
+  formatTrackerError,
+  landmarkKey,
+} from "../cameraAccess";
+import {
   createGestureFilter,
   sampleFromHands,
   type GestureFrame,
   type Landmark,
 } from "./gestures";
+
+export { formatTrackerError };
 
 /** Assets locaux (public/vision-models) — évite CDN + collision proxy Vite `/mcp`. */
 const WASM_BASE = `${import.meta.env.BASE_URL}vision-models/wasm`;
@@ -39,39 +45,6 @@ type Opts = {
 
 function toLandmarks(raw: NormalizedLandmark[]): Landmark[] {
   return raw.map((p) => ({ x: p.x, y: p.y, z: p.z ?? 0 }));
-}
-
-/** MediaPipe / DOM lancent parfois un Event au lieu d’une Error. */
-export function formatTrackerError(err: unknown): string {
-  if (err == null) return "Erreur inconnue";
-  if (typeof err === "string" && err.trim()) return err.trim();
-  if (err instanceof Error && err.message) return err.message;
-  if (err instanceof DOMException) {
-    return err.message || err.name || "DOMException";
-  }
-  // Event (ex. error media / wasm)
-  if (typeof Event !== "undefined" && err instanceof Event) {
-    const t = err.target as
-      | (EventTarget & { error?: MediaError | null; src?: string })
-      | null;
-    const mediaErr = t && "error" in t ? t.error : null;
-    if (mediaErr?.message) return mediaErr.message;
-    if (mediaErr?.code) return `Erreur média (code ${mediaErr.code})`;
-    return `Échec chargement (${err.type || "event"})`;
-  }
-  if (typeof err === "object") {
-    const o = err as { message?: unknown; reason?: unknown; name?: unknown };
-    if (typeof o.message === "string" && o.message.trim()) return o.message;
-    if (typeof o.reason === "string" && o.reason.trim()) return o.reason;
-    if (typeof o.name === "string" && o.name.trim()) return o.name;
-  }
-  try {
-    const s = JSON.stringify(err);
-    if (s && s !== "{}") return s.slice(0, 180);
-  } catch {
-    /* ignore */
-  }
-  return "Erreur tracking mains";
 }
 
 /**
@@ -101,6 +74,7 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
   const filterRef = useRef(createGestureFilter());
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const publishedKeyRef = useRef("");
 
   const stopLoop = useCallback(() => {
     if (rafRef.current != null) {
@@ -111,6 +85,7 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
     landmarkerRef.current = null;
     filterRef.current = createGestureFilter();
     lastTsRef.current = 0;
+    publishedKeyRef.current = "";
     setGesture({
       mode: "idle",
       dx: 0,
@@ -143,6 +118,20 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
       if (!video) {
         setStatus("error");
         setError("Élément vidéo indisponible.");
+        return;
+      }
+      const mediaStream = stream;
+      if (!mediaStream) {
+        setStatus("error");
+        setError("Flux caméra absent.");
+        return;
+      }
+      const liveTrack = mediaStream
+        .getVideoTracks()
+        .some((t) => t.readyState === "live");
+      if (!liveTrack) {
+        setStatus("denied");
+        setError("Permission caméra refusée ou flux déjà coupé.");
         return;
       }
 
@@ -228,34 +217,77 @@ export function useHandTracker({ enabled, stream, onFrame, videoRef }: Opts) {
 
         setStatus("running");
         filterRef.current = createGestureFilter();
+        const startedAt = performance.now();
+        let consecutive = 0;
+        let faultShown = false;
+
+        const noteFault = (message: string, next: "error" | "denied") => {
+          faultShown = true;
+          setStatus(next);
+          setError(message);
+        };
 
         const loop = () => {
           if (cancelled || !enabledRef.current) return;
-          const v = videoRef.current;
-          const lm = landmarkerRef.current;
-          if (v && lm && v.readyState >= 2 && v.videoWidth > 0) {
-            const now = performance.now();
-            // MediaPipe exige des timestamps strictement croissants
-            if (now > lastTsRef.current) {
-              lastTsRef.current = now;
-              try {
+          let stop = false;
+          try {
+            const v = videoRef.current;
+            const lm = landmarkerRef.current;
+            const media =
+              v?.srcObject instanceof MediaStream ? v.srcObject : null;
+            const tracks = media?.getVideoTracks() ?? [];
+            if (
+              tracks.length === 0 ||
+              tracks.every((t) => t.readyState === "ended")
+            ) {
+              noteFault("Permission caméra refusée ou flux coupé.", "denied");
+              stop = true;
+            } else if (v && lm && v.readyState >= 2 && v.videoWidth > 0) {
+              const now = performance.now();
+              if (now > lastTsRef.current) {
+                lastTsRef.current = now;
                 const result = lm.detectForVideo(v, now);
                 const rawHands = result.landmarks ?? [];
                 const hands = rawHands.map((h) => toLandmarks(h));
-                setLandmarks(hands);
                 const sample = sampleFromHands(hands);
                 const frame = filterRef.current(sample);
-                setGesture(frame);
                 onFrameRef.current?.(frame);
-              } catch (detectErr) {
-                // Une frame ratée ne doit pas tuer la boucle
-                if (import.meta.env.DEV) {
-                  console.warn("[hands] detectForVideo", detectErr);
+                const key = `${frame.mode}|${frame.pose}|${frame.present ? 1 : 0}|${frame.hands}|${frame.dx.toFixed(3)}|${frame.dy.toFixed(3)}|${frame.dPinch.toFixed(3)}|${landmarkKey(hands)}`;
+                if (key !== publishedKeyRef.current) {
+                  publishedKeyRef.current = key;
+                  setLandmarks(hands);
+                  setGesture(frame);
                 }
+                if (faultShown) {
+                  faultShown = false;
+                  setStatus("running");
+                  setError(null);
+                }
+                consecutive = 0;
               }
+            } else if (
+              v &&
+              !faultShown &&
+              performance.now() - startedAt > 4500 &&
+              v.videoWidth === 0
+            ) {
+              noteFault(
+                "Flux caméra vide — WebKit n’a pas ouvert la webcam (media stream).",
+                "error",
+              );
+            }
+          } catch (detectErr) {
+            consecutive += 1;
+            if (consecutive === 4 || (consecutive > 4 && consecutive % 15 === 0)) {
+              noteFault(
+                `Détection mains en échec (${consecutive}×) : ${formatTrackerError(detectErr)}`,
+                "error",
+              );
             }
           }
-          rafRef.current = requestAnimationFrame(loop);
+          if (!stop && !cancelled && enabledRef.current) {
+            rafRef.current = requestAnimationFrame(loop);
+          }
         };
         rafRef.current = requestAnimationFrame(loop);
       } catch (e) {

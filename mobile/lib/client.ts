@@ -5,8 +5,8 @@
 //   - Téléphone réel sur le même Wi-Fi : http://<IP-LAN-du-PC>:8000
 //     (adresse affichée par `make backend`)
 //   - Émulateur Android : http://10.0.2.2:8000 (alias de localhost du PC)
-//   - App née en React Native : le CORS ne s'applique pas (fetch natif) ;
-//     seule expo web en est sujet.
+//   - App née en React Native : le CORS ne s'applique pas (fetch natif).
+//     Expo web (http://localhost:8081) en est sujet : BACKEND_CORS_DEV=1.
 
 export const API_BASE = process.env.EXPO_PUBLIC_API_BASE ?? "http://10.0.2.2:8000";
 
@@ -29,7 +29,11 @@ export type ChatReply = {
   result: { reply?: string; message?: string; [k: string]: unknown };
 };
 
+const AUTH_401 =
+  "Authentification refusée (HTTP 401). Renseigne EXPO_PUBLIC_AUTH_USER et EXPO_PUBLIC_AUTH_PASSWORD dans mobile/.env — les mêmes valeurs que le compte backend (AUTH_BOOTSTRAP_USER / AUTH_BOOTSTRAP_PASSWORD quand AUTH_ENABLED=1).";
+
 function err(res: Response, fallback: string): Error {
+  if (res.status === 401) return new Error(AUTH_401);
   return new Error(`${fallback} (HTTP ${res.status})`);
 }
 
@@ -42,6 +46,7 @@ export async function login(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ user_id, password }),
   });
+  if (res.status === 401) throw new Error(AUTH_401);
   if (!res.ok) throw err(res, "échec login");
   const data = await res.json();
   if (data?.auth_disabled) {
@@ -607,6 +612,76 @@ export async function physPhoneStatus(opts: { user_id?: string; limit?: number }
   return res.json();
 }
 
+/**
+ * Socket du prototype de suivi live.
+ * Handshake `{type:"hello", token, user_id}` puis frames `{type:"frame", jpeg_b64}`.
+ * Le serveur renvoie `{type:"detections", labels:[{track_id, objet_id, label, box}]}`.
+ */
+export function openVisionLiveSocket(): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    void ensureAuth()
+      .then(() => {
+        const base = API_BASE.replace(/^http/i, "ws");
+        const ws = new WebSocket(`${base}/perception/vision/stream`);
+        const timer = setTimeout(() => {
+          fail(new Error("socket vision : délai dépassé"));
+          try {
+            ws.close();
+          } catch {
+            /* ignore */
+          }
+        }, 8000);
+        ws.onopen = () => {
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              user_id: DEFAULT_USER_ID,
+              token: _token,
+            }),
+          );
+        };
+        ws.onmessage = (ev) => {
+          clearTimeout(timer);
+          let data: { ok?: boolean; type?: string; error?: string; auth_required?: boolean };
+          try {
+            data = JSON.parse(String(ev.data));
+          } catch {
+            fail(new Error("socket vision : réponse illisible"));
+            ws.close();
+            return;
+          }
+          if (data.auth_required || data.error === "non authentifié") {
+            fail(new Error(AUTH_401));
+            ws.close();
+            return;
+          }
+          if (data.type === "ready" && data.ok) {
+            if (settled) return;
+            settled = true;
+            ws.onmessage = null;
+            resolve(ws);
+            return;
+          }
+          fail(new Error(data.error || "socket vision refusée"));
+          ws.close();
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          fail(new Error(`socket vision injoignable (${API_BASE})`));
+        };
+      })
+      .catch((e: unknown) => {
+        fail(e instanceof Error ? e : new Error(AUTH_401));
+      });
+  });
+}
+
 /** MVP-2.0 — upload capture → observation (+ analyse optionnelle).
  *
  * Expo 58 / WinterCG FormData refuse `{ uri, name, type }` (erreur
@@ -662,6 +737,7 @@ export async function visionObserve(
     result = await uploadOnce();
   }
 
+  if (result.status === 401) throw new Error(AUTH_401);
   if (result.status < 200 || result.status >= 300) {
     throw new Error(`échec observation vision (HTTP ${result.status})`);
   }

@@ -1233,61 +1233,190 @@ def _matches(observed: Any, expected: Any) -> bool:
     return text == want
 
 
-def _judge(add: list[dict], observed: dict[str, Any]) -> list[dict]:
-    checks = []
-    for atom in add or []:
-        slot = _slot_of(atom)
-        if slot is None:
-            continue
+def _cmp_of(atom: dict) -> str:
+    from core.compare import canon_op
+
+    raw = atom.get("cmp")
+    if raw in (None, ""):
+        return "eq"
+    try:
+        return canon_op(str(raw))
+    except ValueError:
+        return "eq"
+
+
+def _matches_atom(observed: Any, atom: dict) -> bool:
+    """Égalité (motifs compris) ou seuil ``cmp``/``high`` via ``holds_number``."""
+    from core.compare import holds_number
+
+    kind = _cmp_of(atom)
+    if kind == "eq" and atom.get("cmp") in (None, "", "eq"):
+        return _matches(observed, atom.get("value"))
+    return holds_number(observed, kind, atom.get("value"), atom.get("high"))
+
+
+def _absent(observed: Any) -> bool:
+    return observed in (None, "", "absent", "0")
+
+
+def _after_value(after: Any, atom: dict) -> tuple[bool, str | None]:
+    """(présent, valeur) dans le monde observé après coup."""
+    domain = str(atom.get("domain") or "")
+    pred = str(atom.get("pred") or "")
+    args = tuple(str(a) for a in (atom.get("args") or ()))
+    for got in getattr(after, "atoms", ()):
+        if got.domain == domain and got.pred == pred and got.args == args:
+            return True, got.value
+    return False, None
+
+
+def _world_checkable(atom: dict) -> bool:
+    domain = str(atom.get("domain") or "")
+    if domain in {"symbolic", "physical"}:
+        return True
+    return domain == "digital" and str(atom.get("pred") or "") == "slot"
+
+
+def _check(atom: dict, observed: dict[str, Any], after: Any, *, effect: str) -> dict | None:
+    slot = _slot_of(atom)
+    expected = atom.get("value")
+    cmp = _cmp_of(atom)
+    seen: Any = None
+    ok: bool | None
+    if slot is not None and slot in observed:
         seen = observed.get(slot)
-        expected = atom.get("value")
-        checks.append(
-            {
-                "slot": slot,
-                "expected": expected,
-                "observed": None if seen is None else str(seen),
-                "cmp": "eq",
-                "ok": _matches(seen, expected),
-            }
-        )
+        ok = _absent(seen) if effect == "delete" else _matches_atom(seen, atom)
+        via = "executor"
+    elif after is not None and _world_checkable(atom):
+        present, seen = _after_value(after, atom)
+        if effect == "delete":
+            ok = not present
+        elif str(atom.get("domain") or "") == "symbolic":
+            # La charge d'un fait symbolique est sa provenance, pas un état.
+            ok = present
+        elif not present:
+            ok = False
+        elif expected is None and atom.get("cmp") in (None, ""):
+            ok = True
+        else:
+            ok = _matches_atom(seen, atom)
+        via = "monde"
+    elif slot is not None and effect == "add":
+        # Comportement historique : un slot attendu mais non relu est un écart.
+        ok = False
+        via = "executor"
+    elif slot is None and effect == "add" and after is None:
+        return None if not _world_checkable(atom) else {
+            "slot": _ref_text(atom),
+            "expected": expected,
+            "observed": None,
+            "cmp": cmp,
+            "ok": None,
+            "effect": effect,
+            "verdict": "unverifiable",
+            "via": None,
+            "atom": dict(atom),
+        }
+    else:
+        ok = None
+        via = None
+    if ok is None:
+        verdict = "unverifiable"
+    elif ok:
+        verdict = "confirmed"
+    elif seen in (None, "") and effect == "add":
+        verdict = "missing"
+    else:
+        verdict = "contradicted"
+    return {
+        "slot": slot or _ref_text(atom),
+        "expected": expected,
+        "observed": None if seen is None else str(seen),
+        "cmp": cmp,
+        "ok": ok,
+        "effect": effect,
+        "verdict": verdict,
+        "via": via,
+        "atom": dict(atom),
+    }
+
+
+def _ref_text(atom: dict) -> str:
+    args = ":".join(str(a) for a in (atom.get("args") or []))
+    return f"{atom.get('domain')}:{atom.get('pred')}:{args}"
+
+
+def _judge(
+    add: list[dict],
+    observed: dict[str, Any],
+    *,
+    delete: list[dict] | None = None,
+    after: Any = None,
+    prediction: dict | None = None,
+) -> list[dict]:
+    """Vérifie chaque effet. ``ok`` vaut ``None`` quand rien ne peut l'observer."""
+    from world.prediction import conf_of
+
+    checks = []
+    for effect, atoms in (("add", add or []), ("delete", delete or [])):
+        for atom in atoms:
+            if not isinstance(atom, dict):
+                continue
+            row = _check(atom, observed or {}, after, effect=effect)
+            if row is None:
+                continue
+            if prediction is not None:
+                row["conf"] = conf_of(prediction, atom)
+            checks.append(row)
     return checks
 
 
 def _status_of(checks: list[dict], *, model_only: bool) -> str:
     if model_only:
         return "model_only"
-    if not checks or not all(c["ok"] for c in checks):
-        if any(c["ok"] for c in checks):
+    verifiable = [c for c in checks if c.get("ok") is not None]
+    if not verifiable or not all(c["ok"] for c in verifiable):
+        if any(c["ok"] for c in verifiable):
             return "partial"
         return "failed"
     return "success"
 
 
-def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
-    """Appelé seulement après Approuver."""
+def _model_only_outcome(entry: dict[str, Any], notes: list[str]) -> dict[str, Any]:
+    from world.compare_outcome import compare
+
+    return {
+        "status": "model_only",
+        "real": False,
+        "checks": [],
+        "notes": notes,
+        "applied_observed": [],
+        "run": None,
+        "comparison": compare(entry.get("prediction"), [], model_only=True),
+    }
+
+
+def execute_and_verify(
+    entry: dict[str, Any],
+    *,
+    before: Any = None,
+    observe_world: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Appelé seulement après Approuver.
+
+    ``before`` est le monde observé juste avant l'exécution. Avec
+    ``observe_world``, le monde est relu après ``observe`` pour comparer la
+    prédiction (``entry["prediction"]``) et repérer les effets de bord.
+    """
     _install()
     plan = dict(entry.get("execution") or {})
     name = str(plan.get("executor") or entry.get("name") or "")
     plan["user_id"] = entry.get("user_id")
     if name in _MACHINE_ACTIONS or plan.get("model_only") or not plan.get("real"):
-        return {
-            "status": "model_only",
-            "real": False,
-            "checks": [],
-            "notes": list(plan.get("steps") or ["Aucune commande."]),
-            "applied_observed": [],
-            "run": None,
-        }
+        return _model_only_outcome(entry, list(plan.get("steps") or ["Aucune commande."]))
     row = _REGISTRY.get(name)
     if row is None:
-        return {
-            "status": "model_only",
-            "real": False,
-            "checks": [],
-            "notes": ["exécuteur réel absent"],
-            "applied_observed": [],
-            "run": None,
-        }
+        return _model_only_outcome(entry, ["exécuteur réel absent"])
     try:
         run = row[1](plan)
     except Exception as exc:
@@ -1296,7 +1425,20 @@ def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
         observed = row[2](plan) or {}
     except Exception:
         observed = {}
-    checks = _judge(entry.get("add") or [], observed)
+    after = None
+    if observe_world is not None and before is not None:
+        try:
+            after = observe_world(str(entry.get("user_id") or ""))
+        except Exception:
+            after = None
+    prediction = entry.get("prediction") if isinstance(entry.get("prediction"), dict) else None
+    checks = _judge(
+        entry.get("add") or [],
+        observed,
+        delete=entry.get("delete") or [],
+        after=after,
+        prediction=prediction,
+    )
     status = _status_of(checks, model_only=False)
     if run.get("ok") is False:
         status = "failed"
@@ -1328,4 +1470,13 @@ def execute_and_verify(entry: dict[str, Any]) -> dict[str, Any]:
         out["event_id"] = event_id
     if status == "success" and isinstance(run.get("undo"), dict):
         out["undo"] = run["undo"]
+    from world.compare_outcome import compare
+
+    out["comparison"] = compare(
+        prediction,
+        checks,
+        before=before if after is not None else None,
+        after=after,
+        run=run,
+    )
     return out
