@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_MESH_ID_RE = re.compile(r"^[0-9a-fA-F-]{8,80}$")
 
 _HAS_TRIMESH = False
 _HAS_CQ = False
@@ -58,39 +61,40 @@ def _save_mesh(mesh: Any, name: str, source: str) -> dict[str, Any]:
     return meta
 
 
+def _contained_file(root: Path, candidate: Path) -> Path | None:
+    """Fichier résolu strictement sous `root`. Un chemin client ne passe pas."""
+    try:
+        root_r = root.resolve()
+        resolved = candidate.resolve(strict=False)
+        resolved.relative_to(root_r)
+    except (OSError, ValueError):
+        return None
+    if resolved.is_symlink():
+        return None
+    return resolved
+
+
 def cad_delete_mesh(
     user_id: str = "",
     mesh_id: str | None = None,
     path: str | None = None,
     query: str | None = None,
 ) -> dict[str, Any]:
-    """Supprime un mesh du store ~/.sindia/meshes (id, chemin ou nom dans query)."""
+    """Supprime un mesh du store ~/.sindia/meshes par id interne, jamais par chemin client."""
+    if (path or "").strip():
+        return {
+            "ok": False,
+            "error": "chemin client refusé — indique l'id de la pièce",
+        }
     mid = (mesh_id or "").strip()
-    p = (path or "").strip().replace("file://", "")
     root = _meshes_dir()
     meta_file: Path | None = None
     stl: Path | None = None
     if mid:
-        meta_file = root / f"{mid}.json"
-        if meta_file.is_file():
-            try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                stl = Path(meta.get("path") or root / f"{mid}.stl")
-            except Exception:
-                stl = root / f"{mid}.stl"
-        else:
-            stl = root / f"{mid}.stl"
-    elif p:
-        stl = Path(p)
-        for mf in root.glob("*.json"):
-            try:
-                meta = json.loads(mf.read_text(encoding="utf-8"))
-                if meta.get("path") == str(stl) or meta.get("id") in str(stl):
-                    meta_file = mf
-                    mid = str(meta.get("id") or "")
-                    break
-            except Exception:
-                continue
+        if not _MESH_ID_RE.fullmatch(mid) or "/" in mid or "\\" in mid or ".." in mid:
+            return {"ok": False, "error": "id de pièce invalide"}
+        meta_file = _contained_file(root, root / f"{mid}.json")
+        stl = _contained_file(root, root / f"{mid}.stl")
     elif query:
         q = query.lower()
         # Match par nom de fichier mentionné dans la consigne
@@ -105,9 +109,12 @@ def cad_delete_mesh(
             except Exception:
                 continue
         if len(hits) == 1:
-            meta_file, meta = hits[0]
+            _mf, meta = hits[0]
             mid = str(meta.get("id") or "")
-            stl = Path(meta.get("path") or root / f"{mid}.stl")
+            if not _MESH_ID_RE.fullmatch(mid):
+                return {"ok": False, "error": "id de pièce invalide"}
+            meta_file = _contained_file(root, root / f"{mid}.json")
+            stl = _contained_file(root, root / f"{mid}.stl")
         elif len(hits) > 1:
             names = ", ".join(str(h[1].get("name")) for h in hits[:5])
             return {
@@ -117,27 +124,21 @@ def cad_delete_mesh(
         else:
             return {"ok": False, "error": "aucune pièce ne correspond à la consigne"}
     else:
-        return {"ok": False, "error": "mesh_id ou path requis"}
+        return {"ok": False, "error": "mesh_id requis"}
     removed = []
-    if stl and stl.is_file():
-        stl.unlink()
-        removed.append(str(stl))
-    if meta_file and meta_file.is_file():
-        meta_file.unlink()
-        removed.append(str(meta_file))
-    # Atelier : nettoyer aussi ~/.sindia/parts
+
+    def _unlink(candidate: Path | None) -> None:
+        if candidate is None or not candidate.is_file():
+            return
+        candidate.unlink()
+        removed.append(str(candidate))
+
+    _unlink(stl)
+    _unlink(meta_file)
     if mid:
         parts = Path(os.path.expanduser("~")) / ".sindia" / "parts"
-        for cand in (parts / f"{mid}.stl", parts / f"{mid}.json"):
-            if cand.is_file():
-                cand.unlink()
-                removed.append(str(cand))
-        mesh_meta = root / f"{mid}.json"
-        mesh_stl = root / f"{mid}.stl"
-        for cand in (mesh_meta, mesh_stl):
-            if cand.is_file() and str(cand) not in removed:
-                cand.unlink()
-                removed.append(str(cand))
+        _unlink(_contained_file(parts, parts / f"{mid}.stl"))
+        _unlink(_contained_file(parts, parts / f"{mid}.json"))
     if not removed:
         return {"ok": False, "error": "fichier introuvable"}
     return {

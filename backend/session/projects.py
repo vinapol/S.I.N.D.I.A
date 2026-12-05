@@ -93,10 +93,16 @@ def _resolve_code_root(name: str, root_path: str | None) -> Path:
                 # relatif ambigu (ex. Documents) → sandbox projet
                 root = home_projects
             else:
-                root = cand.resolve()
-                if _is_too_broad_root(root):
+                try:
+                    root = cand.resolve()
+                except (OSError, ValueError):
                     root = home_projects
-                elif root.name != slug and (
+                else:
+                    from tools.file_ops import project_root_allowed
+
+                    if _is_too_broad_root(root) or not project_root_allowed(root):
+                        root = home_projects
+                if root != home_projects and root.name != slug and (
                     root == Path.home() / "Documents" / "sindia-projects"
                     or root == _projects_home()
                 ):
@@ -420,7 +426,15 @@ def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, An
         if k not in allowed or v is None:
             continue
         if k == "root_path":
-            v = str(Path(v).expanduser().resolve())
+            try:
+                cand = Path(str(v)).expanduser().resolve()
+            except (OSError, ValueError):
+                return {"ok": False, "error": "root_path invalide"}
+            from tools.file_ops import project_root_allowed
+
+            if not project_root_allowed(cand):
+                return {"ok": False, "error": "root_path hors zone autorisée"}
+            v = str(cand)
         if k == "kind" and v not in ("pro", "code"):
             return {"ok": False, "error": "kind invalide"}
         sets.append(f"{k} = %s")

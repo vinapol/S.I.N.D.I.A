@@ -47,7 +47,19 @@ def secret_path() -> Path:
     return base / "sindia" / "auth_secret"
 
 
-def _chmod_secret(path: Path) -> None:
+def _write_secret(path: Path, value: str) -> None:
+    """Crée le secret directement en 0600 (pas de fenêtre 0644)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.write(fd, (value + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
     try:
         path.chmod(0o600)
     except OSError:
@@ -55,34 +67,32 @@ def _chmod_secret(path: Path) -> None:
 
 
 def get_secret() -> str:
-    """Secret HMAC — env AUTH_SECRET, sinon fichier hors du dépôt."""
+    """Secret HMAC — env AUTH_SECRET, sinon fichier hors du dépôt.
+
+    Un ancien ``backend/data/auth_secret.txt`` est supprimé sans être recopié :
+    il a pu être lu tant que l'accès disque n'était pas confiné, donc les
+    jetons signés avec sont invalidés.
+    """
     env = (os.getenv("AUTH_SECRET") or "").strip()
     if env:
         return env
     path = secret_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_file():
-        val = path.read_text(encoding="utf-8").strip()
-        if val:
-            return val
     legacy = _legacy_secret_file()
     try:
         same = legacy.resolve() == path.resolve()
     except OSError:
         same = False
     if legacy.is_file() and not same:
-        val = legacy.read_text(encoding="utf-8").strip()
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+    if path.is_file():
+        val = path.read_text(encoding="utf-8").strip()
         if val:
-            path.write_text(val + "\n", encoding="utf-8")
-            _chmod_secret(path)
-            try:
-                legacy.unlink()
-            except OSError:
-                pass
             return val
     val = secrets.token_urlsafe(48)
-    path.write_text(val + "\n", encoding="utf-8")
-    _chmod_secret(path)
+    _write_secret(path, val)
     return val
 
 
