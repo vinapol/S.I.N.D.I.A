@@ -9,8 +9,35 @@ def _chat_impl(body: ChatRequest) -> dict:
     from session import store as session_store
     from session.projects import context_for_chat
 
-    history = get_history(body.session_id)
     sess = session_store.get(body.session_id)
+    if sess is not None and str(sess.get("user_id") or "") != str(body.user_id):
+        return {
+            "ok": False,
+            "intent": "FORBIDDEN",
+            "session_id": body.session_id,
+            "result": {
+                "ok": False,
+                "reply": "Accès refusé à cette conversation.",
+                "error": "accès refusé",
+                "forbidden": True,
+            },
+        }
+
+    try:
+        history = get_history(body.session_id, user_id=body.user_id)
+    except session_store.SessionForbidden:
+        return {
+            "ok": False,
+            "intent": "FORBIDDEN",
+            "session_id": body.session_id,
+            "result": {
+                "ok": False,
+                "reply": "Accès refusé à cette conversation.",
+                "error": "accès refusé",
+                "forbidden": True,
+            },
+        }
+
     # Session existante garde son project_id ; sinon body.project_id (scope UI)
     project_id = (sess or {}).get("project_id") or body.project_id
 
@@ -65,24 +92,37 @@ def _chat_impl(body: ChatRequest) -> dict:
 
             conv_title = fallback_title(body.message)
 
-    append_turn(
-        body.session_id,
-        "user",
-        body.message,
-        intent=parsed["intent"],
-        user_id=body.user_id,
-        title=conv_title,
-        project_id=project_id,
-    )
-    if reply:
+    try:
         append_turn(
             body.session_id,
-            "assistant",
-            str(reply),
+            "user",
+            body.message,
             intent=parsed["intent"],
             user_id=body.user_id,
+            title=conv_title,
             project_id=project_id,
         )
+        if reply:
+            append_turn(
+                body.session_id,
+                "assistant",
+                str(reply),
+                intent=parsed["intent"],
+                user_id=body.user_id,
+                project_id=project_id,
+            )
+    except session_store.SessionForbidden:
+        return {
+            "ok": False,
+            "intent": "FORBIDDEN",
+            "session_id": body.session_id,
+            "result": {
+                "ok": False,
+                "reply": "Accès refusé à cette conversation.",
+                "error": "accès refusé",
+                "forbidden": True,
+            },
+        }
 
     # Voix : uniquement si demandé, phrase valide, jamais le JSON brut
     audio_url = None

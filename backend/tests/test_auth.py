@@ -1,9 +1,30 @@
-"""Auth — hash + jetons."""
+"""Auth — hash + jetons (H4 : ver / active / révocation)."""
 
 from __future__ import annotations
 
+import pytest
+
 from auth.passwords import hash_password, verify_password
 from auth.tokens import issue_token, verify_token
+
+
+@pytest.fixture(autouse=True)
+def _auth_users(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AUTH_SECRET", "test-only-hmac-secret")
+    monkeypatch.setattr(
+        "auth.users.get_user",
+        lambda uid: {
+            "user_id": uid,
+            "active": True,
+            "token_version": 0,
+            "display_name": uid,
+        },
+    )
+    from auth.revoke import clear_memory_for_tests
+
+    clear_memory_for_tests()
+    yield
+    clear_memory_for_tests()
 
 
 def test_password_roundtrip():
@@ -13,12 +34,49 @@ def test_password_roundtrip():
 
 
 def test_token_roundtrip():
-    tok = issue_token("moise", ttl_s=60)
+    tok = issue_token("moise", ttl_s=60, token_version=0)
     payload = verify_token(tok)
     assert payload is not None
     assert payload["user_id"] == "moise"
+    assert payload.get("jti")
+    assert payload.get("ver") == 0
     assert verify_token(tok + "x") is None
     assert verify_token("") is None
+
+
+def test_token_rejects_inactive_or_missing_user(monkeypatch):
+    tok = issue_token("ghost", ttl_s=60, token_version=0)
+    monkeypatch.setattr("auth.users.get_user", lambda _uid: None)
+    assert verify_token(tok) is None
+    assert verify_token(tok, require_active_user=False) is not None
+
+    monkeypatch.setattr(
+        "auth.users.get_user",
+        lambda uid: {"user_id": uid, "active": False, "token_version": 0},
+    )
+    assert verify_token(tok) is None
+
+
+def test_token_version_invalidates(monkeypatch):
+    state = {"ver": 0}
+
+    def fake_get(uid):
+        return {"user_id": uid, "active": True, "token_version": state["ver"]}
+
+    monkeypatch.setattr("auth.users.get_user", fake_get)
+    tok = issue_token("moise", ttl_s=60, token_version=0)
+    assert verify_token(tok) is not None
+    state["ver"] = 1
+    assert verify_token(tok) is None
+
+
+def test_token_jti_revocation():
+    from auth.revoke import revoke_jti
+
+    tok = issue_token("moise", ttl_s=60, token_version=0, jti="jti-test-1")
+    assert verify_token(tok) is not None
+    revoke_jti("jti-test-1", expires_at=9_999_999_999)
+    assert verify_token(tok) is None
 
 
 def test_cookie_identifie_sans_bearer():
@@ -32,7 +90,7 @@ def test_cookie_identifie_sans_bearer():
     from auth.config import COOKIE_NAME
     from auth.middleware import resolve_user
 
-    token = issue_token("moise", ttl_s=60)
+    token = issue_token("moise", ttl_s=60, token_version=0)
 
     def _req(headers: list[tuple[bytes, bytes]]) -> Request:
         return Request(
@@ -96,10 +154,9 @@ def test_csrf_cookie_accepte_et_refuse(monkeypatch):
 
     from auth.config import COOKIE_NAME
     from auth.middleware import AuthMiddleware
-    from auth.tokens import issue_token
 
     monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
-    token = issue_token("moise", ttl_s=60)
+    token = issue_token("moise", ttl_s=60, token_version=0)
 
     async def ok(request):
         return JSONResponse({"ok": True, "user": request.state.user_id})

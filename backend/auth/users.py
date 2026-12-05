@@ -21,8 +21,23 @@ def ensure_schema(conn: Any | None = None) -> None:
                 password_hash TEXT NOT NULL,
                 display_name TEXT NOT NULL DEFAULT '',
                 active BOOLEAN NOT NULL DEFAULT TRUE,
+                token_version INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 last_login_at TIMESTAMPTZ
+            )
+            """
+        )
+        conn.execute(
+            """
+            ALTER TABLE auth_users
+            ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_token_revoke (
+                jti TEXT PRIMARY KEY,
+                expires_at TIMESTAMPTZ NOT NULL
             )
             """
         )
@@ -40,6 +55,7 @@ def get_user(user_id: str) -> dict | None:
         row = conn.execute(
             """
             SELECT user_id, password_hash, display_name, active,
+                   COALESCE(token_version, 0) AS token_version,
                    created_at, last_login_at
             FROM auth_users WHERE user_id = %s
             """,
@@ -47,6 +63,34 @@ def get_user(user_id: str) -> dict | None:
         ).fetchone()
         return dict(row) if row else None
     except Exception:
+        return None
+    finally:
+        conn.close()
+
+
+def bump_token_version(user_id: str) -> int | None:
+    """Invalide tous les jetons du compte (logout global / change password)."""
+    uid = (user_id or "").strip()
+    if not uid:
+        return None
+    conn = get_connection()
+    try:
+        ensure_schema(conn)
+        row = conn.execute(
+            """
+            UPDATE auth_users
+            SET token_version = COALESCE(token_version, 0) + 1
+            WHERE user_id = %s
+            RETURNING token_version
+            """,
+            (uid,),
+        ).fetchone()
+        conn.commit()
+        if not row:
+            return None
+        return int(row["token_version"] if isinstance(row, dict) else row[0])
+    except Exception:
+        conn.rollback()
         return None
     finally:
         conn.close()
@@ -133,12 +177,19 @@ def change_password(user_id: str, old_password: str, new_password: str) -> dict:
     conn = get_connection()
     try:
         ensure_schema(conn)
-        conn.execute(
-            "UPDATE auth_users SET password_hash = %s WHERE user_id = %s",
+        row = conn.execute(
+            """
+            UPDATE auth_users
+            SET password_hash = %s,
+                token_version = COALESCE(token_version, 0) + 1
+            WHERE user_id = %s
+            RETURNING token_version
+            """,
             (hash_password(new_password), user_id),
-        )
+        ).fetchone()
         conn.commit()
-        return {"ok": True}
+        ver = int(row["token_version"] if isinstance(row, dict) else row[0]) if row else None
+        return {"ok": True, "token_version": ver}
     except Exception as e:
         conn.rollback()
         return {"ok": False, "error": str(e)}

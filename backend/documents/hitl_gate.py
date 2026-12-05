@@ -2,9 +2,10 @@
 
 Kill switches :
   HITL_STRUCTURED_DOCS=1 — create / research ne sauvent pas ; plan HITL + payload
-  HITL_DOCS=1            — alias docs + gate mail_send (outil) via plan HITL
+  HITL_DOCS=1            — alias docs (mail toujours gate, H2)
 
-Bypass : ``hitl_bypass=True`` / ``confirmed_hitl=True`` (acceptation explicite).
+Bypass : ``hitl_bypass=True`` uniquement depuis une confirmation serveur
+(confirm_mail_send / acceptation de plan) — jamais depuis un payload LLM.
 """
 
 from __future__ import annotations
@@ -28,8 +29,8 @@ def structured_docs_hitl_enabled() -> bool:
 
 
 def mail_hitl_enabled() -> bool:
-    """Gate outil mail — HITL_DOCS (pas HITL_STRUCTURED_DOCS seul)."""
-    return _env_on("HITL_DOCS")
+    """Gate outil mail — toujours actif (H2 : non désactivable)."""
+    return True
 
 
 def propose_pending_action(

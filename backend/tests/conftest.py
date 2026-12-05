@@ -238,6 +238,37 @@ def _isolate_web_search_runtime(monkeypatch):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _stub_auth_users_for_tokens(monkeypatch):
+    """H4 : ``verify_token`` lit auth_users. Hors Postgres (ou table vide),
+    les jetons de test resteraient invalides. Stub actif par défaut ; un test
+    peut le remplacer (compte inactif / inexistant).
+    """
+    monkeypatch.setattr(
+        "auth.users.get_user",
+        lambda uid: {
+            "user_id": uid,
+            "active": True,
+            "token_version": 0,
+            "display_name": uid,
+            "password_hash": "",
+        },
+    )
+    try:
+        from auth.revoke import clear_memory_for_tests
+
+        clear_memory_for_tests()
+    except Exception:
+        pass
+    yield
+    try:
+        from auth.revoke import clear_memory_for_tests
+
+        clear_memory_for_tests()
+    except Exception:
+        pass
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     _ITEM.set(item)
     item._sindia_offline_hits = []

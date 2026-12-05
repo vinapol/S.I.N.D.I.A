@@ -1,4 +1,9 @@
-"""Jetons signés HMAC (sans dépendance JWT)."""
+"""Jetons signés HMAC (sans dépendance JWT).
+
+Payload : ``sub``, ``iat``, ``exp``, ``ver`` (token_version), ``jti``.
+``verify_token`` refuse un compte inexistant / inactif, une version
+périmée, ou un ``jti`` révoqué (logout).
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from typing import Any
 
@@ -21,12 +27,32 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
-def issue_token(user_id: str, *, ttl_s: int | None = None) -> str:
+def issue_token(
+    user_id: str,
+    *,
+    ttl_s: int | None = None,
+    token_version: int | None = None,
+    jti: str | None = None,
+) -> str:
+    uid = (user_id or "").strip()
+    if not uid:
+        raise ValueError("user_id requis")
+    ver = token_version
+    if ver is None:
+        try:
+            from auth.users import get_user
+
+            user = get_user(uid)
+            ver = int((user or {}).get("token_version") or 0)
+        except Exception:
+            ver = 0
     now = int(time.time())
     payload = {
-        "sub": user_id,
+        "sub": uid,
         "iat": now,
         "exp": now + int(ttl_s if ttl_s is not None else TOKEN_TTL_S),
+        "ver": int(ver),
+        "jti": (jti or secrets.token_urlsafe(18)).strip(),
     }
     body = _b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     sig = _b64url(
@@ -35,7 +61,11 @@ def issue_token(user_id: str, *, ttl_s: int | None = None) -> str:
     return f"{body}.{sig}"
 
 
-def verify_token(token: str) -> dict[str, Any] | None:
+def verify_token(
+    token: str,
+    *,
+    require_active_user: bool = True,
+) -> dict[str, Any] | None:
     raw = (token or "").strip()
     if not raw or "." not in raw:
         return None
@@ -57,4 +87,34 @@ def verify_token(token: str) -> dict[str, Any] | None:
     sub = str(payload.get("sub") or "").strip()
     if not sub:
         return None
-    return {"user_id": sub, "exp": exp, "iat": payload.get("iat")}
+    jti = str(payload.get("jti") or "").strip()
+    ver = int(payload.get("ver") or 0)
+
+    if jti:
+        try:
+            from auth.revoke import is_revoked
+
+            if is_revoked(jti):
+                return None
+        except Exception:
+            return None
+
+    if require_active_user:
+        try:
+            from auth.users import get_user
+
+            user = get_user(sub)
+        except Exception:
+            return None
+        if not user or not user.get("active"):
+            return None
+        if int(user.get("token_version") or 0) != ver:
+            return None
+
+    return {
+        "user_id": sub,
+        "exp": exp,
+        "iat": payload.get("iat"),
+        "jti": jti or None,
+        "ver": ver,
+    }

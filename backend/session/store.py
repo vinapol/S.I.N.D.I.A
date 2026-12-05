@@ -23,6 +23,38 @@ def _select_cols() -> str:
     return "id, user_id, title, turns, project_id, created_at, updated_at"
 
 
+class SessionForbidden(PermissionError):
+    """Accès à une conversation appartenant à un autre utilisateur (H5)."""
+
+
+def assert_owner(
+    session_id: str,
+    user_id: str,
+    *,
+    create_if_missing: bool = False,
+    title: str | None = None,
+    project_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Retourne la session si le propriétaire correspond, sinon lève.
+
+    ``None`` seulement si absente et ``create_if_missing=False``.
+    """
+    existing = get(session_id)
+    if existing is None:
+        if not create_if_missing:
+            return None
+        return ensure(
+            session_id,
+            user_id=user_id,
+            title=title,
+            project_id=project_id,
+        )
+    owner = str(existing.get("user_id") or "")
+    if owner != str(user_id or ""):
+        raise SessionForbidden("conversation d'un autre utilisateur")
+    return existing
+
+
 def ensure(
     session_id: str,
     user_id: str = DEFAULT_USER_ID,
@@ -36,15 +68,18 @@ def ensure(
             (session_id,),
         ).fetchone()
         if row:
+            owner = str(row.get("user_id") or "")
+            if owner and owner != str(user_id or ""):
+                raise SessionForbidden("conversation d'un autre utilisateur")
             # Rattache au projet actif si la session n'en a pas encore
             if project_id and not row.get("project_id"):
                 conn.execute(
                     """
                     UPDATE conversations
                     SET project_id = %s, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = %s AND project_id IS NULL
+                    WHERE id = %s AND project_id IS NULL AND user_id = %s
                     """,
-                    (project_id, session_id),
+                    (project_id, session_id, user_id),
                 )
                 conn.commit()
                 row = conn.execute(
@@ -117,6 +152,10 @@ def save(
     if existing is None:
         ensure(session_id, user_id=user_id, project_id=project_id)
         existing = get(session_id)
+    else:
+        owner = str(existing.get("user_id") or "")
+        if owner and owner != str(user_id or ""):
+            raise SessionForbidden("conversation d'un autre utilisateur")
     conn = get_connection()
     try:
         sets = ["turns = %s::jsonb", "updated_at = CURRENT_TIMESTAMP"]
@@ -128,9 +167,9 @@ def save(
         if project_id and not (existing or {}).get("project_id"):
             sets.append("project_id = %s")
             params.append(project_id)
-        params.append(session_id)
+        params.extend([session_id, user_id])
         conn.execute(
-            f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s",
+            f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s AND user_id = %s",
             tuple(params),
         )
         conn.commit()
@@ -141,6 +180,7 @@ def save(
 def update_meta(
     session_id: str,
     *,
+    user_id: str | None = None,
     title: str | None = None,
     project_id: str | None = None,
     clear_project: bool = False,
@@ -149,6 +189,8 @@ def update_meta(
     existing = get(session_id)
     if not existing:
         return None
+    if user_id is not None and str(existing.get("user_id") or "") != str(user_id):
+        raise SessionForbidden("conversation d'un autre utilisateur")
     conn = get_connection()
     try:
         sets: list[str] = ["updated_at = CURRENT_TIMESTAMP"]
@@ -164,21 +206,45 @@ def update_meta(
         if len(sets) == 1:
             return existing
         params.append(session_id)
-        conn.execute(
-            f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s",
-            tuple(params),
-        )
+        if user_id is not None:
+            params.append(user_id)
+            conn.execute(
+                f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s AND user_id = %s",
+                tuple(params),
+            )
+        else:
+            conn.execute(
+                f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s",
+                tuple(params),
+            )
         conn.commit()
     finally:
         conn.close()
     return get(session_id)
 
 
-def delete(session_id: str) -> None:
+def delete(session_id: str, *, user_id: str | None = None) -> bool:
+    """Supprime la session. Si ``user_id`` fourni, refuse si propriétaire différent."""
+    if user_id is not None:
+        existing = get(session_id)
+        if not existing:
+            return False
+        if str(existing.get("user_id") or "") != str(user_id):
+            raise SessionForbidden("conversation d'un autre utilisateur")
     conn = get_connection()
     try:
-        conn.execute("DELETE FROM conversations WHERE id = %s", (session_id,))
+        if user_id is not None:
+            cur = conn.execute(
+                "DELETE FROM conversations WHERE id = %s AND user_id = %s",
+                (session_id, user_id),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM conversations WHERE id = %s",
+                (session_id,),
+            )
         conn.commit()
+        return (cur.rowcount or 0) > 0 if hasattr(cur, "rowcount") else True
     finally:
         conn.close()
 

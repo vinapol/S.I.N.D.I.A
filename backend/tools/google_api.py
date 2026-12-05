@@ -562,8 +562,9 @@ def mail_send(
 ) -> dict:
     """Envoie un mail (Gmail). to/subject/body requis.
 
-    Si ``HITL_DOCS=1`` et pas ``hitl_bypass``, crée un plan HITL au lieu d'envoyer
-    (le bouton UI Envoyer passe ``hitl_bypass=True`` via confirm_mail_send).
+    HITL obligatoire sauf confirmation serveur (``hitl_bypass=True`` via
+    confirm_mail_send / acceptation de plan). Fail-closed si la passerelle
+    HITL plante (H2).
     """
     del _extra
     if not hitl_bypass:
@@ -574,8 +575,19 @@ def mail_send(
                 return propose_mail_hitl(
                     user_id, to=to, subject=subject or "", body=body or ""
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            return {
+                "ok": False,
+                "sent": False,
+                "error": f"HITL mail indisponible : {exc}",
+                "hitl_required": True,
+            }
+        return {
+            "ok": False,
+            "sent": False,
+            "error": "HITL mail requis — envoi refusé",
+            "hitl_required": True,
+        }
     if not GOOGLE_INTEGRATIONS:
         return {"ok": False, "error": "intégrations Google coupées (GOOGLE_INTEGRATIONS=0)"}
     service, err = _get_service("gmail", "v1")

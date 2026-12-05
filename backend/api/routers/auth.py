@@ -47,3 +47,11 @@ router.add_api_route(
     name='auth_change_password',
 )
 
+from api.handlers.auth.auth_refresh import auth_refresh as _auth_refresh
+router.add_api_route(
+    '/auth/refresh',
+    _auth_refresh,
+    methods=['POST'],
+    name='auth_refresh',
+)
+

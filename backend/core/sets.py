@@ -374,9 +374,9 @@ TOOL_SPECS: dict[str, dict] = {
             "body",
             "query",
             "content",
-            "hitl_bypass",
         ),
-        "bool": ("hitl_bypass",),
+        # hitl_bypass volontairement absent : seul le handler de confirmation
+        # serveur (plan accept / confirm_mail_send) peut le poser (H2).
     },
     "delete_invoice_draft": {
         "req": ("user_id",),
