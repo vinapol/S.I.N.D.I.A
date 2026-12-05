@@ -333,10 +333,14 @@ from api.handlers.world.monde_proposals_api import (
     monde_proposals_reject as _monde_proposals_reject,
     monde_proposals_submit as _monde_proposals_submit,
 )
+from api.handlers.world.monde_models_api import monde_models_list as _monde_models_list
+from api.handlers.world.monde_passive_api import monde_passive_summary as _monde_passive_summary
 router.add_api_route('/world/monde/proposals', _monde_proposals_list, methods=['GET'], name='monde_proposals_list')
 router.add_api_route('/world/monde/proposals', _monde_proposals_submit, methods=['POST'], name='monde_proposals_submit')
 router.add_api_route('/world/monde/proposals/{proposal_id}/accept', _monde_proposals_accept, methods=['POST'], name='monde_proposals_accept')
 router.add_api_route('/world/monde/proposals/{proposal_id}/reject', _monde_proposals_reject, methods=['POST'], name='monde_proposals_reject')
+router.add_api_route('/world/monde/models', _monde_models_list, methods=['GET'], name='monde_models_list')
+router.add_api_route('/world/monde/passive', _monde_passive_summary, methods=['GET'], name='monde_passive_summary')
 
 from api.handlers.world.physical_sensors_api import (
     world_physical_facts as _world_physical_facts,

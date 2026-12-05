@@ -585,6 +585,55 @@ CREATE TABLE IF NOT EXISTS monde_action_stats (
     PRIMARY KEY (user_id, action, effect_key)
 );
 
+-- Migration 0033 — essais et paramètres de seuil (modèles d'action)
+CREATE TABLE IF NOT EXISTS monde_action_trials (
+    user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    tunable_key TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    value DOUBLE PRECISION NOT NULL,
+    ok BOOLEAN NOT NULL,
+    at DOUBLE PRECISION NOT NULL
+);
+CREATE TABLE IF NOT EXISTS monde_action_params (
+    user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    tunable_key TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    cmp TEXT NOT NULL,
+    value DOUBLE PRECISION NOT NULL,
+    high DOUBLE PRECISION,
+    status TEXT NOT NULL
+        CHECK (status IN ('active', 'rejected')),
+    source_proposal_id TEXT,
+    since DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (user_id, action, tunable_key)
+);
+
+-- Migration 0034 — transitions passives (sans action SINDIA)
+CREATE TABLE IF NOT EXISTS monde_passive_transitions (
+    user_id TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    pred TEXT NOT NULL,
+    args_key TEXT NOT NULL,
+    from_val TEXT NOT NULL,
+    to_val TEXT NOT NULL,
+    dt_bucket TEXT NOT NULL,
+    n DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, domain, pred, args_key, from_val, to_val, dt_bucket)
+);
+CREATE TABLE IF NOT EXISTS monde_passive_drift (
+    user_id TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    n DOUBLE PRECISION NOT NULL DEFAULT 0,
+    mean_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+    m2 DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_value DOUBLE PRECISION NOT NULL DEFAULT 0,
+    last_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, slot)
+);
+
 -- Migration 0030 — ancrage fait ↔ graphe (projection mémoire)
 CREATE TABLE IF NOT EXISTS fact_graph_links (
     fact_id UUID NOT NULL REFERENCES facts(id) ON DELETE CASCADE,

@@ -3,13 +3,18 @@
 CPU, RAM et batterie restent des observations : elles peuvent servir de
 contexte dans le monde numérique, jamais d'effet. Le tableau regex de
 `world.plan` reste le repli si ce but ne devient pas une action.
+
+Les actions passent par ``action_models.build_action`` : sans seuil
+approuvé, le comportement reste identique à l'ancienne construction
+directe de ``Action``.
 """
 
 from __future__ import annotations
 
 import re
 
-from world.monde import Action, Atom
+from world.action_models import build_action
+from world.monde import Atom
 
 _MACHINE = re.compile(
     r"(?i)batter|\bcpu\b|processeur|\bram\b|m[eé]moire\s+vive"
@@ -59,36 +64,36 @@ def _parse_fact(goal: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _fact_action(name: str, fact: tuple[str, str, str] | None) -> Action:
+def _fact_action(name: str, fact: tuple[str, str, str] | None):
     if fact is None:
-        return Action(name)
-    return Action(name, add=(Atom("symbolic", fact[0], (fact[1], fact[2])),))
+        return build_action(name)
+    return build_action(name, add=(Atom("symbolic", fact[0], (fact[1], fact[2])),))
 
 
-def _mail_action(goal: str) -> Action | None:
+def _mail_action(goal: str):
     if not re.search(r"(?i)mail|courriel", goal):
         return None
     if re.search(r"(?i)archiv", goal):
-        return Action("archiver_mails")
+        return build_action("archiver_mails")
     if re.search(r"(?i)[eé]tiquet|marquer|\blabel\b", goal):
         label = "SINDIA/Utile"
         named = re.search(r"(SINDIA/[A-Za-z0-9_-]+)", goal)
         if named:
             label = named.group(1)
-        return Action(
+        return build_action(
             "etiqueter_mails",
             add=(Atom("digital", "mail", ("*",), f"label:{label}"),),
         )
     if re.search(r"(?i)classer|trier|traiter", goal):
         guess = "promo" if re.search(r"(?i)promo|pub", goal) else "utile"
-        return Action(
+        return build_action(
             "classer_mails",
             add=(Atom("digital", "mail", ("*",), f"guess:{guess}"),),
         )
     return None
 
 
-def action_for_goal(goal: str, scenario: str) -> Action | None:
+def action_for_goal(goal: str, scenario: str):
     """Action dont SINDIA est la cause, ou None pour le repli regex."""
     g = goal or ""
     if _machine_only(g):
@@ -105,18 +110,21 @@ def action_for_goal(goal: str, scenario: str) -> Action | None:
     if note:
         name = re.sub(r"[^a-z0-9_-]+", "-", note.group(1).lower()).strip("-") or "note"
         body = note.group(2).strip()
-        return Action("creer_note", add=(Atom("digital", "file", (f"{name}.txt",), body),))
+        return build_action("creer_note", add=(Atom("digital", "file", (f"{name}.txt",), body),))
 
     move = re.search(r"(?i)d[eé]placer\s+(\S+)\s+vers\s+(\S+)", g)
     if move:
-        return Action(
+        return build_action(
             "deplacer_fichier",
             add=(Atom("digital", "file", (move.group(2),), f"from:{move.group(1)}"),),
         )
 
     summary = re.search(r"(?i)r[eé]sumer\s+(?:le\s+)?(?:document|fichier)\s+(\S+)", g)
     if summary:
-        return Action("resumer_document", add=(Atom("digital", "file", (summary.group(1),), ""),))
+        return build_action(
+            "resumer_document",
+            add=(Atom("digital", "file", (summary.group(1),), ""),),
+        )
 
     removed = re.search(
         r"(?i)supprimer\s+(?:le\s+|l['’])?(?:rappel|[eé]v[eé]nement)\s+(\S+)",
@@ -124,7 +132,7 @@ def action_for_goal(goal: str, scenario: str) -> Action | None:
     )
     if removed:
         event_id = removed.group(1).strip().strip(".,;")
-        return Action(
+        return build_action(
             "supprimer_rappel",
             add=(Atom("digital", "event", (event_id,), "absent"),),
         )
@@ -136,16 +144,22 @@ def action_for_goal(goal: str, scenario: str) -> Action | None:
             g.strip(),
         )
         if not timed:
-            return Action("creer_rappel")
+            return build_action("creer_rappel")
         title = timed.group(1).strip(" :")
-        return Action("creer_rappel", add=(Atom("digital", "event", (title,), timed.group(2)),))
+        return build_action(
+            "creer_rappel",
+            add=(Atom("digital", "event", (title,), timed.group(2)),),
+        )
 
     tests = re.search(r"(?i)(?:pytest|lancer\s+les\s+tests)\s+(\S+)", g)
     if tests:
-        return Action("lancer_tests", add=(Atom("digital", "report", (tests.group(1),), ""),))
+        return build_action(
+            "lancer_tests",
+            add=(Atom("digital", "report", (tests.group(1),), ""),),
+        )
 
     if scenario == "code" or re.search(r"(?i)explorer\s+(?:le\s+)?code", g):
-        return Action(
+        return build_action(
             "explorer_code",
             add=(Atom("digital", "slot", ("code.exploration_active",), "1"),),
         )

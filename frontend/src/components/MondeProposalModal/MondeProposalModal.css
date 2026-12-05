@@ -100,9 +100,20 @@
 }
 
 .monde-predict,
-.monde-compare {
+.monde-compare,
+.monde-threshold {
   border-left: 2px solid var(--line, #345);
   padding-left: 0.6rem;
+}
+
+.monde-threshold {
+  border-left-color: #3d6b8a;
+  margin-bottom: 0.55rem;
+}
+
+.monde-threshold p {
+  margin: 0.25rem 0;
+  font-size: 0.88rem;
 }
 
 .monde-compare[data-class="confirmed"] {
@@ -116,4 +127,24 @@
 .monde-compare[data-class="contradicted"],
 .monde-compare[data-class="run_failed"] {
   border-left-color: #e07a7a;
+}
+
+.monde-passive {
+  margin-top: 0.55rem;
+}
+
+.monde-passive h4 {
+  margin: 0.35rem 0 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted, #9ab);
+}
+
+.monde-passive-label {
+  list-style: none;
+  margin-left: -1.1rem;
+  margin-top: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted, #9ab);
 }

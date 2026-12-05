@@ -13,6 +13,34 @@ export type MondePredictedAtom = MondeAtom & {
   conf?: number;
   kind?: "direct" | "derived";
   expires_at?: number;
+  p_persist?: number;
+  drift?: {
+    expected?: number | string | null;
+    sigma?: number | null;
+    mean_rate?: number | null;
+  };
+};
+
+export type MondeExpectedPassive = {
+  domain: string;
+  pred: string;
+  args: string[];
+  current?: string | number | null;
+  expected?: string | number | null;
+  sigma?: number | null;
+  p_change?: number | null;
+  p_expired?: number | null;
+  basis?: string;
+};
+
+export type MondePassiveChange = {
+  domain: string;
+  pred: string;
+  args: string[];
+  before?: string | number | null;
+  after?: string | number | null;
+  kind?: "drift" | "transition" | "ttl" | "observation_only" | string;
+  p?: number | null;
 };
 
 export type MondeActionStats = {
@@ -42,6 +70,7 @@ export type MondePrediction = {
   expected_add?: MondePredictedAtom[];
   expected_derived?: MondePredictedAtom[];
   expected_remove?: MondePredictedAtom[];
+  expected_passive?: MondeExpectedPassive[];
   notes?: string[];
 };
 
@@ -53,12 +82,30 @@ export type MondeComparison = {
   n_contradicted?: number;
   n_missing?: number;
   n_unverifiable?: number;
+  n_drift_explained?: number;
   side_effects?: boolean;
   side_effects_checked?: boolean;
   side_effect_atoms?: Array<MondeAtom & { change?: "added" | "removed" }>;
+  passive_changes?: MondePassiveChange[];
+  n_passive?: number;
   p_success?: number | null;
   basis?: string | null;
   predicted?: boolean;
+};
+
+export type MondeThresholdDetail = {
+  action?: string;
+  tunable_key?: string;
+  slot?: string;
+  cmp?: string;
+  old?: number | null;
+  new?: number | null;
+  n_ok_side?: number | null;
+  k_ok_side?: number | null;
+  n_other?: number | null;
+  k_other?: number | null;
+  n_trials?: number | null;
+  unit_fr?: string;
 };
 
 export type MondeProposal = {
@@ -77,6 +124,10 @@ export type MondeProposal = {
     model_only?: boolean;
     steps?: string[];
     reversible?: boolean;
+    threshold?: MondeThresholdDetail;
+    payload?: MondeThresholdDetail & {
+      tunable?: string;
+    };
   };
   outcome?: {
     status?: string;
@@ -91,10 +142,37 @@ export type MondeProposal = {
       cmp?: string;
       ok?: boolean | null;
       effect?: "add" | "delete";
-      verdict?: "confirmed" | "contradicted" | "missing" | "unverifiable";
+      verdict?:
+        | "confirmed"
+        | "contradicted"
+        | "missing"
+        | "unverifiable"
+        | "drift_explained";
+      explained_by?: { kind?: string; p?: number | null };
     }>;
     comparison?: MondeComparison;
   } | null;
+};
+
+export type MondeActionModel = {
+  name: string;
+  executor: string;
+  prior: number;
+  horizon_s: number;
+  tunables: Array<{
+    key: string;
+    slot: string;
+    slot_fr?: string;
+    cmp: string;
+    cmp_symbol?: string;
+    default: number | null;
+    min_value: number;
+    max_value: number;
+    unit_fr: string;
+    active?: { value: number; since: number; source_proposal_id?: string | null } | null;
+    rejected?: { value: number; since: number } | null;
+    trials?: { n_trials?: number; k_ok?: number; raw?: number };
+  }>;
 };
 
 export async function listMondeProposals(
@@ -124,4 +202,15 @@ export async function decideMondeProposal(
     throw new Error(body.error || "décision refusée");
   }
   return body;
+}
+
+export async function listMondeModels(
+  userId = DEFAULT_USER_ID,
+): Promise<MondeActionModel[]> {
+  const res = await fetch(
+    `/world/monde/models?user_id=${encodeURIComponent(userId)}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body = await res.json();
+  return Array.isArray(body.models) ? body.models : [];
 }

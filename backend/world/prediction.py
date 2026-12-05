@@ -20,26 +20,13 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from world.action_models import CATALOG, catalog_priors
 from world.monde import Action, Atom, Monde, imagine
 
 VERSION = 1
 
-# Fiabilité a priori de chaque exécuteur réel (aucune donnée encore).
-EXECUTOR_PRIORS: dict[str, float] = {
-    "ajouter_fait": 0.9,
-    "corriger_fait": 0.85,
-    "verifier_fait": 0.7,
-    "classer_mails": 0.6,
-    "archiver_mails": 0.85,
-    "etiqueter_mails": 0.8,
-    "creer_note": 0.95,
-    "deplacer_fichier": 0.9,
-    "resumer_document": 0.75,
-    "creer_rappel": 0.85,
-    "supprimer_rappel": 0.85,
-    "explorer_code": 0.8,
-    "lancer_tests": 0.7,
-}
+# Source unique : catalogue ``action_models`` (mêmes valeurs qu'avant).
+EXECUTOR_PRIORS: dict[str, float] = catalog_priors()
 DEFAULT_PRIOR = 0.6
 # Nombre (décru) d'essais à partir duquel les statistiques remplacent le prior.
 STATS_MIN_N = 5.0
@@ -48,14 +35,12 @@ MODEL_ONLY_PRIOR = 0.5
 DERIVED_FACTOR = 0.95
 MAX_DERIVED = 50
 
-# Horizon (secondes) au-delà duquel la prédiction n'est plus comparable.
-HORIZON_S: dict[str, int] = {
-    "lancer_tests": 300,
-    "explorer_code": 600,
-    "verifier_fait": 60,
-    "resumer_document": 120,
-}
 DEFAULT_HORIZON_S = 60
+# Mêmes clés qu'avant (y compris verifier_fait = 60 s).
+HORIZON_S: dict[str, int] = {
+    name: CATALOG[name].horizon_s
+    for name in ("lancer_tests", "explorer_code", "verifier_fait", "resumer_document")
+}
 
 MACHINE_ACTIONS = frozenset(
     {"reduire_cpu", "reduire_ram", "verifier_batterie", "traiter_mails"}
@@ -119,6 +104,47 @@ def _before(monde: Monde, atoms: list[Atom]) -> list[dict[str, Any]]:
     return out
 
 
+def _passive_lookup(passive: Any, ref: tuple, current: Any, horizon: float, now: float) -> dict | None:
+    """``passive`` : callable ``(ref, horizon, current)`` / ``expected_change``-like, ou dict."""
+    if passive is None:
+        return None
+    try:
+        if callable(passive):
+            out = passive(ref, horizon, current)
+        elif isinstance(passive, dict):
+            key = f"{ref[0]}:{ref[1]}:{':'.join(ref[2])}"
+            out = passive.get(ref)
+            if out is None:
+                out = passive.get(key)
+        else:
+            out = None
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
+def _apply_passive_conf(row: dict[str, Any], info: dict[str, Any] | None) -> None:
+    """Réduit la confiance par ``1 − p_expired`` si base passif connue ; ajoute drift/p_persist."""
+    if not info:
+        return
+    basis = str(info.get("basis") or "")
+    if not basis.startswith("passif("):
+        return
+    p_expired = float(info.get("p_expired") or 0.0)
+    p_persist = min(1.0, max(0.05, 1.0 - p_expired))
+    notable = p_expired > 0.0 or abs(float(info.get("sigma") or 0.0)) > 0.0
+    notable = notable or abs(float(info.get("p_change") or 0.0)) > 0.0
+    if row.get("expires_at") is not None or notable:
+        row["conf"] = round(float(row.get("conf") or 0.0) * p_persist, 3)
+        row["p_persist"] = round(p_persist, 4)
+        if info.get("expected_value") is not None and info.get("kind") == "drift":
+            row["drift"] = {
+                "expected": info.get("expected_value"),
+                "sigma": info.get("sigma"),
+                "mean_rate": info.get("mean_rate"),
+            }
+
+
 def predict(
     monde: Monde,
     action: Action,
@@ -127,6 +153,7 @@ def predict(
     now: float | None = None,
     horizon_s: int | None = None,
     stats: dict | None = None,
+    passive: Any = None,
 ) -> dict[str, Any] | None:
     """Prédiction sérialisable, ou ``None`` si l'action est impossible."""
     imagined = imagine(monde, action)
@@ -195,6 +222,64 @@ def predict(
 
     n_direct = len(expected_add) + len(action.delete)
     p_success = (base * (0.98 ** max(0, n_direct - 1)) if n_direct else base) * exec_rel
+    before_atoms = [*action.preconditions, *action.add, *action.delete]
+    # Slots des tunables (même inactifs) : valeur au moment de la décision.
+    try:
+        from world.action_models import get_model
+
+        model = get_model(action.name)
+        if model is not None:
+            seen_slots = {
+                a.args[0]
+                for a in before_atoms
+                if a.domain == "digital" and a.pred == "slot" and a.args
+            }
+            for tunable in model.tunables:
+                if tunable.slot in seen_slots:
+                    continue
+                before_atoms.append(Atom("digital", "slot", (tunable.slot,)))
+                seen_slots.add(tunable.slot)
+    except Exception:
+        pass
+
+    # Dérive passive : atomes touchés / préconditions / tunables, si base connue.
+    expected_passive: list[dict[str, Any]] = []
+    seen_passive: set[tuple] = set()
+    current_by_ref: dict[tuple, Any] = {}
+    for atom in monde.atoms:
+        current_by_ref[atom_ref(atom)] = atom.value
+    for atom in before_atoms:
+        ref = atom_ref(atom)
+        if ref in seen_passive:
+            continue
+        seen_passive.add(ref)
+        cur = current_by_ref.get(ref, atom.value)
+        info = _passive_lookup(passive, ref, cur, float(horizon), now)
+        if not info:
+            continue
+        if not str(info.get("basis") or "").startswith("passif("):
+            continue
+        expected_passive.append(
+            {
+                "domain": ref[0],
+                "pred": ref[1],
+                "args": list(ref[2]),
+                "current": cur,
+                "expected": info.get("expected_value"),
+                "sigma": info.get("sigma"),
+                "p_change": info.get("p_change"),
+                "p_expired": info.get("p_expired"),
+                "basis": info.get("basis"),
+            }
+        )
+
+    # Confiance des effets attendus : persistance / dérive.
+    for row in expected_add:
+        ref = atom_ref(row)
+        cur = row.get("value")
+        info = _passive_lookup(passive, ref, cur, float(horizon), now)
+        _apply_passive_conf(row, info)
+
     return {
         "version": VERSION,
         "action": action.name,
@@ -211,7 +296,8 @@ def predict(
         "expected_add": expected_add,
         "expected_derived": derived,
         "expected_remove": expected_remove,
-        "before": _before(monde, [*action.preconditions, *action.add, *action.delete]),
+        "expected_passive": expected_passive,
+        "before": _before(monde, before_atoms),
         "notes": notes,
     }
 

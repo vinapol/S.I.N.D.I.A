@@ -111,6 +111,8 @@ def refresh_user(
     if do_persist:
         snap_res = persist_snapshot(state, source=source)
 
+    _passive_observe_slots(uid, state, now=now, source=source)
+
     return {
         "ok": True,
         "skipped": False,
@@ -121,6 +123,38 @@ def refresh_user(
         "summary": state.get("summary"),
         "snapshot": snap_res,
     }
+
+
+def _passive_observe_slots(
+    user_id: str,
+    state: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    source: str = "perception:tick",
+) -> None:
+    """Dérive passive sur les slots numériques. Jamais bloquant."""
+    try:
+        from world import passive_transitions as pt
+
+        slots = state.get("slots") or {}
+        atoms: list[dict[str, Any]] = []
+        for sid, slot in slots.items():
+            if not isinstance(slot, dict):
+                continue
+            atoms.append(
+                {
+                    "domain": "digital",
+                    "pred": "slot",
+                    "args": [str(sid)],
+                    "value": slot.get("value"),
+                }
+            )
+        ts = None
+        if now is not None:
+            ts = now.timestamp() if hasattr(now, "timestamp") else float(now)
+        pt.observe(user_id, atoms, source=f"digital:{source}", now=ts)
+    except Exception:
+        return
 
 
 def users_from_tick_rapport(rapport: list[dict] | None) -> list[str]:

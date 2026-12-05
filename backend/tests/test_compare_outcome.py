@@ -6,6 +6,7 @@ from world.compare_outcome import classify, compare, side_effects, surprise_bits
 from world.executors import _judge
 from world.monde import Action, Atom, assemble
 from world.prediction import predict
+import world.action_stats as astats
 
 
 def _pred(action, monde=None):
@@ -99,5 +100,121 @@ def test_compare_report_shape():
     assert out["label"] == "Conforme à la prédiction"
     assert out["predicted"] is True and out["basis"] == "prior"
     assert out["side_effects_checked"] is False
+    assert out["n_passive"] == 0 and out["n_drift_explained"] == 0
     failed = compare(pred, checks, run={"ok": False})
     assert failed["class"] == "run_failed"
+
+
+def test_passive_mail_change_not_imputed_to_action():
+    before = assemble(digital={"slots": {"mail.pending_total": {"value": 10, "confidence": 1}}})
+    after = assemble(digital={"slots": {"mail.pending_total": {"value": 15, "confidence": 1}}})
+    action = Action("creer_note", add=(Atom("digital", "file", ("n.txt",), "x"),))
+    pred = predict(before, action, now=0.0)
+
+    def explains(b, a, dt):
+        if b and b.get("args") == ["mail.pending_total"]:
+            return {"kind": "drift", "p": 0.8, "detail": "mail"}
+        return None
+
+    out = compare(pred, [], before=before, after=after, run={"ok": True}, passive=explains, dt_s=300)
+    assert out["side_effects"] is False
+    assert out["n_passive"] == 1
+    assert out["passive_changes"][0]["kind"] == "drift"
+    assert out["passive_changes"][0]["before"] in (10, "10", 10.0)
+    # Un vrai effet de bord inexpliqué reste causé
+    after2 = assemble(
+        digital={"slots": {"mail.pending_total": {"value": 15, "confidence": 1}}},
+        graph={"instances": {("intrus", "humain")}},
+    )
+    mixed = compare(pred, [], before=before, after=after2, run={"ok": True}, passive=explains, dt_s=300)
+    assert mixed["side_effects"] is True
+    assert mixed["n_passive"] == 1
+    assert mixed["side_effect_atoms"][0]["args"] == ["intrus", "humain"]
+
+
+def test_unexplained_side_effect_remains_caused():
+    before = assemble()
+    after = assemble(graph={"instances": {("intrus", "humain")}})
+    action = Action("creer_note", add=(Atom("digital", "file", ("a.txt",), "x"),))
+    pred = predict(before, action, now=0.0)
+    out = compare(pred, [], before=before, after=after, run={"ok": True}, passive=lambda *a: None, dt_s=1)
+    assert out["side_effects"] is True and out["n_passive"] == 0
+
+
+def test_drift_explained_ignored_by_class_and_surprise():
+    atom = {"domain": "digital", "pred": "slot", "args": ["mail.pending_total"], "value": "10", "cmp": "eq"}
+    pred = {"prior": 0.9, "p_success": 0.9, "expected_add": [{**atom, "conf": 0.9}]}
+    checks = [
+        {
+            "ok": False,
+            "verdict": "contradicted",
+            "conf": 0.9,
+            "expected": "10",
+            "observed": "12",
+            "atom": atom,
+            "effect": "add",
+        }
+    ]
+
+    def explains(b, a, dt):
+        return {"kind": "drift", "p": 0.7}
+
+    before = assemble(digital={"slots": {"mail.pending_total": {"value": 10, "confidence": 1}}})
+    after = assemble(digital={"slots": {"mail.pending_total": {"value": 12, "confidence": 1}}})
+    surprise_before = surprise_bits(list(checks), pred)
+    out = compare(pred, checks, before=before, after=after, run={"ok": True}, passive=explains, dt_s=60)
+    assert checks[0]["verdict"] == "drift_explained"
+    assert checks[0]["ok"] is None
+    assert out["class"] == "unverifiable"
+    assert out["n_drift_explained"] == 1
+    assert out["surprise_bits"] == 0.0
+    assert surprise_before > 0
+
+
+def test_all_drift_explained_is_unverifiable_and_skips_stats():
+    atom = {"domain": "digital", "pred": "slot", "args": ["mail.utile_pending"], "value": "3"}
+    pred = {"prior": 0.8, "p_success": 0.8, "expected_add": [{**atom, "conf": 0.8}]}
+    checks = [
+        {
+            "ok": False,
+            "verdict": "contradicted",
+            "conf": 0.8,
+            "expected": "3",
+            "observed": "5",
+            "atom": atom,
+            "effect": "add",
+        }
+    ]
+    out = compare(
+        pred,
+        checks,
+        run={"ok": True},
+        passive=lambda *a: {"kind": "drift", "p": 0.9},
+        dt_s=120,
+    )
+    assert out["class"] == "unverifiable"
+    uid = "test-drift-stats"
+    astats.clear_stats(uid)
+    res = astats.record_outcome(
+        uid,
+        "classer_mails",
+        {"real": True, "status": "failed", "checks": checks, "comparison": out},
+        now=1_800_000_000.0,
+    )
+    assert res["recorded"] is True
+    top = astats.action_stats(uid, "classer_mails", now=1_800_000_000.0)["action_stats"]
+    assert top["n_model"] == 0
+    assert top["n_exec"] == 1
+
+
+def test_without_passive_behaviour_unchanged():
+    action = Action("ajouter_fait", add=(Atom("symbolic", "in", ("platon", "humain")),))
+    before = assemble()
+    after = assemble(graph={"instances": {("platon", "humain"), ("extra", "humain")}})
+    pred = _pred(action, before)
+    checks = _judge(pred["expected_add"], {}, after=after, prediction=pred)
+    plain = compare(pred, checks, before=before, after=after, run={"ok": True})
+    same = compare(pred, checks, before=before, after=after, run={"ok": True}, passive=None, dt_s=1)
+    assert plain["class"] == same["class"]
+    assert plain["side_effects"] == same["side_effects"]
+    assert same["n_passive"] == 0

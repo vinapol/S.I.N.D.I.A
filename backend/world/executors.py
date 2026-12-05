@@ -1181,10 +1181,208 @@ def _install() -> None:
     add("supprimer_rappel", _drop, _run_delete, _observe_delete)
     add("explorer_code", _code, _run_code, _observe_code)
     add("lancer_tests", _tests, _run_tests, _observe_tests)
+    add("ajuster_seuil", _preview_threshold, _run_threshold, _observe_threshold)
+
+
+def _threshold_detail(ctx: dict) -> dict[str, Any]:
+    """Lit le détail depuis le payload / les effets ``threshold``."""
+    payload = dict(ctx.get("payload") or {})
+    if payload.get("action") and payload.get("tunable"):
+        return {
+            "action": str(payload["action"]),
+            "tunable_key": str(payload.get("tunable") or payload.get("tunable_key") or ""),
+            "slot": str(payload.get("slot") or ""),
+            "cmp": str(payload.get("cmp") or "lt"),
+            "old": payload.get("old"),
+            "new": payload.get("new"),
+            "n_ok_side": payload.get("n_ok_side"),
+            "k_ok_side": payload.get("k_ok_side"),
+            "n_other": payload.get("n_other"),
+            "k_other": payload.get("k_other"),
+            "n_trials": payload.get("n_trials"),
+            "unit_fr": payload.get("unit_fr") or "",
+        }
+    for atom in ctx.get("add") or []:
+        if str(atom.get("pred") or "") != "threshold":
+            continue
+        args = [str(a) for a in (atom.get("args") or [])]
+        if len(args) < 2:
+            continue
+        return {
+            "action": args[0],
+            "tunable_key": args[1],
+            "slot": "",
+            "cmp": str(atom.get("cmp") or "lt"),
+            "old": None,
+            "new": atom.get("value"),
+            "n_ok_side": None,
+            "k_ok_side": None,
+            "n_other": None,
+            "k_other": None,
+            "n_trials": None,
+            "unit_fr": "",
+        }
+    existing = ctx.get("threshold")
+    return dict(existing) if isinstance(existing, dict) else {}
+
+
+def _pct_pair(k: Any, n: Any) -> str:
+    try:
+        kk, nn = float(k), float(n)
+        if nn <= 0:
+            return "—"
+        return f"{round(100 * kk / nn)} % ({_fmt_count(kk)}/{_fmt_count(nn)})"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _fmt_count(n: float) -> str:
+    return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
+
+
+def _preview_threshold(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
+    del name
+    from world.action_models import cmp_symbol, get_model, slot_label_fr
+    from world.threshold_learning import peek_proof
+
+    proof = peek_proof()
+    if proof:
+        ctx = dict(ctx)
+        ctx["payload"] = {**(ctx.get("payload") or {}), **proof, "tunable": proof.get("tunable_key")}
+        ctx["threshold"] = proof
+    detail = _threshold_detail(ctx)
+    action = str(detail.get("action") or "")
+    tunable_key = str(detail.get("tunable_key") or "")
+    model = get_model(action)
+    tun = None
+    if model is not None:
+        for candidate in model.tunables:
+            if candidate.key == tunable_key:
+                tun = candidate
+                break
+    slot = str(detail.get("slot") or (tun.slot if tun else ""))
+    cmp = str(detail.get("cmp") or (tun.cmp if tun else "lt"))
+    unit = str(detail.get("unit_fr") or (tun.unit_fr if tun else ""))
+    old = detail.get("old")
+    new = detail.get("new")
+    label = slot_label_fr(slot) if slot else slot
+    op = cmp_symbol(cmp)
+    unit_s = f" {unit}" if unit else ""
+    n_trials = detail.get("n_trials")
+    side = _pct_pair(detail.get("k_ok_side"), detail.get("n_ok_side"))
+    other = _pct_pair(detail.get("k_other"), detail.get("n_other"))
+    old_s = "∅" if old is None else f"{old}{unit_s}"
+    new_s = f"{new}{unit_s}" if new is not None else "?"
+    proof = (
+        f"Sur {_fmt_count(float(n_trials or 0))} essais, {action} réussit {side} "
+        f"quand {label} {op} {new}{unit_s}, {other} sinon"
+    )
+    if old is None:
+        step = f"{proof} : poser le seuil {new_s} ?"
+    else:
+        step = f"{proof} : remplacer le seuil {old_s} par {new_s} ?"
+    threshold = {
+        "action": action,
+        "tunable_key": tunable_key,
+        "slot": slot,
+        "cmp": cmp,
+        "old": old,
+        "new": None if new is None else float(new),
+        "n_ok_side": detail.get("n_ok_side"),
+        "k_ok_side": detail.get("k_ok_side"),
+        "n_other": detail.get("n_other"),
+        "k_other": detail.get("k_other"),
+        "n_trials": detail.get("n_trials"),
+        "unit_fr": unit,
+    }
+    return {
+        "executor": "ajuster_seuil",
+        "real": True,
+        "model_only": False,
+        "reversible": True,
+        "delegate_graph": False,
+        "steps": [
+            step,
+            "Modèle seulement au sens commande machine : aucune commande n'est lancée, "
+            "seule la condition de l'action change.",
+        ],
+        "targets": [f"threshold:{action}:{tunable_key}"],
+        "before": {"old": old},
+        "payload": {
+            "action": action,
+            "tunable": tunable_key,
+            "tunable_key": tunable_key,
+            "slot": slot,
+            "cmp": cmp,
+            "old": old,
+            "new": None if new is None else float(new),
+            "n_ok_side": detail.get("n_ok_side"),
+            "k_ok_side": detail.get("k_ok_side"),
+            "n_other": detail.get("n_other"),
+            "k_other": detail.get("k_other"),
+            "n_trials": detail.get("n_trials"),
+            "unit_fr": unit,
+            "user_id": user_id,
+        },
+        "threshold": threshold,
+    }
+
+
+def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
+    from world.threshold_learning import activate_param
+
+    payload = dict(plan.get("payload") or {})
+    detail = plan.get("threshold") if isinstance(plan.get("threshold"), dict) else {}
+    action = str(payload.get("action") or detail.get("action") or "")
+    tunable_key = str(
+        payload.get("tunable") or payload.get("tunable_key") or detail.get("tunable_key") or ""
+    )
+    slot = str(payload.get("slot") or detail.get("slot") or "")
+    cmp = str(payload.get("cmp") or detail.get("cmp") or "lt")
+    new = payload.get("new", detail.get("new"))
+    if not action or not tunable_key or new is None:
+        return {"ok": False, "error": "seuil incomplet"}
+    user_id = str(plan.get("user_id") or payload.get("user_id") or "")
+    res = activate_param(
+        user_id,
+        action,
+        tunable_key,
+        slot=slot,
+        cmp=cmp,
+        value=float(new),
+        source_proposal_id=str(plan.get("proposal_id") or "") or None,
+    )
+    return {"ok": True, "param": res.get("param"), "store": res.get("store")}
+
+
+def _observe_threshold(plan: dict[str, Any]) -> dict[str, Any]:
+    from world.threshold_learning import read_param_value
+
+    payload = dict(plan.get("payload") or {})
+    detail = plan.get("threshold") if isinstance(plan.get("threshold"), dict) else {}
+    action = str(payload.get("action") or detail.get("action") or "")
+    tunable_key = str(
+        payload.get("tunable") or payload.get("tunable_key") or detail.get("tunable_key") or ""
+    )
+    user_id = str(plan.get("user_id") or payload.get("user_id") or "")
+    value = read_param_value(user_id, action, tunable_key)
+    key = f"threshold:{action}:{tunable_key}"
+    if value is None:
+        return {}
+    text = str(int(value)) if float(value).is_integer() else str(value)
+    return {key: text}
 
 
 def preview_for(name: str, user_id: str, context: dict | None = None) -> dict[str, Any]:
     _install()
+    # Enregistrement tardif si le registre a été peuplé avant cette version.
+    if name == "ajuster_seuil" and "ajuster_seuil" not in _REGISTRY:
+        register_executor(
+            "ajuster_seuil",
+            lambda uid, ctx: _preview_threshold("ajuster_seuil", uid, ctx),
+            _run_threshold,
+            _observe_threshold,
+        )
     ctx = dict(context or {})
     if name in _MACHINE_ACTIONS:
         return _model_only(
@@ -1216,6 +1414,8 @@ def _slot_of(atom: dict) -> str | None:
     domain = str(atom.get("domain") or "")
     if pred == "slot" and args:
         return args[0]
+    if pred == "threshold" and len(args) >= 2:
+        return f"threshold:{args[0]}:{args[1]}"
     if domain == "symbolic" and pred in {"in", "subset", "not_in", "not_subset"} and len(args) == 2:
         return _fact_key(pred, args[0], args[1])
     if pred in {"file", "mail", "event", "report"} and args:
@@ -1246,9 +1446,15 @@ def _cmp_of(atom: dict) -> str:
 
 
 def _matches_atom(observed: Any, atom: dict) -> bool:
-    """Égalité (motifs compris) ou seuil ``cmp``/``high`` via ``holds_number``."""
+    """Égalité (motifs compris) ou seuil ``cmp``/``high`` via ``holds_number``.
+
+    Pour ``threshold``, ``cmp`` décrit la condition apprise (lt/le/…), pas
+    la vérification de l'écriture : on compare la valeur posée en égalité.
+    """
     from core.compare import holds_number
 
+    if str(atom.get("pred") or "") == "threshold":
+        return _matches(observed, atom.get("value"))
     kind = _cmp_of(atom)
     if kind == "eq" and atom.get("cmp") in (None, "", "eq"):
         return _matches(observed, atom.get("value"))
@@ -1401,17 +1607,24 @@ def execute_and_verify(
     *,
     before: Any = None,
     observe_world: Callable[[str], Any] | None = None,
+    passive: Any = None,
+    started_at: float | None = None,
 ) -> dict[str, Any]:
     """Appelé seulement après Approuver.
 
     ``before`` est le monde observé juste avant l'exécution. Avec
     ``observe_world``, le monde est relu après ``observe`` pour comparer la
     prédiction (``entry["prediction"]``) et repérer les effets de bord.
+    ``passive`` / ``started_at`` permettent de séparer causé / dérive passive.
     """
     _install()
+    from world.action_stats import now_ts
+
+    t0 = now_ts(started_at)
     plan = dict(entry.get("execution") or {})
     name = str(plan.get("executor") or entry.get("name") or "")
     plan["user_id"] = entry.get("user_id")
+    plan["proposal_id"] = entry.get("id")
     if name in _MACHINE_ACTIONS or plan.get("model_only") or not plan.get("real"):
         return _model_only_outcome(entry, list(plan.get("steps") or ["Aucune commande."]))
     row = _REGISTRY.get(name)
@@ -1431,6 +1644,7 @@ def execute_and_verify(
             after = observe_world(str(entry.get("user_id") or ""))
         except Exception:
             after = None
+    dt_s = max(0.0, now_ts() - t0)
     prediction = entry.get("prediction") if isinstance(entry.get("prediction"), dict) else None
     checks = _judge(
         entry.get("add") or [],
@@ -1439,9 +1653,6 @@ def execute_and_verify(
         after=after,
         prediction=prediction,
     )
-    status = _status_of(checks, model_only=False)
-    if run.get("ok") is False:
-        status = "failed"
     notes = list(plan.get("steps") or [])
     if run.get("error"):
         notes.append(str(run["error"]))
@@ -1453,6 +1664,21 @@ def execute_and_verify(
     event_id = str(run.get("event_id") or "")
     if event_id:
         notes.append(f"id événement : {event_id}")
+    from world.compare_outcome import compare
+
+    comparison = compare(
+        prediction,
+        checks,
+        before=before if after is not None else None,
+        after=after,
+        run=run,
+        passive=passive,
+        dt_s=dt_s,
+    )
+    # Après marquage drift_explained (ok=None), comme unverifiable pour le status.
+    status = _status_of(checks, model_only=False)
+    if run.get("ok") is False:
+        status = "failed"
     out: dict[str, Any] = {
         "status": status,
         "real": True,
@@ -1463,6 +1689,7 @@ def execute_and_verify(
             for key, val in observed.items()
         ],
         "run": {k: v for k, v in run.items() if k != "status"},
+        "comparison": comparison,
     }
     if sources:
         out["sources"] = sources
@@ -1470,13 +1697,4 @@ def execute_and_verify(
         out["event_id"] = event_id
     if status == "success" and isinstance(run.get("undo"), dict):
         out["undo"] = run["undo"]
-    from world.compare_outcome import compare
-
-    out["comparison"] = compare(
-        prediction,
-        checks,
-        before=before if after is not None else None,
-        after=after,
-        run=run,
-    )
     return out
