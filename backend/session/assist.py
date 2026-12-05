@@ -444,20 +444,23 @@ def confirm_mail_send(
     draft = draft or {"to": "", "subject": "", "body": "", "goal": None}
     pid = project_id or draft.get("project_id")
 
-    # Mise à jour depuis le panneau éditable / message
+    # Destinataire figé à la confirmation (H2) : seul le kwarg explicite
+    # ``to`` (bouton / panneau UI) peut le poser. Jamais une adresse scrapée
+    # dans le message chat (texte piégé → exfiltration).
     new_to = (to or "").strip() or (draft.get("to") or "")
     new_subject = (subject if subject is not None else None)
     new_body = (body if body is not None else None)
-    if message:
-        em = _EMAIL_RE.search(message)
-        if em and _is_real_email(em.group(0)):
-            new_to = em.group(0)
+    if message and to is None and subject is None and body is None:
+        # Chat « envoie » court : on n'altère ni destinataire ni contenu.
+        # Le panneau éditable passe toujours par to/subject/body explicites
+        # (assist_mail_send).
+        pass
+    elif message:
         panel = parse_draft_panel(message)
-        if panel.get("to"):
-            new_to = panel["to"]
-        if panel.get("subject"):
+        # Ne jamais prendre panel["to"] — destinataire réservé aux kwargs UI.
+        if subject is None and panel.get("subject"):
             new_subject = panel["subject"]
-        if panel.get("body"):
+        if body is None and panel.get("body"):
             new_body = panel["body"]
 
     if new_subject is None:

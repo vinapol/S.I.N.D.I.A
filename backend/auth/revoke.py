@@ -1,8 +1,17 @@
-"""Révocation de jetons (jti) — Postgres + cache processus."""
+"""Révocation de jetons (jti) — Postgres + cache processus.
+
+Écriture et lecture échouent fermé : une base indisponible ne laisse pas
+passer un jeton révoqué sur un autre worker.
+"""
 
 from __future__ import annotations
 
 import time
+
+
+class RevokeStoreError(RuntimeError):
+    """Impossible d'écrire ou de lire la liste de révocation."""
+
 
 _CACHE: dict[str, float] = {}
 
@@ -15,10 +24,14 @@ def _purge_cache(now: float | None = None) -> None:
 
 
 def revoke_jti(jti: str, expires_at: float) -> None:
-    """Marque un jti comme révoqué jusqu'à ``expires_at`` (epoch s)."""
+    """Marque un jti comme révoqué jusqu'à ``expires_at`` (epoch s).
+
+    Lève ``RevokeStoreError`` si Postgres refuse l'écriture — le logout
+    ne doit pas prétendre avoir révoqué.
+    """
     raw = (jti or "").strip()
     if not raw:
-        return
+        raise RevokeStoreError("jti manquant")
     exp = float(expires_at)
     _CACHE[raw] = exp
     try:
@@ -44,15 +57,19 @@ def revoke_jti(jti: str, expires_at: float) -> None:
                 (raw, exp),
             )
             conn.commit()
-        except Exception:
+        except Exception as exc:
             conn.rollback()
+            raise RevokeStoreError(f"révocation impossible : {exc}") from exc
         finally:
             conn.close()
-    except Exception:
-        pass
+    except RevokeStoreError:
+        raise
+    except Exception as exc:
+        raise RevokeStoreError(f"révocation impossible : {exc}") from exc
 
 
 def is_revoked(jti: str) -> bool:
+    """True si révoqué. En cas d'erreur DB → True (fail-closed)."""
     raw = (jti or "").strip()
     if not raw:
         return True
@@ -84,7 +101,8 @@ def is_revoked(jti: str) -> bool:
             return True
         return False
     except Exception:
-        return False
+        # Multi-workers : sans DB on ne peut pas prouver que le jti est sain.
+        return True
 
 
 def clear_memory_for_tests() -> None:

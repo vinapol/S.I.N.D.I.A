@@ -26,6 +26,10 @@ COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0").strip().lower() in (
 )
 COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower() or "lax"
 TOKEN_TTL_S = int(os.getenv("AUTH_TOKEN_TTL_S", str(60 * 60 * 24)))  # 24 h (H4)
+# Durée de vie absolue depuis le premier login (anti session glissante).
+TOKEN_ABSOLUTE_TTL_S = int(
+    os.getenv("AUTH_TOKEN_ABSOLUTE_TTL_S", str(60 * 60 * 24 * 7))
+)  # 7 j
 BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
 BOOTSTRAP_PASSWORD = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
 

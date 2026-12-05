@@ -16,7 +16,7 @@ def _auth_users(monkeypatch: pytest.MonkeyPatch):
         lambda uid: {
             "user_id": uid,
             "active": True,
-            "token_version": 0,
+            "token_version": 1,
             "display_name": uid,
         },
     )
@@ -34,49 +34,84 @@ def test_password_roundtrip():
 
 
 def test_token_roundtrip():
-    tok = issue_token("moise", ttl_s=60, token_version=0)
+    tok = issue_token("moise", ttl_s=60, token_version=1)
     payload = verify_token(tok)
     assert payload is not None
     assert payload["user_id"] == "moise"
     assert payload.get("jti")
-    assert payload.get("ver") == 0
+    assert payload.get("ver") == 1
+    assert payload.get("orig_iat")
     assert verify_token(tok + "x") is None
     assert verify_token("") is None
 
 
 def test_token_rejects_inactive_or_missing_user(monkeypatch):
-    tok = issue_token("ghost", ttl_s=60, token_version=0)
+    tok = issue_token("ghost", ttl_s=60, token_version=1)
     monkeypatch.setattr("auth.users.get_user", lambda _uid: None)
     assert verify_token(tok) is None
     assert verify_token(tok, require_active_user=False) is not None
 
     monkeypatch.setattr(
         "auth.users.get_user",
-        lambda uid: {"user_id": uid, "active": False, "token_version": 0},
+        lambda uid: {"user_id": uid, "active": False, "token_version": 1},
     )
     assert verify_token(tok) is None
 
 
 def test_token_version_invalidates(monkeypatch):
-    state = {"ver": 0}
+    state = {"ver": 1}
 
     def fake_get(uid):
         return {"user_id": uid, "active": True, "token_version": state["ver"]}
 
     monkeypatch.setattr("auth.users.get_user", fake_get)
-    tok = issue_token("moise", ttl_s=60, token_version=0)
+    tok = issue_token("moise", ttl_s=60, token_version=1)
     assert verify_token(tok) is not None
-    state["ver"] = 1
+    state["ver"] = 2
     assert verify_token(tok) is None
 
 
 def test_token_jti_revocation():
     from auth.revoke import revoke_jti
 
-    tok = issue_token("moise", ttl_s=60, token_version=0, jti="jti-test-1")
+    tok = issue_token("moise", ttl_s=60, token_version=1, jti="jti-test-1")
     assert verify_token(tok) is not None
     revoke_jti("jti-test-1", expires_at=9_999_999_999)
     assert verify_token(tok) is None
+
+
+def test_token_rejects_legacy_without_jti_ver_orig(monkeypatch):
+    """Jetons pre-H4 (14 j, sans jti/ver/orig_iat) refusés."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    monkeypatch.setenv("AUTH_SECRET", "test-only-hmac-secret")
+    from auth.config import get_secret
+
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    now = int(time.time())
+    legacy = {"sub": "moise", "iat": now, "exp": now + 60}
+    body = b64(json.dumps(legacy, separators=(",", ":")).encode())
+    sig = b64(hmac.new(get_secret().encode(), body.encode(), hashlib.sha256).digest())
+    assert verify_token(f"{body}.{sig}") is None
+
+
+def test_token_absolute_ttl_blocks_refresh_chain(monkeypatch):
+    import time
+
+    monkeypatch.setattr("auth.config.TOKEN_ABSOLUTE_TTL_S", 30)
+    monkeypatch.setattr("auth.tokens.TOKEN_ABSOLUTE_TTL_S", 30)
+    old = int(time.time()) - 60
+    try:
+        issue_token("moise", ttl_s=60, token_version=1, orig_iat=old)
+        assert False, "expected absolute expiry"
+    except ValueError:
+        pass
 
 
 def test_cookie_identifie_sans_bearer():
@@ -90,7 +125,7 @@ def test_cookie_identifie_sans_bearer():
     from auth.config import COOKIE_NAME
     from auth.middleware import resolve_user
 
-    token = issue_token("moise", ttl_s=60, token_version=0)
+    token = issue_token("moise", ttl_s=60, token_version=1)
 
     def _req(headers: list[tuple[bytes, bytes]]) -> Request:
         return Request(
@@ -156,7 +191,7 @@ def test_csrf_cookie_accepte_et_refuse(monkeypatch):
     from auth.middleware import AuthMiddleware
 
     monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
-    token = issue_token("moise", ttl_s=60, token_version=0)
+    token = issue_token("moise", ttl_s=60, token_version=1)
 
     async def ok(request):
         return JSONResponse({"ok": True, "user": request.state.user_id})

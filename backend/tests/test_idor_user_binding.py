@@ -33,7 +33,7 @@ def _enable_auth(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda uid: {
             "user_id": uid,
             "active": True,
-            "token_version": 0,
+            "token_version": 1,
             "display_name": uid,
         },
     )
@@ -65,7 +65,7 @@ def _fill(path: str) -> str:
 @pytest.fixture
 def token(monkeypatch: pytest.MonkeyPatch) -> str:
     _enable_auth(monkeypatch)
-    return issue_token("attacker", token_version=0)
+    return issue_token("attacker", token_version=1)
 
 
 def test_rewrite_query_replaces_and_injects():

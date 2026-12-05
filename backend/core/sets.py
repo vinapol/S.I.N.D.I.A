@@ -105,6 +105,13 @@ INTENTS = frozenset(
     }
 )
 
+# Intents réservés au fast_path / UI — jamais acceptés depuis le JSON LLM (H2).
+LLM_BLOCKED_INTENTS = frozenset(
+    {
+        "CONFIRM_MAIL",
+    }
+)
+
 TOOLS = frozenset(
     {
         "create_memory",

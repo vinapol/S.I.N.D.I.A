@@ -21,7 +21,7 @@ def ensure_schema(conn: Any | None = None) -> None:
                 password_hash TEXT NOT NULL,
                 display_name TEXT NOT NULL DEFAULT '',
                 active BOOLEAN NOT NULL DEFAULT TRUE,
-                token_version INTEGER NOT NULL DEFAULT 0,
+                token_version INTEGER NOT NULL DEFAULT 1,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 last_login_at TIMESTAMPTZ
             )
@@ -30,7 +30,14 @@ def ensure_schema(conn: Any | None = None) -> None:
         conn.execute(
             """
             ALTER TABLE auth_users
-            ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0
+            ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1
+            """
+        )
+        conn.execute(
+            """
+            UPDATE auth_users
+            SET token_version = 1
+            WHERE COALESCE(token_version, 0) < 1
             """
         )
         conn.execute(
