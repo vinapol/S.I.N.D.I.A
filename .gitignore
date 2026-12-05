@@ -113,8 +113,10 @@ script.py
 backend/scripts/seed_profile.local.py
 backend/scripts/*.local.py
 
-# Plans / handoffs / protocoles (locaux — hors dépôt public)
-docs/
+# Plans / handoffs / protocoles (locaux — hors dépôt public).
+# Exception : la note de conception du serveur MCP est versionnée.
+docs/*
+!docs/mcp.md
 plan-*.md
 protocol-*.md
 *-report-*.md

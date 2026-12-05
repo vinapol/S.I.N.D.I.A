@@ -23,11 +23,18 @@ export function setVoiceOn(on: boolean) {
   }
 }
 
+/** lib.dom exige Uint8Array<ArrayBuffer>, pas ArrayBufferLike (SharedArrayBuffer). */
+type TimeDomain = Uint8Array<ArrayBuffer>;
+
+function timeDomain(size: number): TimeDomain {
+  return new Uint8Array(new ArrayBuffer(size));
+}
+
 type SpeechTap = {
   audio: HTMLAudioElement;
   ctx: AudioContext;
   analyser: AnalyserNode;
-  data: Uint8Array;
+  data: TimeDomain;
 };
 
 let tap: SpeechTap | null = null;
@@ -199,7 +206,7 @@ export async function playUrlWithLipSync(url: string): Promise<void> {
   }
 
   let analyser: AnalyserNode;
-  let data: Uint8Array;
+  let data: TimeDomain;
   try {
     const source = ctx.createMediaElementSource(audio);
     analyser = ctx.createAnalyser();
@@ -207,7 +214,7 @@ export async function playUrlWithLipSync(url: string): Promise<void> {
     analyser.smoothingTimeConstant = 0.6;
     source.connect(analyser);
     analyser.connect(ctx.destination);
-    data = new Uint8Array(analyser.fftSize);
+    data = timeDomain(analyser.fftSize);
   } catch {
     // createMediaElementSource déjà lié ailleurs, etc.
     void ctx.close().catch(() => {});

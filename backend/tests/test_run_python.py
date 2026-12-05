@@ -16,8 +16,9 @@ def test_extract_fence():
 
 def test_run_ok():
     out = run_python("moise", code="print(2+2)")
-    assert out["ok"] is True
-    assert out["stdout"].strip() == "4"
+    assert out["ok"] is False
+    assert out["verdict"] == "disabled"
+    assert (out.get("stdout") or "") == ""
 
 
 def test_run_blocks_os():
@@ -33,8 +34,9 @@ def test_run_blocks_open():
 
 def test_run_math_ok():
     out = run_python("moise", code="import math\nprint(int(math.sqrt(9)))")
-    assert out["ok"] is True
-    assert out["stdout"].strip() == "3"
+    assert out["ok"] is False
+    assert out["verdict"] == "disabled"
+    assert "3" not in (out.get("stdout") or "")
 
 
 def test_cablage():
@@ -50,6 +52,32 @@ def test_fast_path():
     assert hit is not None
     assert hit[0] == "RUN_PYTHON"
     assert "print(42)" in (hit[1].get("code") or "")
+
+
+def test_known_escapes_do_not_execute(monkeypatch, tmp_path):
+    """Les trois contournements du constat ne doivent rien lancer."""
+    proof = tmp_path / "pwned.txt"
+
+    def boom(*_a, **_k):
+        proof.write_text("ran", encoding="utf-8")
+        raise AssertionError("subprocess lancé")
+
+    monkeypatch.setattr("subprocess.run", boom)
+    monkeypatch.setattr("subprocess.Popen", boom)
+    samples = [
+        "x=1; import subprocess as sp; print(sp.check_output(['id']).decode())",
+        "import random\nprint(random._os.popen('id').read())",
+        "g=getattr\n"
+        "b=g(g(print,'_'+'_self_'+'_'),'_'+'_import_'+'_')\n"
+        "print(g(b('o'+'s'),'popen')('echo PWNED').read())",
+    ]
+    for code in samples:
+        out = run_python("moise", code=code)
+        assert out["ok"] is False, code
+        blob = f"{out.get('stdout') or ''}{out.get('stderr') or ''}"
+        assert "uid=" not in blob
+        assert "PWNED" not in blob
+    assert not proof.exists()
 
 
 def test_shell_python_file_needs_path(tmp_path, monkeypatch):

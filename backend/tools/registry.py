@@ -283,7 +283,7 @@ TOOL_META: dict[str, str] = {
     "resolve_conflict": "Trancher un conflit de mémoire depuis la conversation (« garde X » / « c'est faux, X »)",
     "quant_query": "Quantificateurs ∃ / ∀ / cardinal sur un ensemble",
     "compute_arith": "Calcul arithmétique sûr (+ − × ÷ % **)",
-    "run_python": "Exécuter un snippet Python sandboxé (stdout, whitelist stdlib)",
+    "run_python": "Exécution Python hôte désactivée (pas de sandbox fiable)",
     "assert_tool_trigger": "Lier un sujet à un outil (« quand je parle de X, cherche sur le web »)",
     "suggest_tools": "Déduire les outils utilisables selon le message",
     "deduce_membership": "Déduire un ∈ via la clôture du graphe",
