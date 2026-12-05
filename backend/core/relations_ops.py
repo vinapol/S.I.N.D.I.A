@@ -60,11 +60,26 @@ def add_set_op(
 
 
 def add_relation_decl(
-    user_id: str, name: str, domain: str, codomain: str
+    user_id: str,
+    name: str,
+    domain: str,
+    codomain: str,
+    *,
+    allow_system: bool = False,
 ) -> dict:
+    from core.system_relations import refuse_system_relation
+
+    if not allow_system:
+        blocked = refuse_system_relation(name)
+        if blocked:
+            return blocked
     name, domain, codomain = map(norm_symbol, (name, domain, codomain))
     if not name or not domain or not codomain:
         return {"ok": False, "error": "name, domain, codomain requis"}
+    if not allow_system:
+        blocked = refuse_system_relation(name)
+        if blocked:
+            return blocked
     refused = _refuse(user_id, ("decl", name, domain, codomain))
     if refused:
         return refused
@@ -99,19 +114,44 @@ def add_relation_decl(
 
 
 def add_pair(
-    user_id: str, rel_name: str, left_el: str, right_el: str
+    user_id: str,
+    rel_name: str,
+    left_el: str,
+    right_el: str,
+    *,
+    allow_system: bool = False,
 ) -> dict:
+    from core.system_relations import is_system_relation, refuse_system_relation
+
+    if not allow_system:
+        blocked = refuse_system_relation(rel_name)
+        if blocked:
+            return blocked
     rel_name, left_el, right_el = map(
         norm_symbol, (rel_name, left_el, right_el)
     )
     if not rel_name or not left_el or not right_el:
         return {"ok": False, "error": "rel_name, left_el, right_el requis"}
+    if not allow_system:
+        blocked = refuse_system_relation(rel_name)
+        if blocked:
+            return blocked
     refused = _refuse(user_id, ("pair", rel_name, left_el, right_el))
     if refused:
         return refused
     if vers_neo4j():
         from graph.neo4j_store import add_pair as _neo
-        return _neo(user_id, rel_name, left_el, right_el)
+        out = _neo(user_id, rel_name, left_el, right_el)
+    else:
+        out = _add_pair_pg(user_id, rel_name, left_el, right_el)
+    if out.get("ok") and is_system_relation(rel_name):
+        _invalidate_route_cache_if_needed(rel_name)
+    return out
+
+
+def _add_pair_pg(
+    user_id: str, rel_name: str, left_el: str, right_el: str
+) -> dict:
     conn = get_connection()
     try:
         conn.execute(
@@ -136,3 +176,14 @@ def add_pair(
         return {"ok": False, "error": str(e)}
     finally:
         conn.close()
+
+
+def _invalidate_route_cache_if_needed(rel_name: str) -> None:
+    try:
+        from core.system_relations import is_system_relation
+        from world.intent_graph import clear_route_cache
+
+        if is_system_relation(rel_name):
+            clear_route_cache()
+    except Exception:
+        pass

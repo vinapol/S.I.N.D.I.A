@@ -165,12 +165,25 @@ def delete_set_op(user_id: str, result: str) -> dict:
     )
 
 
-def delete_decl(user_id: str, name: str) -> dict:
+def delete_decl(
+    user_id: str, name: str, *, allow_system: bool = False
+) -> dict:
+    from core.system_relations import refuse_system_relation
+
+    if not allow_system:
+        blocked = refuse_system_relation(name)
+        if blocked:
+            return blocked
     if vers_neo4j():
         from graph.neo4j_store import delete_decl as _neo
+
         return _neo(user_id, name)
 
     name = norm_symbol(name)
+    if not allow_system:
+        blocked = refuse_system_relation(name)
+        if blocked:
+            return blocked
     return _delete(
         "DELETE FROM relation_decls WHERE user_id=%s AND name=%s RETURNING name",
         (user_id, name),
@@ -179,15 +192,35 @@ def delete_decl(user_id: str, name: str) -> dict:
 
 
 def delete_pair(
-    user_id: str, rel_name: str, left_el: str, right_el: str
+    user_id: str,
+    rel_name: str,
+    left_el: str,
+    right_el: str,
+    *,
+    allow_system: bool = False,
 ) -> dict:
+    from core.system_relations import refuse_system_relation
+
+    if not allow_system:
+        blocked = refuse_system_relation(rel_name)
+        if blocked:
+            return blocked
     if vers_neo4j():
         from graph.neo4j_store import delete_pair as _neo
+
+        if not allow_system:
+            blocked = refuse_system_relation(rel_name)
+            if blocked:
+                return blocked
         return _neo(user_id, rel_name, left_el, right_el)
 
     rel_name, left_el, right_el = map(
         norm_symbol, (rel_name, left_el, right_el)
     )
+    if not allow_system:
+        blocked = refuse_system_relation(rel_name)
+        if blocked:
+            return blocked
     return _delete(
         """
         DELETE FROM relation_pairs

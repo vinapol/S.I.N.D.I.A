@@ -48,15 +48,20 @@ def extract_candidates(content: str) -> list[dict]:
     sig = signature(text)
     if sig is None or not sig["polarite"]:
         return []
+    from core.system_relations import is_system_relation
+
     est_pluriel = bool(_PLURIEL_RE.match(text))
     if sig["verbe"] == "est":
         kind = "subset" if est_pluriel else "instance"
         return [{"kind": kind, "gauche": sig["sujet"], "rel": "", "droite": sig["objet"]}]
+    rel = sig["verbe"]
+    if is_system_relation(rel):
+        return []
     return [
         {
             "kind": "pair",
             "gauche": sig["sujet"],
-            "rel": sig["verbe"],
+            "rel": rel,
             "droite": sig["objet"],
         }
     ]
@@ -100,8 +105,14 @@ def propose_candidates(
     if not media_uri and isinstance(source, str) and source.startswith("vision:spatial:"):
         media_uri = source[len("vision:spatial:") :].strip() or None
 
+    from core.system_relations import is_system_relation
+
     out: list[dict] = []
     for cand in extract_candidates(content):
+        if (cand.get("kind") or "") == "pair" and is_system_relation(
+            cand.get("rel")
+        ):
+            continue
         # Anti-AST seulement — le whitelist métier reste dans graph_feed
         # (mail/code/plan). Ici on protège la Phase 2bis (faits → candidates).
         try:
@@ -252,6 +263,13 @@ def decide_candidate(user_id: str, candidate_id: str, accept: bool) -> dict:
         cand = dict(cand)
         if cand["statut"] != "pending":
             return {"ok": False, "error": f"déjà tranchée ({cand['statut']})"}
+
+        if accept and (cand.get("kind") or "") == "pair":
+            from core.system_relations import refuse_system_relation
+
+            blocked = refuse_system_relation(cand.get("rel"))
+            if blocked:
+                return blocked
 
         media_uri = (cand.get("media_uri") or "").strip() or None
         obs_id = (cand.get("obs_id") or "").strip() or None
