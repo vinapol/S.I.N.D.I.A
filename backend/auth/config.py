@@ -29,27 +29,60 @@ TOKEN_TTL_S = int(os.getenv("AUTH_TOKEN_TTL_S", str(60 * 60 * 24 * 14)))  # 14 j
 BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
 BOOTSTRAP_PASSWORD = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
 
-_SECRET_FILE = Path(
-    os.getenv("AUTH_SECRET_FILE", str(_BACKEND / "data" / "auth_secret.txt"))
-)
+def _legacy_secret_file() -> Path:
+    return _BACKEND / "data" / "auth_secret.txt"
+
+
+def secret_path() -> Path:
+    """HMAC hors de l'arborescence lisible par les outils fichiers.
+
+    ``AUTH_SECRET_FILE`` si défini, sinon ``$XDG_STATE_HOME/sindia/auth_secret``
+    (défaut ``~/.local/state/sindia/auth_secret``).
+    """
+    explicit = (os.getenv("AUTH_SECRET_FILE") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = (os.getenv("XDG_STATE_HOME") or "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
+    return base / "sindia" / "auth_secret"
+
+
+def _chmod_secret(path: Path) -> None:
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def get_secret() -> str:
-    """Secret HMAC — env AUTH_SECRET, sinon fichier local auto-généré."""
+    """Secret HMAC — env AUTH_SECRET, sinon fichier hors du dépôt."""
     env = (os.getenv("AUTH_SECRET") or "").strip()
     if env:
         return env
-    _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if _SECRET_FILE.is_file():
-        val = _SECRET_FILE.read_text(encoding="utf-8").strip()
+    path = secret_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file():
+        val = path.read_text(encoding="utf-8").strip()
         if val:
             return val
-    val = secrets.token_urlsafe(48)
-    _SECRET_FILE.write_text(val + "\n", encoding="utf-8")
+    legacy = _legacy_secret_file()
     try:
-        _SECRET_FILE.chmod(0o600)
+        same = legacy.resolve() == path.resolve()
     except OSError:
-        pass
+        same = False
+    if legacy.is_file() and not same:
+        val = legacy.read_text(encoding="utf-8").strip()
+        if val:
+            path.write_text(val + "\n", encoding="utf-8")
+            _chmod_secret(path)
+            try:
+                legacy.unlink()
+            except OSError:
+                pass
+            return val
+    val = secrets.token_urlsafe(48)
+    path.write_text(val + "\n", encoding="utf-8")
+    _chmod_secret(path)
     return val
 
 
