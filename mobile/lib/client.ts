@@ -5,8 +5,8 @@
 //   - Téléphone réel sur le même Wi-Fi : http://<IP-LAN-du-PC>:8000
 //     (adresse affichée par `make backend`)
 //   - Émulateur Android : http://10.0.2.2:8000 (alias de localhost du PC)
-//   - App née en React Native : le CORS ne s'applique pas (fetch natif) ;
-//     seule expo web en est sujet.
+//   - App née en React Native : le CORS ne s'applique pas (fetch natif).
+//     Expo web (http://localhost:8081) en est sujet : BACKEND_CORS_DEV=1.
 
 export const API_BASE = process.env.EXPO_PUBLIC_API_BASE ?? "http://10.0.2.2:8000";
 
