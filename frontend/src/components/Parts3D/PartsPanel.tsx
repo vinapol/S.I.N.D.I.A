@@ -14,12 +14,9 @@ import {
   importMeshPath,
   isTauri,
   listMeshes,
-  openMeshDialog,
-  openPhotosDirDialog,
   photoStart,
   photoTick,
   readMeshBytes,
-  saveMeshDialog,
   type MeshMeta,
   type PhotoJob,
 } from "../../lib/desktop";
@@ -464,9 +461,8 @@ export function PartsPanel({ mem }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const path = await openMeshDialog();
-      if (!path) return;
-      const meta = await importMeshPath(path);
+      const meta = await importMeshPath();
+      if (!meta) return;
       await refreshList();
       await loadMeta(meta);
       setStatusHint(`Importé : ${meta.name}`);
@@ -874,9 +870,9 @@ export function PartsPanel({ mem }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const dir = await openPhotosDirDialog();
-      if (!dir) return;
-      let job = await photoStart(dir);
+      const started = await photoStart();
+      if (!started) return;
+      let job = started;
       setPhotoJob(job);
       setStatusHint("Photogrammétrie démarrée (pipeline démo → COLMAP ensuite).");
       while (job.status === "running") {
@@ -993,25 +989,14 @@ export function PartsPanel({ mem }: Props) {
     setBusy(true);
     setError(null);
     try {
-      if (desktop && active.meta.source !== "browser") {
-        const dest = await saveMeshDialog(
-          `${(pieceName || "piece").replace(/\s+/g, "_")}.stl`,
-        );
+      if (
+        desktop &&
+        active.meta.source !== "browser" &&
+        extOf(active.meta.path) === "stl"
+      ) {
+        const name = `${(pieceName || "piece").replace(/\s+/g, "_")}.stl`;
+        const dest = await exportMeshCopy(active.meta.id, name);
         if (!dest) return;
-        if (extOf(active.meta.path) === "stl") {
-          await exportMeshCopy(active.meta.id, dest);
-        } else {
-          const ascii = await bufferToStlAscii(active.buffer, active.ext);
-          if (!ascii) throw new Error("Export STL impossible pour ce format");
-          // Via copy path: write through temporary import not available —
-          // fall back to browser download when conversion needed.
-          const blob = new Blob([ascii], { type: "model/stl" });
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = dest.split(/[/\\]/).pop() || "piece.stl";
-          a.click();
-          URL.revokeObjectURL(a.href);
-        }
         setStatusHint(`Export STL : ${dest}`);
       } else {
         const ascii = await bufferToStlAscii(active.buffer, active.ext);

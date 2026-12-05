@@ -20,7 +20,19 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self' customprotocol: asset:",
+        "connect-src": "'self' blob: ipc: http://ipc.localhost asset: http://asset.localhost http://127.0.0.1:8000 http://localhost:8000 http://127.0.0.1:5175 http://localhost:5175 ws://127.0.0.1:5175 ws://localhost:5175 http://127.0.0.1:5176 http://localhost:5176 ws://127.0.0.1:5176 ws://localhost:5176",
+        "script-src": "'self' 'wasm-unsafe-eval' blob: customprotocol: asset:",
+        "worker-src": "'self' blob:",
+        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src": "'self' data: https://fonts.gstatic.com",
+        "img-src": "'self' asset: http://asset.localhost blob: data:",
+        "media-src": "'self' blob: mediastream: data:",
+        "frame-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'self'"
+      }
     }
   },
   "bundle": {

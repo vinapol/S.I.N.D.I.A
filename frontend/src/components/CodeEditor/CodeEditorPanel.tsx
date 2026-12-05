@@ -1,4 +1,7 @@
 import Editor from "@monaco-editor/react";
+import { ensureMonaco } from "./monacoSetup";
+
+ensureMonaco();
 import {
   FormEvent,
   useCallback,

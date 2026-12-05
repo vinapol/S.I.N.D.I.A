@@ -34,6 +34,17 @@ _SECRET_FILE = Path(
 )
 
 
+def expose_bearer_token(origin: str | None) -> bool:
+    """Le JSON de login ne contient le jeton que si l'en-tête Origin est absent.
+
+    Expo natif ne l'envoie pas. Une valeur vide (un proxy peut relayer
+    ``Origin:``) ne doit pas recevoir le jeton : seul ``None`` compte.
+    Un navigateur envoie une origine réelle sur tout POST, et le script
+    de la page ne peut pas retirer cet en-tête.
+    """
+    return origin is None
+
+
 def get_secret() -> str:
     """Secret HMAC — env AUTH_SECRET, sinon fichier local auto-généré."""
     env = (os.getenv("AUTH_SECRET") or "").strip()
@@ -54,9 +65,10 @@ def get_secret() -> str:
 
 
 # Chemins publics (préfixes ou égalité exacte)
+# /auth/logout n'est pas public : il modifie l'état (efface le cookie)
+# et doit passer par la session + l'en-tête anti-CSRF.
 PUBLIC_EXACT = {
     "/auth/login",
-    "/auth/logout",
     "/auth/status",
     "/health",
     "/openapi.json",

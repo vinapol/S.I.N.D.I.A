@@ -2,6 +2,8 @@
 
 Le sujet du jeton est la seule identité effective : `user_id` fourni par le
 client (query, JSON, formulaire) est écrasé avant les handlers.
+Une requête qui change l'état et ne s'authentifie que par le cookie
+``sindia_session`` doit en plus porter ``X-SINDIA-Request: 1``.
 """
 
 from __future__ import annotations
@@ -37,11 +39,60 @@ def _is_public(path: str) -> bool:
     return False
 
 
-def extract_token(request: Request) -> str | None:
+# En-tête non simple : un formulaire cross-site ne peut pas le poser.
+# Le fetch du desktop l'envoie. Un Bearer valide (mobile) en est dispensé.
+CSRF_HEADER = "x-sindia-request"
+CSRF_VALUE = "1"
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# Copie au chargement. Les tests patchent soit ce nom
+# (``auth.middleware.AUTH_ENABLED``), soit ``auth.config.AUTH_ENABLED``.
+# Une valeur identique à la copie suit la config ; une valeur remplacée prime.
+AUTH_ENABLED = auth_config.AUTH_ENABLED
+_AUTH_SNAPSHOT = AUTH_ENABLED
+
+
+def _auth_enabled() -> bool:
+    if AUTH_ENABLED is not _AUTH_SNAPSHOT:
+        return bool(AUTH_ENABLED)
+    return bool(auth_config.AUTH_ENABLED)
+
+
+def bearer_token(request: Request) -> str | None:
     auth = request.headers.get("authorization") or request.headers.get("Authorization")
     if auth and auth.lower().startswith("bearer "):
         return auth[7:].strip() or None
-    return request.cookies.get(auth_config.COOKIE_NAME)
+    return None
+
+
+def extract_token(request: Request) -> str | None:
+    return bearer_token(request) or request.cookies.get(auth_config.COOKIE_NAME)
+
+
+def cookie_csrf_failure(request: Request) -> JSONResponse | None:
+    """403 si une requête qui change l'état s'authentifie seulement par cookie.
+
+    Le Bearer (Expo) n'est pas concerné. Un Bearer invalide ne sert pas à
+    contourner le contrôle pendant que le cookie de session est présent.
+    """
+    if not _auth_enabled():
+        return None
+    if request.method not in _UNSAFE_METHODS:
+        return None
+    if _is_public(request.url.path):
+        return None
+    raw_bearer = bearer_token(request)
+    if raw_bearer and verify_token(raw_bearer):
+        return None
+    if not request.cookies.get(auth_config.COOKIE_NAME):
+        return None
+    sent = (request.headers.get(CSRF_HEADER) or "").strip()
+    if sent == CSRF_VALUE:
+        return None
+    return JSONResponse(
+        {"ok": False, "error": "csrf", "auth_required": True},
+        status_code=403,
+    )
 
 
 def resolve_user(request: Request) -> dict | None:
@@ -119,7 +170,7 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if not auth_config.AUTH_ENABLED:
+        if not _auth_enabled():
             state = _ensure_state(scope)
             state["user_id"] = None
             state["auth_optional"] = True
@@ -133,6 +184,11 @@ class AuthMiddleware:
             return
 
         request = Request(scope, receive)
+        blocked = cookie_csrf_failure(request)
+        if blocked is not None:
+            await blocked(scope, receive, send)
+            return
+
         user = resolve_user(request)
         if not user:
             response: Response = JSONResponse(

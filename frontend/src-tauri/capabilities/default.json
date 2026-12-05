@@ -1,27 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "SINDIA desktop permissions",
+  "description": "Permissions desktop. Le frontend n'appelle pas @tauri-apps/plugin-fs : fs:default limite le plugin aux dossiers applicatifs (lecture) et refuse les données WebView. Meshes ~/.sindia et fichiers choisis dans le dialogue passent par les commandes Rust (std::fs), pas par ce scope.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "dialog:default",
-    "fs:default",
-    "fs:allow-read-file",
-    "fs:allow-write-file",
-    "fs:allow-exists",
-    "fs:allow-mkdir",
-    "fs:allow-copy-file",
-    {
-      "identifier": "fs:scope",
-      "allow": [
-        { "path": "$HOME/.sindia/**" },
-        { "path": "$HOME/**" },
-        { "path": "$APPDATA/**" },
-        { "path": "$DOCUMENT/**" },
-        { "path": "$DOWNLOAD/**" },
-        { "path": "$DESKTOP/**" }
-      ]
-    }
+    "fs:default"
   ]
 }
