@@ -14,14 +14,30 @@ _PENDING: dict[str, dict[str, Any]] = {}
 
 def _safe_under_root(root: Path, rel: str) -> Path | None:
     rel = rel.lstrip("/").replace("\\", "/")
-    if ".." in rel.split("/"):
+    if "\x00" in rel or ".." in rel.split("/"):
         return None
-    target = (root / rel).resolve()
     try:
+        target = (root / rel).resolve()
         target.relative_to(root.resolve())
-    except ValueError:
+    except (OSError, ValueError):
         return None
     return target
+
+
+def _confine(user_id: str, root: Path, rel: str) -> tuple[Path | None, str | None]:
+    """Chemin sous le projet ET accepté par le garde file_ops."""
+    target = _safe_under_root(root, rel)
+    if target is None:
+        return None, "chemin hors projet"
+    from tools.file_ops import _guard
+
+    try:
+        err = _guard(target, user_id)
+    except (OSError, ValueError):
+        return None, "chemin invalide"
+    if err:
+        return None, err
+    return target, None
 
 
 def propose_edit(
@@ -53,10 +69,14 @@ def propose_edit(
 
     # Si content+path fournis (UI), proposition directe
     if path and content is not None:
-        target = _safe_under_root(root, path)
-        if not target:
-            return {"ok": False, "error": "chemin hors projet"}
-        old = target.read_text(encoding="utf-8") if target.exists() else ""
+        target, err = _confine(user_id, root, path)
+        if err or target is None:
+            return {"ok": False, "error": err or "chemin hors projet"}
+        from tools.file_ops import read_checked
+
+        old, read_err = read_checked(user_id, target)
+        if read_err:
+            return {"ok": False, "error": read_err}
         proposal = {
             "user_id": user_id,
             "project_id": proj["id"],
@@ -82,9 +102,16 @@ def propose_edit(
     cand_path = path or _guess_path(message, root)
     existing = ""
     if cand_path:
-        t = _safe_under_root(root, cand_path)
+        t, confine_err = _confine(user_id, root, cand_path)
+        if confine_err:
+            return {"ok": False, "error": confine_err}
         if t and t.exists():
-            existing = t.read_text(encoding="utf-8")[:8000]
+            from tools.file_ops import read_checked
+
+            existing_raw, read_err = read_checked(user_id, t)
+            if read_err:
+                return {"ok": False, "error": read_err}
+            existing = (existing_raw or "")[:8000]
 
     draft = content
     if draft is None:
@@ -214,11 +241,14 @@ def apply_pending(
     if not prop:
         return {"ok": False, "error": "aucune proposition en attente"}
     root = Path(prop["root_path"])
-    target = _safe_under_root(root, prop["path"])
-    if not target:
-        return {"ok": False, "error": "chemin invalide"}
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(prop["new_content"], encoding="utf-8")
+    target, err = _confine(user_id, root, prop["path"])
+    if err or target is None:
+        return {"ok": False, "error": err or "chemin invalide"}
+    from tools.file_ops import write_checked
+
+    write_err = write_checked(user_id, target, prop["new_content"])
+    if write_err:
+        return {"ok": False, "error": write_err}
     nbytes = len(prop["new_content"].encode("utf-8"))
     _PENDING.pop(user_id, None)
     out = {

@@ -97,10 +97,23 @@ function makeToonGradient(): THREE.DataTexture {
   return tex;
 }
 
+/** three r187 a retiré morphTargets/morphNormals des types Material.
+ *  L’assignation reste inoffensive et garde le lip-sync si le runtime les lit. */
+type MorphMaterial = THREE.Material & {
+  morphTargets?: boolean;
+  morphNormals?: boolean;
+};
+
+function enableMorphs(mat: THREE.Material, normals: boolean) {
+  const m = mat as MorphMaterial;
+  m.morphTargets = true;
+  if (normals) m.morphNormals = true;
+}
+
 function partNameOf(obj: THREE.Object3D): string {
   let cur: THREE.Object3D | null = obj;
   while (cur) {
-    const n = cur.name || "";
+    const n: string = cur.name || "";
     if (PART_COLOR[n]) return n;
     const bare = n.replace(/\.\d+$/, "");
     if (PART_COLOR[bare]) return bare;
@@ -188,7 +201,7 @@ function applyGuiltyGearLook(
       });
       // Requis pour eyes_closed / mouth_open après remplacement de mat
       if (hasMorphs) {
-        mat.morphTargets = true;
+        enableMorphs(mat, false);
       }
       mat.userData.outlineParameters = { visible: false };
       obj.material = mat;
@@ -202,8 +215,7 @@ function applyGuiltyGearLook(
         side: THREE.DoubleSide,
       });
       if (hasMorphs) {
-        mat.morphTargets = true;
-        mat.morphNormals = true;
+        enableMorphs(mat, true);
       }
       mat.userData.outlineParameters = {
         thickness: 0.005,
@@ -222,8 +234,7 @@ function applyGuiltyGearLook(
       });
       // Body porte mouth_open — sans ça le lip-sync est invisible
       if (hasMorphs) {
-        mat.morphTargets = true;
-        mat.morphNormals = true;
+        enableMorphs(mat, true);
       }
       mat.userData.outlineParameters = {
         thickness: 0.0035,

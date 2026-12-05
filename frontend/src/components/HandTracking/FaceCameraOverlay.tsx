@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useFaceTracker } from "../../lib/faceTracking/useFaceTracker";
+import {
+  classifyCameraError,
+  requestUserCamera,
+} from "../../lib/cameraAccess";
+import {
+  useFaceTracker,
+  type FaceTrackerStatus,
+} from "../../lib/faceTracking/useFaceTracker";
 import {
   deleteFaceProfile,
   loadFaceProfiles,
@@ -26,31 +33,6 @@ type Props = {
   /** Après lien graphe (refresh mémoire). */
   onGraphLinked?: () => void;
 };
-
-async function requestCamera(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new DOMException("Webcam non supportée", "NotSupportedError");
-  }
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: true,
-      audio: false,
-    });
-  } catch (first) {
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
-    } catch {
-      throw first;
-    }
-  }
-}
 
 function drawFaces(
   ctx: CanvasRenderingContext2D,
@@ -104,6 +86,9 @@ export function FaceCameraOverlay({
   const streamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [camError, setCamError] = useState<string | null>(null);
+  const [accessStatus, setAccessStatus] = useState<FaceTrackerStatus | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const [profiles, setProfiles] = useState<FaceProfile[]>(() =>
     loadFaceProfiles(),
@@ -127,32 +112,25 @@ export function FaceCameraOverlay({
     if (enabled) {
       releaseStream();
       setCamError(null);
+      setAccessStatus(null);
       onToggle(false);
       return;
     }
 
     setBusy(true);
     setCamError(null);
+    setAccessStatus(null);
     try {
-      const s = await requestCamera();
+      const s = await requestUserCamera();
       streamRef.current = s;
       setStream(s);
       onToggle(true);
     } catch (e) {
       releaseStream();
       onToggle(false);
-      const name = e instanceof DOMException ? e.name : "";
-      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-        setCamError(
-          "Caméra refusée — cadenas → Caméra → Autoriser. Sous Tauri : relance make desktop.",
-        );
-      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-        setCamError("Aucune webcam détectée.");
-      } else if (name === "NotSupportedError" || name === "SecurityError") {
-        setCamError("Webcam indisponible (HTTPS ou localhost requis).");
-      } else {
-        setCamError(e instanceof Error ? e.message : String(e));
-      }
+      const failure = classifyCameraError(e);
+      setAccessStatus(failure.status);
+      setCamError(failure.message);
     } finally {
       setBusy(false);
     }
@@ -229,14 +207,17 @@ export function FaceCameraOverlay({
     frame.present,
   ]);
 
+  const shown: FaceTrackerStatus = accessStatus ?? status;
   const hint =
     camError ??
     error ??
-    (status === "starting"
-      ? "Chargement visage…"
-      : status === "error"
-        ? "Erreur visage"
-        : null);
+    (shown === "denied"
+      ? "Permission caméra refusée"
+      : shown === "starting"
+        ? "Chargement visage…"
+        : shown === "error"
+          ? "Erreur visage"
+          : null);
 
   const onEnroll = async () => {
     if (!frame.signature || enrollBusy) return;
@@ -280,7 +261,9 @@ export function FaceCameraOverlay({
       </button>
 
       {hint && !enabled ? (
-        <p className="hco-banner-error">{hint}</p>
+        <p className="hco-banner-error" role="alert" data-status={shown}>
+          {hint}
+        </p>
       ) : null}
 
       <div className={`hco-panel${enabled ? "" : " hco-panel--hidden"}`}>
@@ -299,9 +282,13 @@ export function FaceCameraOverlay({
             className="hco-mode hco-mode--face"
             data-present={frame.present ? "1" : "0"}
           >
-            {status === "starting"
+            {shown === "starting"
               ? "Chargement…"
-              : frame.match
+              : shown === "denied"
+                ? "Permission caméra refusée"
+                : shown === "error"
+                  ? "Erreur visage"
+                  : frame.match
                 ? `${frame.match.profile.name} · ${Math.round(frame.match.score * 100)}%`
                 : frame.present
                   ? "Visage inconnu — enregistre-toi"

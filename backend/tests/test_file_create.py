@@ -38,6 +38,7 @@ def test_fast_path_creer_moi_fichier_python():
 
 
 def test_template_count_occurrences(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SINDIA_WORKSPACES", str(tmp_path))
     monkeypatch.setattr(
         "session.file_create._active_root", lambda _uid: tmp_path
     )
@@ -70,6 +71,7 @@ def test_extract_path_and_hint():
 
 
 def test_handle_create_file_writes_txt(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SINDIA_WORKSPACES", str(tmp_path))
     monkeypatch.setattr(
         "session.file_create._active_root",
         lambda _uid: tmp_path,
@@ -89,6 +91,7 @@ def test_handle_create_file_writes_txt(tmp_path: Path, monkeypatch):
 
 
 def test_handle_create_file_python_fallback(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SINDIA_WORKSPACES", str(tmp_path))
     monkeypatch.setattr(
         "session.file_create._active_root",
         lambda _uid: tmp_path,
@@ -108,6 +111,7 @@ def test_handle_create_file_python_fallback(tmp_path: Path, monkeypatch):
 
 def test_direct_snippet_print_no_llm(tmp_path: Path, monkeypatch):
     """print(1) doit s'écrire sans appeler le LLM (évite hang Ollama)."""
+    monkeypatch.setenv("SINDIA_WORKSPACES", str(tmp_path))
     monkeypatch.setattr(
         "session.file_create._active_root",
         lambda _uid: tmp_path,

@@ -4,7 +4,8 @@ import { defineConfig } from "vite";
 declare const process: { env: Record<string, string | undefined> };
 
 // Ports/URLs pilotés par le Makefile : BACKEND_URL + FRONTEND_PORT.
-// strictPort : jamais de dérive vers +1 (les CORS/API pointent sur 5175/5176).
+// strictPort : le port reste 5175, seule origine Vite autorisée par défaut.
+// Un lancement sur 5176 exige BACKEND_CORS_DEV=1 côté API.
 const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 const frontendPort = Number(process.env.FRONTEND_PORT ?? 5175);
 

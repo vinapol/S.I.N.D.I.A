@@ -7,7 +7,8 @@ from pydantic import BaseModel, Field
 from api._deps import *  # noqa: F403
 
 def mcp_server_delete(name: str):
-    result = mcp_delete(name)
-    if not result.get("ok"):
-        raise HTTPException(status_code=404, detail=result.get("error", "serveur inconnu"))
-    return result
+    """Refuse toute suppression : la config MCP ne se modifie pas via l'API."""
+    del name
+    from mcp_policy import API_MCP_MUTATION_DETAIL
+
+    raise HTTPException(status_code=403, detail=API_MCP_MUTATION_DETAIL)

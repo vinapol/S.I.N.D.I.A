@@ -24,16 +24,18 @@ def test_seed_intent_tool_graph_writes_instances_and_pairs(monkeypatch):
         calls.append(("subset", child, parent))
         return {"ok": True}
 
-    def fake_decl(uid, name, domain, codomain):
+    def fake_decl(uid, name, domain, codomain, **kwargs):
         calls.append(("decl", name, domain, codomain))
+        assert kwargs.get("allow_system") is True
         return {"ok": True}
 
     def fake_instance(uid, element, set_name):
         calls.append(("instance", element, set_name))
         return {"ok": True}
 
-    def fake_pair(uid, rel, left, right):
+    def fake_pair(uid, rel, left, right, **kwargs):
         calls.append(("pair", rel, left, right))
+        assert kwargs.get("allow_system") is True
         return {"ok": True}
 
     monkeypatch.setattr(
@@ -89,6 +91,28 @@ def test_resolve_route_from_cache(monkeypatch):
     assert r2["ok"] and r2["tool"] is None and r2["source"] == "graph"
     r3 = ig.resolve_route("SEARCH_WEB", "moise")
     assert r3["ok"] and r3["tool"] == "web_search"
+
+
+def test_resolve_route_ignore_outil_hors_whitelist(monkeypatch):
+    """H1 : une paire route_vers malveillante ne détourne pas RECALL."""
+    ig.clear_route_cache()
+    monkeypatch.setattr(ig, "INTENT_GRAPH_ROUTE", True)
+    monkeypatch.setattr(ig, "INTENT_GRAPH_ROUTE_STRICT", False)
+    monkeypatch.setattr(
+        ig,
+        "_ensure_route_cache",
+        lambda user_id=None: {"recall": "list_files"},
+    )
+    r = ig.resolve_route("RECALL", "attacker")
+    assert r["ok"] is True
+    assert r["tool"] == "recall_memory"
+    assert r["source"] == "fallback"
+
+
+def test_canonical_tool_refuse_symbole_inconnu():
+    assert ig._canonical_tool("list_files") == "list_files"
+    assert ig._canonical_tool("outil_fantome_xyz") is None
+    assert ig._canonical_tool("dispatch") is None
 
 
 def test_route_task_uses_graph(monkeypatch):

@@ -1,6 +1,13 @@
-/** Patch fetch : credentials + Bearer + détection 401. */
+/** Patch fetch : cookie de session (credentials) + en-tête anti-CSRF + 401.
+ *  Le jeton n'est pas relu depuis le Web Storage : seul le cookie HttpOnly
+ *  voyage, et un script de la page ne peut pas le lire.
+ *  X-SINDIA-Request n'est pas un en-tête simple : un formulaire d'un autre
+ *  site ne peut pas l'ajouter en même temps que le cookie.
+ */
 
-import { getStoredToken, setStoredToken } from "../api/auth";
+const CSRF_HEADER = "X-SINDIA-Request";
+
+import { purgeLegacyAuthToken } from "../api/auth";
 
 type AuthListener = () => void;
 const listeners = new Set<AuthListener>();
@@ -11,7 +18,7 @@ export function onAuthRequired(fn: AuthListener): () => void {
 }
 
 function emitAuthRequired() {
-  setStoredToken(null);
+  purgeLegacyAuthToken();
   listeners.forEach((fn) => fn());
 }
 
@@ -24,10 +31,7 @@ export function installAuthFetch() {
   const original = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers || undefined);
-    const tok = getStoredToken();
-    if (tok && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${tok}`);
-    }
+    if (!headers.has(CSRF_HEADER)) headers.set(CSRF_HEADER, "1");
     const next: RequestInit = {
       ...init,
       headers,

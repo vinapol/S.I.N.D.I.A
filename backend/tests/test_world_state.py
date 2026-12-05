@@ -9,6 +9,8 @@ def test_provenance_of():
     assert ws.provenance_of("code:backend/x.py") == "code"
     assert ws.provenance_of("capteur:machine") == "machine"
     assert ws.provenance_of("web:https://x") == "web"
+    assert ws.provenance_of("plan_next:read_page") == "web"
+    assert ws.provenance_of("external") == "web"
     assert ws.provenance_of("user") == "user"
     assert ws.provenance_of("mail:triage") == "mail"
     assert ws.provenance_of("mail:sent") == "mail"

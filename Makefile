@@ -144,7 +144,7 @@ test: ## Tests backend complets, LLM requis (pytest, ≈5 min)
 
 test-fast: ## Tests sans LLM (dont le moteur déterministe, < 5 s)
 	cd $(BACKEND) && PYTHONPATH=. ../$(PY) -m pytest \
-		tests/test_route.py tests/test_infer.py tests/test_parse_guard.py -v
+		tests/test_route.py tests/test_infer.py tests/test_parse_guard.py tests/test_cors.py -v
 
 clean-tts: ## Supprime les WAV générés (backend/data/tts)
 	rm -rf $(BACKEND)/data/tts && mkdir -p $(BACKEND)/data/tts

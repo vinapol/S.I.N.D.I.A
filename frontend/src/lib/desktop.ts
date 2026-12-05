@@ -74,8 +74,20 @@ export async function listMeshes(): Promise<MeshMeta[]> {
   return out;
 }
 
-export async function importMeshPath(path: string): Promise<MeshMeta> {
-  return invoke("sindia_import_mesh", { path });
+function isCancel(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /annul/i.test(msg);
+}
+
+/** Le dialogue natif s'ouvre côté Rust : le JS ne fournit pas le chemin. */
+export async function importMeshPath(): Promise<MeshMeta | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke("sindia_import_mesh");
+  } catch (err) {
+    if (isCancel(err)) return null;
+    throw err;
+  }
 }
 
 export async function readMeshBytes(id: string): Promise<Uint8Array> {
@@ -105,16 +117,33 @@ export async function depthCaptureDemo(label?: string): Promise<MeshMeta> {
   return invoke("sindia_depth_capture_demo", { label: label ?? null });
 }
 
-export async function photoStart(photosDir: string): Promise<PhotoJob> {
-  return invoke("sindia_photo_start", { photosDir });
+/** Le dossier est choisi par le dialogue natif Rust. */
+export async function photoStart(): Promise<PhotoJob | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke("sindia_photo_start");
+  } catch (err) {
+    if (isCancel(err)) return null;
+    throw err;
+  }
 }
 
 export async function photoTick(jobId: string): Promise<PhotoJob> {
   return invoke("sindia_photo_tick", { jobId });
 }
 
-export async function exportMeshCopy(id: string, dest: string): Promise<string> {
-  return invoke("sindia_export_mesh_copy", { id, dest });
+/** Enregistre sous un chemin choisi dans le dialogue natif. `defaultName` n'est qu'un libellé. */
+export async function exportMeshCopy(id: string, defaultName?: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke("sindia_export_mesh_copy", {
+      id,
+      defaultName: defaultName ?? null,
+    });
+  } catch (err) {
+    if (isCancel(err)) return null;
+    throw err;
+  }
 }
 
 export async function deleteMesh(id: string): Promise<MeshMeta> {
@@ -148,30 +177,3 @@ export async function deleteMesh(id: string): Promise<MeshMeta> {
   throw new Error("Suppression impossible");
 }
 
-export async function openMeshDialog(): Promise<string | null> {
-  if (!isTauri()) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({
-    multiple: false,
-    filters: [{ name: "Mesh", extensions: ["obj", "stl", "ply"] }],
-  });
-  if (!selected || Array.isArray(selected)) return null;
-  return selected;
-}
-
-export async function openPhotosDirDialog(): Promise<string | null> {
-  if (!isTauri()) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({ directory: true, multiple: false });
-  if (!selected || Array.isArray(selected)) return null;
-  return selected;
-}
-
-export async function saveMeshDialog(defaultName: string): Promise<string | null> {
-  if (!isTauri()) return null;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  return save({
-    defaultPath: defaultName,
-    filters: [{ name: "STL", extensions: ["stl"] }],
-  });
-}

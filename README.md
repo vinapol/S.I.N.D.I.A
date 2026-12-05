@@ -110,6 +110,14 @@ make help           # liste des cibles
 | Neo4j | `7474` / `7687` | `127.0.0.1` |
 | Redis | `6380` | `127.0.0.1` |
 
+Le navigateur n'est autorisé avec credentials que pour Vite sur le port
+`5175` (`localhost` et `127.0.0.1`) et les origines Tauri 2
+(`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`).
+Un frontend lancé sur `5176`, ou Expo web (`http://localhost:8081`), exige
+`BACKEND_CORS_DEV=1` (ou `true`) dans `backend/.env`, puis un redémarrage
+de l'API. Détail et origines supplémentaires : `backend/.env.example`
+(`BACKEND_CORS_ORIGINS`).
+
 Moteur symbolique : Python par défaut (`INFER_BACKEND=python`). `clingo`
 reproduit la même clôture et accepte des règles à variables. Détail :
 `backend/core/MODELE_SYMBOLIQUE_ASP.md`.
@@ -144,4 +152,15 @@ make mobile       # mobile-env puis expo start --lan
 | Téléphone réel (même Wi‑Fi) | `http://<IP-LAN>:8000` via `make mobile-env` |
 | Émulateur Android | `http://10.0.2.2:8000` (alias localhost du PC) |
 
-Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`.
+Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`. Sur le LAN, l'API n'écoute `0.0.0.0` qu'après `make backend SINDIA_BIND_LAN=1`.
+
+L'app native n'envoie pas d'`Origin` : le CORS ne s'applique pas. Expo web
+(`expo start` puis w, origine `http://localhost:8081`) en est sujet et a
+besoin de `BACKEND_CORS_DEV=1`.
+
+---
+
+## Documentation
+
+S.I.N.D.I.A est aujourd'hui **cliente** MCP (`backend/tools/mcp_client.py`, routes `/mcp/servers`).
+La note [docs/mcp.md](docs/mcp.md) décrit un **serveur** MCP encore à construire : JARVIS, FRIDAY, EDITH, Ultron et Vision pourraient lui **apprendre** des choses (contexte filtré, leçons en attente validées par Moïse). Ils n'agissent ni à sa place, ni par son intermédiaire.

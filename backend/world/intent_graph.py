@@ -4,11 +4,15 @@ Chaque intent de ``core.sets.ROUTE`` / ``INTENTS`` est un symbole ∈ ``intent``
 Chaque outil associé (et les outils orphelins de ``TOOLS``) est ∈ ``outil``.
 L'arête ``(intent, outil) ∈ route_vers`` matérialise le routage déterministe.
 
-Idempotent (MERGE / ON CONFLICT). Kill switch : ``INTENT_GRAPH_SEED`` (défaut ON).
+Le graphe de routage vit sous un **utilisateur système** immuable
+(``INTENT_ROUTE_USER_ID``, défaut ``sindia-system``) : le graphe utilisateur
+ne peut plus détourner intent → outil. ``ROUTE`` reste la liste blanche
+et le fallback. Kill switch : ``INTENT_GRAPH_SEED`` (défaut ON).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -16,10 +20,19 @@ from core.identity import DEFAULT_USER_ID
 from core.relations_store import norm_symbol
 from core.sets import INTENTS, ROUTE, TOOLS
 
-# Partition graphe — défaut = user local (visible dans l'UI Relations)
+_log = logging.getLogger(__name__)
+
+# Partition graphe UI (seed historique / listing) — distinct du scope routage
 INTENT_GRAPH_USER = (
     os.getenv("INTENT_GRAPH_USER_ID") or os.getenv("DEFAULT_USER_ID") or DEFAULT_USER_ID
 ).strip() or DEFAULT_USER_ID
+
+# Scope immuable pour le routage runtime (jamais le user_id client)
+INTENT_ROUTE_USER = (
+    os.getenv("INTENT_ROUTE_USER_ID")
+    or os.getenv("PERCEPTION_SYSTEM_USER_ID")
+    or "sindia-system"
+).strip() or "sindia-system"
 
 INTENT_GRAPH_SEED = os.getenv("INTENT_GRAPH_SEED", "1").strip().lower() not in (
     "",
@@ -49,9 +62,9 @@ SET_TOOL = "outil"
 # Intent sans tool ROUTE (traité inline dans dispatch)
 TOOL_DISPATCH = "dispatch"
 
-# Cache processus : norm(intent) → tool canonique | None (= dispatch)
-_route_cache: dict[str, str | None] | None = None
-_route_cache_user: str | None = None
+# Cache processus par scope système : norm(intent) → tool | None (= dispatch)
+# Clé = user_id du scope (INTENT_ROUTE_USER) — pas de fuite cross-user.
+_route_caches: dict[str, dict[str, str | None]] = {}
 
 
 def seed_enabled() -> bool:
@@ -64,6 +77,15 @@ def route_from_graph_enabled() -> bool:
 
 def _uid(user_id: str | None = None) -> str:
     return (user_id or INTENT_GRAPH_USER).strip() or INTENT_GRAPH_USER
+
+
+def _route_uid(user_id: str | None = None) -> str:
+    """Scope de lecture/écriture du routage : toujours le user système.
+
+    ``user_id`` client est ignoré (anti-détournement H1).
+    """
+    _ = user_id
+    return INTENT_ROUTE_USER
 
 
 def _intent_norm_map() -> dict[str, str]:
@@ -95,7 +117,10 @@ def _tool_norm_map() -> dict[str, str]:
 
 
 def _canonical_tool(sym: str | None) -> str | None:
-    """Symbole graphe → tool registry ; ``dispatch`` / vide → None (inline)."""
+    """Symbole graphe → tool registry ; ``dispatch`` / vide / inconnu → None.
+
+    Ne renvoie plus un symbole étranger tel quel (anti-hijack H1).
+    """
     if sym is None:
         return None
     s = str(sym).strip()
@@ -103,19 +128,46 @@ def _canonical_tool(sym: str | None) -> str | None:
         return None
     if s in {TOOL_DISPATCH, norm_symbol(TOOL_DISPATCH)}:
         return None
-    return _tool_norm_map().get(s) or _tool_norm_map().get(norm_symbol(s)) or s
+    return _tool_norm_map().get(s) or _tool_norm_map().get(norm_symbol(s))
 
 
-def clear_route_cache() -> None:
-    global _route_cache, _route_cache_user
-    _route_cache = None
-    _route_cache_user = None
+def allowed_tools_for_intent(intent: str) -> set[str | None]:
+    """Liste blanche d'outils pour un intent (= ``{ROUTE[intent]}``)."""
+    raw = (intent or "").strip()
+    if not raw:
+        return set()
+    intent_key = norm_symbol(raw) or raw.casefold()
+    screaming = _intent_norm_map().get(intent_key) or raw.upper()
+    if screaming in ROUTE:
+        return {ROUTE[screaming]}
+    if raw in ROUTE:
+        return {ROUTE[raw]}
+    return set()
+
+
+def _tool_allowed_for_intent(intent: str, tool: str | None) -> bool:
+    allowed = allowed_tools_for_intent(intent)
+    if not allowed:
+        return False
+    return tool in allowed
+
+
+def clear_route_cache(user_id: str | None = None) -> None:
+    """Invalide le cache de routage (tout, ou un scope donné)."""
+    global _route_caches
+    if user_id is None:
+        _route_caches = {}
+        return
+    uid = _route_uid(user_id)
+    _route_caches.pop(uid, None)
+    # Compat : aussi purger l'ancien scope UI si distinct
+    _route_caches.pop(_uid(user_id), None)
 
 
 def refresh_route_cache(user_id: str | None = None) -> dict[str, Any]:
-    """Charge ``route_vers`` depuis le graphe dans le cache processus."""
-    global _route_cache, _route_cache_user
-    uid = _uid(user_id)
+    """Charge ``route_vers`` depuis le scope système dans le cache processus."""
+    global _route_caches
+    uid = _route_uid(user_id)
     listed = list_intent_routes(uid, limit=1000)
     cache: dict[str, str | None] = {}
     if listed.get("ok"):
@@ -125,10 +177,12 @@ def refresh_route_cache(user_id: str | None = None) -> dict[str, Any]:
             if not intent_sym:
                 continue
             cache[intent_sym] = _canonical_tool(tool_sym)
-            # Aussi sous forme casefold brute
             cache.setdefault(intent_sym.casefold(), cache[intent_sym])
-    _route_cache = cache
-    _route_cache_user = uid
+            # Clé normalisée (norm_symbol)
+            nk = norm_symbol(intent_sym)
+            if nk:
+                cache.setdefault(nk, cache[intent_sym])
+    _route_caches[uid] = cache
     return {
         "ok": bool(listed.get("ok")),
         "user_id": uid,
@@ -138,11 +192,10 @@ def refresh_route_cache(user_id: str | None = None) -> dict[str, Any]:
 
 
 def _ensure_route_cache(user_id: str | None = None) -> dict[str, str | None]:
-    global _route_cache
-    uid = _uid(user_id)
-    if _route_cache is None or _route_cache_user != uid:
+    uid = _route_uid(user_id)
+    if uid not in _route_caches:
         refresh_route_cache(uid)
-    return _route_cache or {}
+    return _route_caches.get(uid) or {}
 
 
 def resolve_route(
@@ -151,7 +204,11 @@ def resolve_route(
     *,
     allow_fallback: bool = True,
 ) -> dict[str, Any]:
-    """Résout intent → tool via le graphe ``route_vers``.
+    """Résout intent → tool via le graphe système ``route_vers``.
+
+    L'outil graphe doit appartenir à la liste blanche ``ROUTE[intent]`` ;
+    sinon log + fallback ROUTE. Le ``user_id`` client n'influence pas le
+    graphe de routage (scope ``INTENT_ROUTE_USER``).
 
     Retour :
       ok, tool (str|None), source (graph|fallback|none), intent
@@ -168,60 +225,69 @@ def resolve_route(
         }
 
     intent_key = norm_symbol(raw) or raw.casefold()
-    # 1) Graphe (si activé)
-    if route_from_graph_enabled():
-        cache = _ensure_route_cache(user_id)
-        if intent_key in cache:
+
+    def _fallback() -> dict[str, Any]:
+        if not (allow_fallback and not INTENT_GRAPH_ROUTE_STRICT):
             return {
-                "ok": True,
-                "tool": cache[intent_key],
-                "source": "graph",
+                "ok": False,
+                "tool": None,
+                "source": "none",
                 "intent": raw,
                 "intent_key": intent_key,
+                "error": f"pas de route_vers pour {raw!r}",
             }
-        # parfois le graphe a stocké le screaming casefold partiel
-        alt = raw.casefold()
-        if alt in cache:
-            return {
-                "ok": True,
-                "tool": cache[alt],
-                "source": "graph",
-                "intent": raw,
-                "intent_key": alt,
-            }
-
-    # 2) Fallback ROUTE (seed code) — sauf strict
-    if allow_fallback and not INTENT_GRAPH_ROUTE_STRICT:
-        from core.sets import ROUTE as ROUTE_MAP
-
-        # Intent peut être SCREAMING ou déjà normé
         screaming = _intent_norm_map().get(intent_key) or raw.upper()
-        if screaming in ROUTE_MAP:
-            tool = ROUTE_MAP[screaming]
+        if screaming in ROUTE:
             return {
                 "ok": True,
-                "tool": tool,
+                "tool": ROUTE[screaming],
                 "source": "fallback",
                 "intent": screaming,
                 "intent_key": intent_key,
             }
-        if raw in ROUTE_MAP:
+        if raw in ROUTE:
             return {
                 "ok": True,
-                "tool": ROUTE_MAP[raw],
+                "tool": ROUTE[raw],
                 "source": "fallback",
                 "intent": raw,
                 "intent_key": intent_key,
             }
+        return {
+            "ok": False,
+            "tool": None,
+            "source": "none",
+            "intent": raw,
+            "intent_key": intent_key,
+            "error": f"pas de route_vers pour {raw!r}",
+        }
 
-    return {
-        "ok": False,
-        "tool": None,
-        "source": "none",
-        "intent": raw,
-        "intent_key": intent_key,
-        "error": f"pas de route_vers pour {raw!r}",
-    }
+    # 1) Graphe système (si activé) — jamais le graphe user client
+    if route_from_graph_enabled():
+        cache = _ensure_route_cache(user_id)
+        for key in (intent_key, raw.casefold(), raw.upper()):
+            if key not in cache:
+                continue
+            tool = cache[key]
+            if _tool_allowed_for_intent(raw, tool):
+                return {
+                    "ok": True,
+                    "tool": tool,
+                    "source": "graph",
+                    "intent": raw,
+                    "intent_key": intent_key,
+                }
+            _log.warning(
+                "route_vers ignoré (outil hors whitelist) intent=%r tool=%r "
+                "scope=%s — fallback ROUTE",
+                raw,
+                tool,
+                INTENT_ROUTE_USER,
+            )
+            break
+
+    # 2) Fallback ROUTE (seed code) — sauf strict
+    return _fallback()
 
 
 def catalog_entries() -> list[dict[str, str | None]]:
@@ -245,22 +311,28 @@ def seed_intent_tool_graph(
     *,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Écrit le catalogue dans le graphe (instances + pairs + déclaration).
+    """Écrit le catalogue dans le graphe système (instances + pairs + déclaration).
 
     ``force`` ignore le kill switch (endpoint manuel / tests).
+    Écrit sous ``INTENT_ROUTE_USER`` (scope routage), pas sous le user client.
+    ``user_id`` explicite n'est honoré que s'il égale déjà le scope système
+    (tests) — sinon on force le scope routage.
     """
     if not force and not seed_enabled():
         return {
             "ok": True,
             "skipped": True,
             "reason": "INTENT_GRAPH_SEED=0",
-            "user_id": _uid(user_id),
+            "user_id": _route_uid(user_id),
         }
 
     from core.relations_ops import add_pair, add_relation_decl
     from core.relations_store import add_instance, add_subset
 
-    uid = _uid(user_id)
+    # Seed routage → scope système uniquement (sauf override explicite = même id)
+    uid = _route_uid(user_id)
+    if user_id and str(user_id).strip() == uid:
+        uid = str(user_id).strip()
     errors: list[str] = []
     n_intent = 0
     n_tool = 0
@@ -278,7 +350,9 @@ def seed_intent_tool_graph(
         if not r.get("ok"):
             errors.append(f"subset {child}⊆{parent}: {r.get('error')}")
 
-    decl = add_relation_decl(uid, REL_ROUTE, SET_INTENT, SET_TOOL)
+    decl = add_relation_decl(
+        uid, REL_ROUTE, SET_INTENT, SET_TOOL, allow_system=True
+    )
     if not decl.get("ok"):
         errors.append(f"decl {REL_ROUTE}: {decl.get('error')}")
 
@@ -316,7 +390,9 @@ def seed_intent_tool_graph(
                 else:
                     errors.append(f"instance outil {tool_sym}: {rt.get('error')}")
                     continue
-            rp = add_pair(uid, REL_ROUTE, intent_sym, tool_sym)
+            rp = add_pair(
+                uid, REL_ROUTE, intent_sym, tool_sym, allow_system=True
+            )
             if rp.get("ok"):
                 n_route += 1
             else:
@@ -324,7 +400,9 @@ def seed_intent_tool_graph(
                     f"pair {intent_sym}-[{REL_ROUTE}]->{tool_sym}: {rp.get('error')}"
                 )
         else:
-            rp = add_pair(uid, REL_ROUTE, intent_sym, TOOL_DISPATCH)
+            rp = add_pair(
+                uid, REL_ROUTE, intent_sym, TOOL_DISPATCH, allow_system=True
+            )
             if rp.get("ok"):
                 n_dispatch += 1
                 n_route += 1
@@ -358,6 +436,7 @@ def seed_intent_tool_graph(
     }
     # Recharge le cache de routage runtime après seed
     try:
+        clear_route_cache()
         out["cache"] = refresh_route_cache(uid)
     except Exception as exc:
         out["cache"] = {"ok": False, "error": str(exc)}

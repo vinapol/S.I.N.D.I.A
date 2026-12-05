@@ -1,23 +1,12 @@
 """Création de l'application FastAPI SINDIA."""
 from __future__ import annotations
 
-import os
-
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
+from app.cors import install_cors
 from app.errors import unhandled_exception
 from app.lifespan import lifespan
 from auth.middleware import AuthMiddleware
-
-_CORS_DEFAULT = [
-    "http://127.0.0.1:5175",
-    "http://localhost:5175",
-    "http://127.0.0.1:5176",
-    "http://localhost:5176",
-]
-_cors_env = [o.strip() for o in os.getenv("BACKEND_CORS_ORIGINS", "").split(",") if o.strip()]
-_CORS_LAN_RE = r"^http://(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)[0-9.]+(:\d+)?$"
 
 
 def create_app() -> FastAPI:
@@ -35,14 +24,7 @@ def create_app() -> FastAPI:
         version="0.0.1",
         lifespan=lifespan,
     )
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_CORS_DEFAULT + _cors_env,
-        allow_origin_regex=_CORS_LAN_RE,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    install_cors(app)
     app.add_middleware(AuthMiddleware)
     app.add_exception_handler(Exception, unhandled_exception)
 
