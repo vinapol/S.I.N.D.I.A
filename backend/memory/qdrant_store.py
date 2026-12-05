@@ -21,8 +21,11 @@ COLLECTION = os.getenv("QDRANT_COLLECTION", "sindia_facts")
 
 @lru_cache(maxsize=1)
 def get_qdrant() -> QdrantClient:
+    # api_key uniquement si QDRANT_API_KEY est défini (sinon auth off côté serveur).
+    api_key = (os.getenv("QDRANT_API_KEY") or "").strip() or None
     return QdrantClient(
         url=os.getenv("QDRANT_URL", "http://127.0.0.1:6335"),
+        api_key=api_key,
         check_compatibility=False,
     )
 

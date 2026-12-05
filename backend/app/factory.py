@@ -21,6 +21,11 @@ _CORS_LAN_RE = r"^http://(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)[0-9.]+(:\d+
 
 
 def create_app() -> FastAPI:
+    # Garde sécurité (identifiants d'exemple / bind hors loopback) — avant routes.
+    from app.startup_guard import check_startup_security
+
+    check_startup_security()
+
     app = FastAPI(
         title="SINDIA",
         description=(

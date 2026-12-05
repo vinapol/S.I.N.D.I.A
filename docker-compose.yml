@@ -1,21 +1,23 @@
 # Stack dédiée SINDIA (indépendante du hub showcase)
 # Ports décalés pour pouvoir cohabiter avec 01/02 si besoin.
+# Bind par défaut : 127.0.0.1 (pas d'exposition LAN). Opt-in :
+#   SINDIA_BIND_ADDR=0.0.0.0 make up
 
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: sindia
-      POSTGRES_PASSWORD: sindia
-      POSTGRES_DB: sindia
+      POSTGRES_USER: ${POSTGRES_USER:-sindia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sindia}
+      POSTGRES_DB: ${POSTGRES_DB:-sindia}
     ports:
-      - "5433:5432"
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:5433:5432"
     volumes:
       - sindia_postgres:/var/lib/postgresql/data
       # Appliqué au premier démarrage du volume uniquement
       - ./backend/memory/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sindia -d sindia"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -23,9 +25,21 @@ services:
 
   qdrant:
     image: qdrant/qdrant:v1.12.5
+    environment:
+      # Auth uniquement si QDRANT_API_KEY est non vide (sinon inchangé).
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     ports:
-      - "6335:6333"
-      - "6336:6334"
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:6335:6333"
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:6336:6334"
+    # N'exporte QDRANT__SERVICE__API_KEY que si la clé est définie
+    # (évite d'activer l'auth avec une chaîne vide).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -n "$$QDRANT_API_KEY" ]; then
+          export QDRANT__SERVICE__API_KEY="$$QDRANT_API_KEY"
+        fi
+        exec ./entrypoint.sh
     volumes:
       - sindia_qdrant:/qdrant/storage
     restart: unless-stopped
@@ -37,18 +51,34 @@ services:
       # `make up` charge backend/.env avant l'interpolation.
       # Un volume déjà créé avec un autre mot de passe le conserve :
       # aligner NEO4J_PASSWORD, ou recréer le volume neo4j.
+      # Préférer NEO4J_PASSWORD (et NEO4J_USER) depuis backend/.env.
+      # Pour un NEO4J_AUTH complet : exporter NEO4J_AUTH=user/password
+      # avant `make up` (Compose n'écrase pas une variable déjà définie
+      # via le shell — ici on compose user/password avec repli « sindia »).
       NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-sindia}
     ports:
-      - "7474:7474"   # Browser HTTP
-      - "7687:7687"   # Bolt
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:7474:7474"   # Browser HTTP
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:7687:7687"   # Bolt
     volumes:
       - sindia_neo4j:/data
     restart: unless-stopped
 
   redis:
     image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     ports:
-      - "6380:6379"
+      - "${SINDIA_BIND_ADDR:-127.0.0.1}:6380:6379"
+    # requirepass uniquement si REDIS_PASSWORD est non vide
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server
+        fi
     volumes:
       - sindia_redis:/data
     restart: unless-stopped
