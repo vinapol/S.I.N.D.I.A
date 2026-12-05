@@ -487,12 +487,41 @@ def ingest(user_id: str, body: dict, *, now: float | None = None) -> dict:
     out = summarize(device, samples, user_id=user_id, zone=home_zone(), now=now)
     with _LOCK:
         store = _FACTS.setdefault(user_id, {})
+        previous = {k: dict(v) for k, v in store.items()}
         for f in out["facts"]:
             store[(f["pred"], tuple(f["args"]))] = f
         ring = _CONTRADICTIONS.setdefault(user_id, deque(maxlen=50))
         for c in out["contradictions"]:
             ring.append({**c, "device": device, "at": round(now, 3)})
+        current = [dict(f) for _, f in sorted(store.items())]
+    _passive_after_ingest(user_id, previous, current, now=now)
     return {"ok": True, "device": device, "n_samples": n, **out}
+
+
+def _passive_after_ingest(
+    user_id: str,
+    previous: dict,
+    current: list[dict],
+    *,
+    now: float,
+) -> None:
+    """Observation passive : jamais bloquant, n'altère pas le retour d'``ingest``."""
+    try:
+        from world import passive_transitions as pt
+
+        expired = [f for f in previous.values() if not is_live(f, now)]
+        for row in expired:
+            try:
+                pt.observe_expiry(user_id, {**row, "domain": "physical"}, now=now)
+            except Exception:
+                pass
+        live = [{**f, "domain": "physical"} for f in current if is_live(f, now)]
+        try:
+            pt.observe(user_id, live, source="physical", now=now)
+        except Exception:
+            pass
+    except Exception:
+        return
 
 
 def is_live(row: dict, now: float | None = None) -> bool:
@@ -504,11 +533,20 @@ def is_live(row: dict, now: float | None = None) -> bool:
 
 def live_facts(user_id: str, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
+    expired: list[dict] = []
     with _LOCK:
         store = _FACTS.get(user_id, {})
         for key in [k for k, f in store.items() if not is_live(f, now)]:
-            store.pop(key, None)
-        return [dict(f) for _, f in sorted(store.items())]
+            expired.append(dict(store.pop(key)))
+        live = [dict(f) for _, f in sorted(store.items())]
+    for row in expired:
+        try:
+            from world import passive_transitions as pt
+
+            pt.observe_expiry(user_id, {**row, "domain": "physical"}, now=now)
+        except Exception:
+            pass
+    return live
 
 
 def recent_contradictions(user_id: str) -> list[dict]:

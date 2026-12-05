@@ -323,3 +323,19 @@ def _monde_threshold_learning_in_memory():
     yield
     thr.clear_memory()
     thr.set_backend(previous)
+
+
+@pytest.fixture(autouse=True)
+def _monde_passive_transitions_in_memory():
+    """Transitions passives : mémoire uniquement, vidée entre tests."""
+    try:
+        import world.passive_transitions as pt
+    except Exception:
+        yield
+        return
+    previous = pt.backend()
+    pt.set_backend("memory")
+    pt.clear_memory()
+    yield
+    pt.clear_memory()
+    pt.set_backend(previous)

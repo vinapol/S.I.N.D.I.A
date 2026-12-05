@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from world.monde import Action, Atom, assemble
 from world.prediction import EXECUTOR_PRIORS, MODEL_ONLY_PRIOR, describe, predict
 
@@ -89,3 +91,47 @@ def test_describe_lists_expectations_in_french():
     assert lines[0].startswith("Réussite estimée : 90 %")
     assert "+ platon/humain (90 %)" in lines
     assert any("dérivée" in line for line in lines)
+
+
+def test_expected_passive_only_with_passive_data():
+    action = Action("poser", add=(Atom("physical", "etat", ("iphone", "orientation"), "a_plat"),))
+    bare = predict(assemble(), action, now=50.0, horizon_s=30)
+    assert bare["expected_passive"] == []
+    assert "p_persist" not in bare["expected_add"][0]
+
+    def passive(ref, horizon, current):
+        return {
+            "p_change": 0.2,
+            "p_expired": 0.4,
+            "expected_value": current,
+            "sigma": 0.0,
+            "n_eff": 12,
+            "basis": "passif(n=12)",
+            "kind": "transition",
+        }
+
+    with_p = predict(assemble(), action, now=50.0, horizon_s=30, passive=passive)
+    assert with_p["expected_passive"]
+    assert with_p["expected_passive"][0]["basis"].startswith("passif(")
+    conf0 = bare["expected_add"][0]["conf"]
+    conf1 = with_p["expected_add"][0]["conf"]
+    assert conf1 == pytest.approx(conf0 * 0.6, abs=1e-3)
+    assert with_p["expected_add"][0]["p_persist"] == pytest.approx(0.6)
+
+
+def test_physical_conf_unchanged_without_passive_basis():
+    action = Action("poser", add=(Atom("physical", "etat", ("iphone", "orientation"), "a_plat"),))
+
+    def unknown(ref, horizon, current):
+        return {
+            "p_change": 0.9,
+            "p_expired": 0.9,
+            "expected_value": current,
+            "sigma": 1.0,
+            "n_eff": 2,
+            "basis": "inconnu",
+        }
+
+    pred = predict(assemble(), action, now=0.0, horizon_s=30, passive=unknown)
+    assert pred["expected_add"][0]["conf"] == pred["prior"]
+    assert pred["expected_passive"] == []

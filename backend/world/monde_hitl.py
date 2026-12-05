@@ -557,6 +557,36 @@ def _stats_for(user_id: str, name: str, execution: dict | None) -> dict | None:
         return None
 
 
+def _passive_for(user_id: str, monde, action, horizon: int):
+    """Callable ``(ref, horizon_s, current) → expected_change`` pour ``predict``."""
+    try:
+        from world import passive_transitions as pt
+
+        uid = (user_id or "").strip() or "default"
+
+        def lookup(ref, horizon_s, current):
+            return pt.expected_change(uid, ref, horizon_s, current)
+
+        return lookup
+    except Exception:
+        return None
+
+
+def _passive_explains_for(user_id: str):
+    """Callable ``explains`` pour ``compare`` / ``execute_and_verify``."""
+    try:
+        from world import passive_transitions as pt
+
+        uid = (user_id or "").strip() or "default"
+
+        def explain(before_atom, after_atom, dt_s):
+            return pt.explains(uid, before_atom, after_atom, dt_s)
+
+        return explain
+    except Exception:
+        return None
+
+
 def _learn(
     user_id: str,
     name: str,
@@ -647,9 +677,17 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
             delete=action.delete,
         )
         stats = _stats_for(uid, action.name, execution)
-        prediction = predict(monde, bound, execution=execution, stats=stats)
+        from world.prediction import DEFAULT_HORIZON_S, HORIZON_S
+
+        horizon = int(HORIZON_S.get(action.name, DEFAULT_HORIZON_S))
+        passive = _passive_for(uid, monde, bound, horizon)
+        prediction = predict(
+            monde, bound, execution=execution, stats=stats, passive=passive
+        )
         if prediction is None and bound != action:
-            prediction = predict(monde, action, execution=execution, stats=stats)
+            prediction = predict(
+                monde, action, execution=execution, stats=stats, passive=passive
+            )
     except Exception:
         prediction = None
     pid = uuid.uuid4().hex
@@ -821,12 +859,16 @@ def _commit_all(user_id: str, entry: dict, writers: dict[str, Callable]) -> dict
         results.append(res)
     outcome = None
     if real_exec:
+        from world.action_stats import now_ts
         from world.executors import execute_and_verify
 
+        started = now_ts()
         outcome = execute_and_verify(
             entry,
             before=before,
             observe_world=_observe_world if before is not None else None,
+            passive=_passive_explains_for(user_id),
+            started_at=started,
         )
         for observed in outcome.get("applied_observed") or []:
             _apply_digital(
