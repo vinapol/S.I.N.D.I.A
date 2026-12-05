@@ -21,17 +21,49 @@ ENV_FILE := $(BACKEND)/.env
 VENV     := .venv
 PY       := $(VENV)/bin/python
 
-# 0.0.0.0 = joignable du LAN (téléphone/émulateur) ; sans auth : réseau de confiance uniquement
-BACKEND_HOST  ?= 0.0.0.0
+# Bind local par défaut (pas d'exposition LAN). Opt-in téléphone / émulateur :
+#   make backend SINDIA_BIND_LAN=1
+#   make backend HOST=0.0.0.0
+# (AUTH_ENABLED=1 + AUTH_BOOTSTRAP_PASSWORD ≠ change-me-now requis hors loopback)
+BACKEND_HOST  ?= 127.0.0.1
 BACKEND_PORT  ?= 8000
-BACKEND_URL   ?= http://$(BACKEND_HOST):$(BACKEND_PORT)
 # Proxy Vite → toujours 127.0.0.1 (0.0.0.0 côté client provoque des 502 intermittents)
 PROXY_BACKEND_URL ?= http://127.0.0.1:$(BACKEND_PORT)
-FRONTEND_HOST ?= 0.0.0.0 # écoute IPv4(+IPv6 via localhost) ; localhost:5175 reste l'adresse officielle
+FRONTEND_HOST ?= 127.0.0.1
 FRONTEND_PORT ?= 5175
 TEXT          ?= Bonjour, je suis SINDIA.
 # 1 seul worker : obligatoire avec --reload ; aussi avec libs natives (TTS/STT).
 UVICORN_WORKERS ?= 1
+
+# HOST=… (raccourci) ou SINDIA_BIND_LAN=1 → écoute 0.0.0.0
+ifdef HOST
+  override BACKEND_HOST := $(HOST)
+endif
+ifeq ($(SINDIA_BIND_LAN),1)
+  override BACKEND_HOST := 0.0.0.0
+  override FRONTEND_HOST := 0.0.0.0
+endif
+
+# Annonce l'hôte d'écoute au backend (garde démarrage app/startup_guard.py)
+export SINDIA_HOST := $(BACKEND_HOST)
+
+# URL affichée : loopback même si bind 0.0.0.0 (0.0.0.0 n'est pas une URL client)
+ifeq ($(BACKEND_HOST),0.0.0.0)
+  BACKEND_URL ?= http://127.0.0.1:$(BACKEND_PORT)
+else
+  BACKEND_URL ?= http://$(BACKEND_HOST):$(BACKEND_PORT)
+endif
+
+# Avertissement visible si exposition LAN
+define SINDIA_LAN_WARN
+	@if [ "$(BACKEND_HOST)" = "0.0.0.0" ] || [ "$(BACKEND_HOST)" = "::" ]; then \
+		echo ""; \
+		echo "  ⚠  SINDIA écoute sur $(BACKEND_HOST) (LAN)."; \
+		echo "     Auth obligatoire : AUTH_ENABLED=1 + mot de passe ≠ change-me-now."; \
+		echo "     Contournement explicite (réseau de confiance) : SINDIA_ALLOW_INSECURE=1."; \
+		echo ""; \
+	fi
+endef
 
 .PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
 	env reset-db shell-postgres health pull
@@ -44,9 +76,11 @@ help: ## Affiche cette aide
 # Nécessite le paquet `watchfiles` (voir requirements.txt) ; sinon uvicorn tombe sur StatReload.
 UVICORN_RELOAD_EXCLUDES := --reload-exclude 'data/*' --reload-exclude 'data/**' --reload-exclude '*.wav' --reload-exclude '*.mp3' --reload-exclude '__pycache__/*' --reload-exclude '**/__pycache__/*' --reload-exclude '*.json' --reload-exclude 'tests/*' --reload-exclude 'tests/**' --reload-delay 0.75
 
-dev: env up ## Lance TOUT : stack docker + API + frontend + mobile (Ctrl-C stoppe)
+dev: env up ## Lance TOUT : stack + API + frontend + mobile (LAN mobile : SINDIA_BIND_LAN=1)
+	$(SINDIA_LAN_WARN)
 	@trap 'kill 0' EXIT INT TERM; \
 	( cd $(BACKEND) && set -a && . ./.env && set +a && \
+		export SINDIA_HOST=$(BACKEND_HOST) && \
 		exec ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES) ) & \
 	( cd $(FRONTEND) && exec env BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort ) & \
@@ -65,10 +99,11 @@ setup: ## Installe .venv, dépendances backend (dont pocket-tts) et node_modules
 	@$(MAKE) -s env
 	@echo "→ Prêt. Lance tout avec : make dev"
 
-backend: ## Lance l'API seule (uvicorn --reload, 1 worker implicite, $(BACKEND_HOST):$(BACKEND_PORT))
+backend: ## Lance l'API seule (uvicorn --reload ; défaut 127.0.0.1 — LAN : SINDIA_BIND_LAN=1)
 	@# --reload force 1 worker ; ne pas ajouter --workers ici (uvicorn refuse le combo).
+	$(SINDIA_LAN_WARN)
 	cd $(BACKEND) && set -a && . ./.env && set +a && \
-		../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES)
+		SINDIA_HOST=$(BACKEND_HOST) ../$(PY) -m uvicorn main:app --host $(BACKEND_HOST) --port $(BACKEND_PORT) --reload $(UVICORN_RELOAD_EXCLUDES)
 
 backend-watch: ## API stable + auto-relance après crash natif (nuit / L2) — sans --reload, workers=$(UVICORN_WORKERS)
 	UVICORN_WORKERS=$(UVICORN_WORKERS) ./scripts/backend-watch.sh
@@ -83,18 +118,21 @@ backend-restart: ## Tue uvicorn (:$(BACKEND_PORT)) pour que backend-watch rechar
 	done; \
 	echo "[restart] pas encore up — lance \`make backend-watch\` si besoin"; exit 1
 
-frontend: ## Lance le frontend seul (vite, $(FRONTEND_HOST):$(FRONTEND_PORT), strictPort)
+frontend: ## Lance le frontend seul (vite, défaut 127.0.0.1 — LAN : SINDIA_BIND_LAN=1)
+	$(SINDIA_LAN_WARN)
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		npm run dev -- --host $(FRONTEND_HOST) --port $(FRONTEND_PORT) --strictPort
 
-desktop: ## App desktop Tauri (réutilise Vite sur $(FRONTEND_PORT) s'il tourne déjà)
+desktop: ## App desktop Tauri (loopback ; Vite sur $(FRONTEND_PORT) s'il tourne déjà)
 	cd $(FRONTEND) && BACKEND_URL=$(PROXY_BACKEND_URL) \
 		FRONTEND_HOST=127.0.0.1 FRONTEND_PORT=$(FRONTEND_PORT) npm run desktop
 
 mobile-env: ## Écrit EXPO_PUBLIC_API_BASE (IPv4 LAN) dans mobile/.env
+	@echo "→ Mobile : l'API doit écouter le LAN — make backend SINDIA_BIND_LAN=1"
+	@echo "  (AUTH_ENABLED=1 + mot de passe bootstrap non trivial)"
 	./scripts/mobile-lan-env.sh
 
-mobile: mobile-env ## Lance l'app mobile (Expo --lan ; a = émulateur, i = iOS)
+mobile: mobile-env ## Lance l'app mobile (Expo --lan). Prérequis : make backend SINDIA_BIND_LAN=1
 	cd $(MOBILE) && exec env -u CI script -qec "npx expo start --lan" /dev/null
 
 speak: ## Synthétise TEXT avec Pocket TTS (make speak TEXT="...")
@@ -123,15 +161,17 @@ banner: ## Affiche les adresses de démarrage
 	@echo "  │  S.I.N.D.I.A — Symbolic Inference Network        │"
 	@echo "  │                Deterministic Intelligence        │"
 	@echo "  └──────────────────────────────────────────────────┘"
-	@echo "  S.I.N.D.I.A  →  http://localhost:$(FRONTEND_PORT)"
+	@echo "  S.I.N.D.I.A  →  http://127.0.0.1:$(FRONTEND_PORT)"
 	@echo "  API          →  $(BACKEND_URL)   (docs : $(BACKEND_URL)/docs)"
+	@echo "  Bind API     →  $(BACKEND_HOST):$(BACKEND_PORT)  (LAN : make backend SINDIA_BIND_LAN=1)"
 	@LAN_API=$$(./scripts/mobile-lan-env.sh --print 2>/dev/null || true); \
-	if [ -n "$$LAN_API" ]; then echo "  Mobile LAN   →  $$LAN_API"; \
+	if [ -n "$$LAN_API" ]; then echo "  Mobile LAN   →  $$LAN_API  (nécessite SINDIA_BIND_LAN=1)"; \
 	else echo "  Mobile LAN   →  (IPv4 LAN indisponible)"; fi
-	@echo "  Postgres     →  127.0.0.1:5433  (sindia/sindia)"
-	@echo "  Qdrant       →  http://127.0.0.1:6335"
-	@echo "  Neo4j        →  http://127.0.0.1:7474  (neo4j/sindia)"
-	@echo "  Redis        →  127.0.0.1:6380"
+	@echo "  Postgres     →  127.0.0.1:5433  (user/mdp via POSTGRES_* / DATABASE_URL)"
+	@echo "  Qdrant       →  http://127.0.0.1:6335  (clé si QDRANT_API_KEY)"
+	@echo "  Neo4j        →  http://127.0.0.1:7474  (NEO4J_USER / NEO4J_PASSWORD)"
+	@echo "  Redis        →  127.0.0.1:6380  (requirepass si REDIS_PASSWORD)"
+	@echo "  Docker bind  →  $${SINDIA_BIND_ADDR:-127.0.0.1}  (SINDIA_BIND_ADDR pour opt-in)"
 	@echo ""
 
 down: ## Arrête la stack (garde les volumes)
@@ -155,9 +195,22 @@ logs-qdrant: ## Logs Qdrant
 logs-neo4j: ## Logs Neo4j
 	$(COMPOSE) logs -f neo4j
 
-env: ## Copie .env.example → .env si absent
-	@test -f $(ENV_FILE) || cp $(BACKEND)/.env.example $(ENV_FILE)
-	@echo "→ $(ENV_FILE)"
+env: ## Crée backend/.env depuis .env.example si absent (secrets aléatoires ; jamais d'écrasement)
+	@if [ -f "$(ENV_FILE)" ]; then \
+		echo "→ $(ENV_FILE) existe déjà (inchangé)"; \
+	else \
+		cp "$(BACKEND)/.env.example" "$(ENV_FILE)"; \
+		_auth=$$(openssl rand -hex 16); \
+		_redis=$$(openssl rand -hex 16); \
+		_qdrant=$$(openssl rand -hex 24); \
+		sed -i \
+			-e "s/^AUTH_BOOTSTRAP_PASSWORD=.*/AUTH_BOOTSTRAP_PASSWORD=$$_auth/" \
+			-e "s|^REDIS_URL=.*|REDIS_URL=redis://:$$_redis@127.0.0.1:6380/0|" \
+			"$(ENV_FILE)"; \
+		printf '\n# Secrets générés par make env (ne pas committer)\nREDIS_PASSWORD=%s\nQDRANT_API_KEY=%s\n' \
+			"$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
+		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
+	fi
 
 reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique schema.sql)
 	@echo "Suppression du volume Postgres SINDIA…"
@@ -168,14 +221,26 @@ reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique sche
 	@echo "→ Postgres recréé ; schema.sql ré-appliqué au premier init"
 
 shell-postgres: ## psql dans Postgres SINDIA
-	$(COMPOSE) exec postgres psql -U sindia -d sindia
+	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
+		$(COMPOSE) exec postgres psql -U "$${POSTGRES_USER:-sindia}" -d "$${POSTGRES_DB:-sindia}"
 
 health: ## Ping rapide des ports locaux
-	@echo -n "Postgres : " && (pg_isready -h 127.0.0.1 -p 5433 -U sindia 2>/dev/null || $(COMPOSE) exec -T postgres pg_isready -U sindia) || true
-	@echo -n "Qdrant   : " && curl -sf http://127.0.0.1:6335/readyz >/dev/null && echo OK || echo KO
-	@echo -n "Neo4j    : " && curl -sf http://127.0.0.1:7474 >/dev/null && echo OK || echo KO
-	@echo -n "Redis    : " && $(COMPOSE) exec -T redis redis-cli ping 2>/dev/null || echo KO
-	@echo -n "API      : " && curl -sf http://127.0.0.1:$(BACKEND_PORT)/health >/dev/null && echo OK || echo KO
+	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
+	echo -n "Postgres : " && (pg_isready -h 127.0.0.1 -p 5433 -U "$${POSTGRES_USER:-sindia}" 2>/dev/null || $(COMPOSE) exec -T postgres pg_isready -U "$${POSTGRES_USER:-sindia}") || true; \
+	echo -n "Qdrant   : " && \
+	  if [ -n "$${QDRANT_API_KEY:-}" ]; then \
+	    curl -sf -H "api-key: $${QDRANT_API_KEY}" http://127.0.0.1:6335/readyz >/dev/null && echo OK || echo KO; \
+	  else \
+	    curl -sf http://127.0.0.1:6335/readyz >/dev/null && echo OK || echo KO; \
+	  fi; \
+	echo -n "Neo4j    : " && curl -sf http://127.0.0.1:7474 >/dev/null && echo OK || echo KO; \
+	echo -n "Redis    : " && \
+	  if [ -n "$${REDIS_PASSWORD:-}" ]; then \
+	    $(COMPOSE) exec -T redis redis-cli -a "$${REDIS_PASSWORD}" ping 2>/dev/null || echo KO; \
+	  else \
+	    $(COMPOSE) exec -T redis redis-cli ping 2>/dev/null || echo KO; \
+	  fi; \
+	echo -n "API      : " && curl -sf http://127.0.0.1:$(BACKEND_PORT)/health >/dev/null && echo OK || echo KO
 
 pull: ## Tire les images Docker
 	$(COMPOSE) pull

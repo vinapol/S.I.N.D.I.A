@@ -10,6 +10,11 @@ from auth.middleware import AuthMiddleware
 
 
 def create_app() -> FastAPI:
+    # Garde sécurité (identifiants d'exemple / bind hors loopback) — avant routes.
+    from app.startup_guard import check_startup_security
+
+    check_startup_security()
+
     app = FastAPI(
         title="SINDIA",
         description=(

@@ -42,8 +42,12 @@ ollama pull moondream
 ```bash
 cd sindia
 make setup          # venv + deps Python + npm + .env depuis .env.example
-make up             # Postgres, Qdrant, Neo4j, Redis
+make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 ```
+
+`make env` ne crée `backend/.env` **que s'il est absent** : secrets aléatoires pour
+`AUTH_BOOTSTRAP_PASSWORD`, `REDIS_PASSWORD` et `QDRANT_API_KEY`. Un `.env`
+existant n'est jamais écrasé (volumes / mots de passe Postgres·Neo4j inchangés).
 
 Personnalise ensuite `backend/.env` (et `frontend/.env.local` si besoin) :
 
@@ -53,9 +57,38 @@ Personnalise ensuite `backend/.env` (et `frontend/.env.local` si besoin) :
 | `OWNER_DISPLAY_NAME` | Vocatif persona |
 | `AUTH_BOOTSTRAP_*` | Compte initial si auth activée |
 | `VITE_DEFAULT_USER_ID` | Même id côté UI (`frontend/.env.local`) |
+| `SINDIA_BIND_ADDR` | Bind ports Docker (défaut `127.0.0.1`) |
+| `REDIS_PASSWORD` | Si défini : `requirepass` Redis + clients |
+| `QDRANT_API_KEY` | Si défini : API key Qdrant + client |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` | Compose Postgres (défaut `sindia` / `sindia`) |
+| `NEO4J_PASSWORD` | Compose Neo4j (défaut `sindia`) |
+| `SINDIA_ALLOW_INSECURE` | Contournement explicite de la garde démarrage |
 
 Les valeurs avec espaces dans `.env` doivent être **entre guillemets**.  
 Les `.env` locaux, `data/`, tokens et `mcp_servers.json` sont gitignorés.
+
+### Sécurité locale (bind + secrets)
+
+- Ports Compose publiés sur **`127.0.0.1`** par défaut (`SINDIA_BIND_ADDR`).
+- API / Vite : **`127.0.0.1`** par défaut. Opt-in LAN : `make backend SINDIA_BIND_LAN=1`
+  (ou `HOST=0.0.0.0`).
+- Hors loopback : `AUTH_ENABLED=0` ou mot de passe bootstrap `change-me-now` →
+  démarrage refusé (sauf `SINDIA_ALLOW_INSECURE=1`).
+- Redis / Qdrant : auth **uniquement** si la variable correspondante est posée
+  (install existante sans secret continue de fonctionner).
+
+Activer Redis / Qdrant auth sur une install déjà en place :
+
+```bash
+# 1. Générer et ajouter dans backend/.env
+# REDIS_PASSWORD=$(openssl rand -hex 16)
+# QDRANT_API_KEY=$(openssl rand -hex 24)
+# REDIS_URL=redis://:${REDIS_PASSWORD}@127.0.0.1:6380/0
+
+# 2. Recréer les services concernés (garde les volumes)
+make down
+make up
+```
 
 ---
 
@@ -68,14 +101,14 @@ make frontend       # UI   → http://127.0.0.1:5175
 make help           # liste des cibles
 ```
 
-| Service | Port |
-|---------|------|
-| API | `8000` |
-| Frontend | `5175` |
-| Postgres | `5433` |
-| Qdrant | `6335` |
-| Neo4j | `7474` / `7687` |
-| Redis | `6380` |
+| Service | Port | Bind défaut |
+|---------|------|-------------|
+| API | `8000` | `127.0.0.1` |
+| Frontend | `5175` | `127.0.0.1` |
+| Postgres | `5433` | `127.0.0.1` |
+| Qdrant | `6335` | `127.0.0.1` |
+| Neo4j | `7474` / `7687` | `127.0.0.1` |
+| Redis | `6380` | `127.0.0.1` |
 
 Le navigateur n'est autorisé avec credentials que pour Vite sur le port
 `5175` (`localhost` et `127.0.0.1`) et les origines Tauri 2
@@ -102,7 +135,14 @@ cd backend && PYTHONPATH=. python scripts/seed_graph.py
 
 App Expo **SDK 58** (`mobile/`, dossier gitignoré).
 
+L'iPhone joignant l'API sur le LAN exige un bind explicite + auth réelle :
+
 ```bash
+# 1. Auth active + mot de passe ≠ change-me-now dans backend/.env
+# 2. API exposée sur le LAN
+make backend SINDIA_BIND_LAN=1
+
+# 3. Puis mobile
 make mobile-env   # détecte l’IPv4 LAN → EXPO_PUBLIC_API_BASE dans mobile/.env
 make mobile       # mobile-env puis expo start --lan
 ```
@@ -112,7 +152,7 @@ make mobile       # mobile-env puis expo start --lan
 | Téléphone réel (même Wi‑Fi) | `http://<IP-LAN>:8000` via `make mobile-env` |
 | Émulateur Android | `http://10.0.2.2:8000` (alias localhost du PC) |
 
-Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`. Backend joignable en `0.0.0.0:8000` pour le LAN.
+Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DEFAULT_USER_ID`) dans `mobile/.env` — voir `mobile/.env.example`. Sur le LAN, l'API n'écoute `0.0.0.0` qu'après `make backend SINDIA_BIND_LAN=1`.
 
 L'app native n'envoie pas d'`Origin` : le CORS ne s'applique pas. Expo web
 (`expo start` puis w, origine `http://localhost:8081`) en est sujet et a

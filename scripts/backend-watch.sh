@@ -12,7 +12,12 @@ cd "$ROOT/backend"
 PY="$ROOT/.venv/bin/python"
 LOG="${BACKEND_WATCH_LOG:-/tmp/sindia-uvicorn.log}"
 PORT="${BACKEND_PORT:-8000}"
-HOST="${BACKEND_HOST:-0.0.0.0}"
+HOST="${BACKEND_HOST:-127.0.0.1}"
+# Garde démarrage backend (app/startup_guard.py)
+export SINDIA_HOST="${SINDIA_HOST:-$HOST}"
+if [[ "$HOST" == "0.0.0.0" || "$HOST" == "::" ]]; then
+  echo "[watch] ⚠ écoute LAN ($HOST) — AUTH_ENABLED=1 + mot de passe non trivial requis"
+fi
 LOCK="${BACKEND_WATCH_LOCK:-/tmp/sindia-backend-watch.lock}"
 PID_FILE="${BACKEND_WATCH_PID:-/tmp/sindia-backend-watch.pid}"
 
