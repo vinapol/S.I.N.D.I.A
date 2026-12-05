@@ -20,11 +20,14 @@ _JUNK_URL_RE = re.compile(
 
 
 def _auto_remember_enabled() -> bool:
-    return os.getenv("PLAN_NEXT_AUTO_REMEMBER", "1").strip().lower() not in (
+    # Défaut 0 (H3) : mémoriser une page web sans HITL ouvre une injection
+    # indirecte persistante. Activer explicitement via PLAN_NEXT_AUTO_REMEMBER=1.
+    return os.getenv("PLAN_NEXT_AUTO_REMEMBER", "0").strip().lower() not in (
         "0",
         "false",
         "no",
         "off",
+        "",
     )
 
 
@@ -45,6 +48,8 @@ def _readable_urls(result: dict, limit: int) -> list[str]:
 
 def _pdf_digest(result: dict, *, max_chars: int = 900) -> str | None:
     """Résumé court d'une facture / OCR pour create_memory."""
+    from memory.trust import neutralize_authority_markers
+
     rows = [r for r in (result.get("data") or []) if isinstance(r, dict)]
     parts: list[str] = []
     if rows:
@@ -77,10 +82,15 @@ def _pdf_digest(result: dict, *, max_chars: int = 900) -> str | None:
     text = " ".join(text.split())
     if len(text) < 40:
         return None
-    return text[:max_chars]
+    return neutralize_authority_markers(text[:max_chars])
 
 
-def _page_digest_from_result(result: dict, *, max_chars: int = 900) -> str | None:
+def _page_digest_from_result(
+    result: dict, *, max_chars: int = 900
+) -> tuple[str, str] | None:
+    """Retourne ``(digest_neutralisé, url)`` ou None si trop court."""
+    from memory.trust import neutralize_authority_markers
+
     rows = [r for r in (result.get("data") or []) if isinstance(r, dict)]
     if not rows:
         return None
@@ -94,7 +104,8 @@ def _page_digest_from_result(result: dict, *, max_chars: int = 900) -> str | Non
     body = f"{head}{text}"
     if url:
         body = f"{body} (source: {url})"
-    return " ".join(body.split())[:max_chars]
+    digest = neutralize_authority_markers(" ".join(body.split())[:max_chars])
+    return digest, url
 
 
 def _truthy(v) -> bool:
@@ -188,15 +199,20 @@ def plan_next(task: str, result: dict, args: dict | None = None) -> list[dict]:
         ]
 
     if task == "read_page" and result.get("ok") and _auto_remember_enabled():
-        digest = _page_digest_from_result(result)
-        if digest:
+        from memory.trust import external_source_label
+
+        digested = _page_digest_from_result(result)
+        if digested:
+            digest, url = digested
             return [
                 {
                     "task": "create_memory",
                     "args": {
                         "content": digest,
-                        "tags": ["plan_next", "web"],
-                        "source": "plan_next:read_page",
+                        "tags": ["plan_next", "web", "external"],
+                        "source": external_source_label(
+                            url=url, fallback="plan_next:read_page"
+                        ),
                         "confiance": 0.7,
                     },
                 }
@@ -211,7 +227,7 @@ def plan_next(task: str, result: dict, args: dict | None = None) -> list[dict]:
                     "task": "create_memory",
                     "args": {
                         "content": digest,
-                        "tags": ["plan_next", tag],
+                        "tags": ["plan_next", tag, "external"],
                         "source": f"plan_next:{task}",
                         "confiance": 0.75,
                     },
@@ -219,6 +235,8 @@ def plan_next(task: str, result: dict, args: dict | None = None) -> list[dict]:
             ]
 
     if task == "generate_invoice_pdf" and result.get("ok") and _auto_remember_enabled():
+        from memory.trust import neutralize_authority_markers
+
         num = result.get("invoice_number") or "?"
         client = result.get("client") or "client"
         ttc = result.get("total_ttc")
@@ -228,12 +246,13 @@ def plan_next(task: str, result: dict, args: dict | None = None) -> list[dict]:
             digest += f" — {ttc} € TTC"
         if uri:
             digest += f" ({uri})"
+        digest = neutralize_authority_markers(digest)
         return [
             {
                 "task": "create_memory",
                 "args": {
                     "content": digest,
-                    "tags": ["plan_next", "facture", "invoice"],
+                    "tags": ["plan_next", "facture", "invoice", "external"],
                     "source": "plan_next:generate_invoice_pdf",
                     "confiance": 0.85,
                 },

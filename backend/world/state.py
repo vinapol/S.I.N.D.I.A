@@ -30,7 +30,9 @@ def provenance_of(source: str | None, tags: list | None = None) -> str:
         return "code"
     if s.startswith("capteur:") or s == SYSTEM_USER.casefold():
         return "machine"
-    if s.startswith("web:"):
+    if s.startswith("web:") or s.startswith("plan_next:"):
+        return "web"
+    if s in {"web", "external", "untrusted"}:
         return "web"
     if s.startswith("doc:"):
         return "doc"

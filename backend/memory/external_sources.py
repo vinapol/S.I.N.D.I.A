@@ -104,17 +104,25 @@ def ingest_text(
     ignores = 0
     seen_in_batch: set[str] = set()
 
+    from memory.trust import neutralize_authority_markers
+
+    # Tag explicite non fiable pour les ingestions web/doc
+    if "external" not in {t.casefold() for t in base_tags}:
+        base_tags = list(base_tags) + ["external"]
+
     for s in sentences:
         if len(faits_crees) >= max_faits:
             break
-        norm = _norm_for_dedup(s)
+        # Neutralisation avant dédup (marqueurs d'autorité ≠ contenu utile)
+        s_clean = neutralize_authority_markers(s)
+        norm = _norm_for_dedup(s_clean)
         if norm in existing_contents or norm in seen_in_batch:
             ignores += 1
             continue
         seen_in_batch.add(norm)
 
         res = create_memory(
-            content=s,
+            content=s_clean,
             tags=base_tags,
             user_id=user_id,
             source=source,
