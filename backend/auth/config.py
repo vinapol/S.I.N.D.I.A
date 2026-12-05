@@ -29,9 +29,41 @@ TOKEN_TTL_S = int(os.getenv("AUTH_TOKEN_TTL_S", str(60 * 60 * 24 * 14)))  # 14 j
 BOOTSTRAP_USER = (os.getenv("AUTH_BOOTSTRAP_USER") or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
 BOOTSTRAP_PASSWORD = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
 
-_SECRET_FILE = Path(
-    os.getenv("AUTH_SECRET_FILE", str(_BACKEND / "data" / "auth_secret.txt"))
-)
+def _legacy_secret_file() -> Path:
+    return _BACKEND / "data" / "auth_secret.txt"
+
+
+def secret_path() -> Path:
+    """HMAC hors de l'arborescence lisible par les outils fichiers.
+
+    ``AUTH_SECRET_FILE`` si défini, sinon ``$XDG_STATE_HOME/sindia/auth_secret``
+    (défaut ``~/.local/state/sindia/auth_secret``).
+    """
+    explicit = (os.getenv("AUTH_SECRET_FILE") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = (os.getenv("XDG_STATE_HOME") or "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
+    return base / "sindia" / "auth_secret"
+
+
+def _write_secret(path: Path, value: str) -> None:
+    """Crée le secret directement en 0600 (pas de fenêtre 0644)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.write(fd, (value + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def expose_bearer_token(origin: str | None) -> bool:
@@ -46,21 +78,32 @@ def expose_bearer_token(origin: str | None) -> bool:
 
 
 def get_secret() -> str:
-    """Secret HMAC — env AUTH_SECRET, sinon fichier local auto-généré."""
+    """Secret HMAC — env AUTH_SECRET, sinon fichier hors du dépôt.
+
+    Un ancien ``backend/data/auth_secret.txt`` est supprimé sans être recopié :
+    il a pu être lu tant que l'accès disque n'était pas confiné, donc les
+    jetons signés avec sont invalidés.
+    """
     env = (os.getenv("AUTH_SECRET") or "").strip()
     if env:
         return env
-    _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if _SECRET_FILE.is_file():
-        val = _SECRET_FILE.read_text(encoding="utf-8").strip()
+    path = secret_path()
+    legacy = _legacy_secret_file()
+    try:
+        same = legacy.resolve() == path.resolve()
+    except OSError:
+        same = False
+    if legacy.is_file() and not same:
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+    if path.is_file():
+        val = path.read_text(encoding="utf-8").strip()
         if val:
             return val
     val = secrets.token_urlsafe(48)
-    _SECRET_FILE.write_text(val + "\n", encoding="utf-8")
-    try:
-        _SECRET_FILE.chmod(0o600)
-    except OSError:
-        pass
+    _write_secret(path, val)
     return val
 
 

@@ -1,20 +1,68 @@
-"""Tools fichiers — lecture, création, listage sur le disque.
+"""Tools fichiers — lecture, création, listage.
 
-Périmètre : tout le disque accessible à l'utilisateur Linux qui lance le
-backend (choix explicite). Garde-fous minimaux : /proc, /sys, /dev refusés
-(pseudo-filesystems), taille de contenu bornée, refus d'écraser un dossier.
+Périmètre : racines allowlistées seulement (projet code actif,
+``SINDIA_WORKSPACES`` ou ``SINDIA_DATA_DIR/workspaces``, et
+``SINDIA_FILE_ROOTS``). ``Path.resolve`` puis contrôle d'inclusion ;
+un lien qui sort de la racine est refusé. Les secrets (``.env*``,
+``auth_secret``, ``*token*``, ``~/.ssh``, ``~/.config``) sont refusés
+même à l'intérieur d'une racine. ``backend/data`` hors workspaces aussi.
 """
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any
 
-_FORBIDDEN_ROOTS = ("/proc", "/sys", "/dev")
-
+_BACKEND = Path(__file__).resolve().parent.parent
 _LIST_LIMIT_MAX = 200
+
+_SECRET_DIR_NAMES = {
+    ".ssh",
+    ".config",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".git",
+}
+_SECRET_FILENAMES = {
+    "auth_secret",
+    "auth_secret.txt",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "authorized_keys",
+    "known_hosts",
+    ".git-credentials",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    "credentials.json",
+    "mcp_servers.json",
+    "mcp_catalog.json",
+}
+_SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3"}
+_FORBIDDEN_PREFIXES = ("/proc", "/sys", "/dev")
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_BROAD_ROOTS = {
+    Path("/"),
+    Path("/home"),
+    Path("/Users"),
+    Path("/tmp"),
+    Path("/var"),
+    Path("/var/tmp"),
+    Path("/dev"),
+    Path("/etc"),
+    Path("/usr"),
+    Path("/root"),
+    Path("/proc"),
+    Path("/sys"),
+}
 
 
 def _max_write_chars() -> int:
@@ -38,28 +86,240 @@ def _active_code_root(user_id: str | None) -> Path | None:
         if not root:
             return None
         p = Path(root)
-        return p if p.is_dir() else None
+        if not p.is_dir() or not project_root_allowed(p):
+            return None
+        return p
     except Exception:
         return None
 
 
+def _resolved(path: Path) -> Path:
+    try:
+        return path.resolve(strict=False)
+    except (OSError, ValueError):
+        return Path(os.path.normpath(str(path)))
+
+
+def _projects_home() -> Path:
+    raw = (os.getenv("SINDIA_CODE_PROJECTS_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / "Documents" / "sindia-projects"
+
+
+def _forbidden_prefix(path: Path) -> bool:
+    try:
+        text = str(_resolved(path)).casefold()
+    except (OSError, ValueError):
+        return True
+    for prefix in _FORBIDDEN_PREFIXES:
+        folded = prefix.casefold()
+        if text == folded or text.startswith(folded + "/") or text.startswith(folded + "\\"):
+            return True
+    return False
+
+
+def project_root_allowed(path: Path) -> bool:
+    """Racine de projet : dossier dédié, workspace, ou SINDIA_FILE_ROOTS.
+
+    `/proc`, `/sys`, `/dev` et leurs sous-chemins sont toujours refusés.
+    """
+    try:
+        if _forbidden_prefix(path) or _too_broad(path):
+            return False
+    except (OSError, ValueError):
+        return False
+    zones = [_projects_home(), _workspace_root(), *_extra_roots()]
+    return any(
+        (not _too_broad(zone)) and _contains(zone, path) for zone in zones
+    )
+
+
+def _too_broad(path: Path) -> bool:
+    resolved = _resolved(path)
+    if resolved in _BROAD_ROOTS:
+        return True
+    try:
+        home = Path.home().resolve(strict=False)
+    except OSError:
+        return True
+    if resolved == home:
+        return True
+    broad_home = {
+        home / "Documents",
+        home / "Desktop",
+        home / "Téléchargements",
+        home / "Downloads",
+    }
+    return resolved in broad_home
+
+
+def _workspace_root() -> Path:
+    raw = (os.getenv("SINDIA_WORKSPACES") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    data = (os.getenv("SINDIA_DATA_DIR") or "").strip()
+    if data:
+        return Path(data).expanduser() / "workspaces"
+    return _BACKEND / "data" / "workspaces"
+
+
+def _extra_roots() -> list[Path]:
+    raw = os.getenv("SINDIA_FILE_ROOTS") or ""
+    roots: list[Path] = []
+    for part in raw.split(os.pathsep):
+        part = part.strip()
+        if part:
+            roots.append(Path(part).expanduser())
+    return roots
+
+
+def _allowed_roots(user_id: str | None) -> list[Path]:
+    roots: list[Path] = []
+    active = _active_code_root(user_id)
+    if active is not None and not _too_broad(active):
+        roots.append(active)
+    workspace = _workspace_root()
+    if not _too_broad(workspace) and not _forbidden_prefix(workspace):
+        roots.append(workspace)
+    for extra in _extra_roots():
+        if not _too_broad(extra) and not _forbidden_prefix(extra):
+            roots.append(extra)
+    return roots
+
+
 def _resolve(path: str, user_id: str | None = None) -> Path:
-    """Chemin absolu. Relatif → racine projet code actif, sinon cwd."""
-    p = (path or "").strip()
-    exp = Path(p).expanduser()
+    """Chemin absolu. Relatif → projet code actif, sinon workspace."""
+    exp = Path((path or "").strip()).expanduser()
     if exp.is_absolute():
         return Path(os.path.normpath(str(exp)))
-    root = _active_code_root(user_id)
-    if root is not None:
-        return Path(os.path.normpath(str(root / exp)))
-    return Path(os.path.normpath(str(Path.cwd() / exp)))
+    base = _active_code_root(user_id)
+    if base is None or _too_broad(base):
+        base = _workspace_root()
+    return Path(os.path.normpath(str(base / exp)))
 
 
-def _guard(path: Path) -> str | None:
-    s = str(path)
-    if any(s == r or s.startswith(r + "/") for r in _FORBIDDEN_ROOTS):
-        return f"chemin interdit : {path}"
+def _contains(root: Path, path: Path) -> bool:
+    root_r = _resolved(root)
+    path_r = _resolved(path)
+    return path_r == root_r or path_r.is_relative_to(root_r)
+
+
+def _sensitive_reason(path: Path) -> str | None:
+    secret_dirs = {name.casefold() for name in _SECRET_DIR_NAMES}
+    secret_files = {name.casefold() for name in _SECRET_FILENAMES}
+    for part in path.parts:
+        folded = part.casefold()
+        if folded in secret_dirs or folded.startswith(".env"):
+            return f"chemin sensible refusé : {part}"
+    lower = path.name.casefold()
+    if lower in {"mcp_servers.json", "mcp_catalog.json"}:
+        return "configuration MCP refusée"
+    if lower in secret_files or "token" in lower:
+        return "fichier sensible refusé"
+    if lower.startswith("client_secret") and lower.endswith(".json"):
+        return "fichier sensible refusé"
+    suffix = path.suffix.casefold()
+    if suffix in _SECRET_SUFFIXES:
+        return "fichier sensible refusé"
     return None
+
+
+def _case_under(root: Path, path: Path) -> bool:
+    try:
+        root_s = str(_resolved(root)).casefold().rstrip("/\\")
+        path_s = str(_resolved(path)).casefold().rstrip("/\\")
+    except (OSError, ValueError):
+        return False
+    return path_s == root_s or path_s.startswith(root_s + "/") or path_s.startswith(root_s + "\\")
+
+
+def _under_protected_backend(path: Path) -> bool:
+    """Sources et données du backend, sauf le workspace."""
+    if not _case_under(_BACKEND, path):
+        return False
+    if _case_under(_workspace_root(), path):
+        return False
+    return True
+
+
+def _guard(
+    path: Path,
+    user_id: str | None = None,
+    roots: list[Path] | None = None,
+) -> str | None:
+    if roots is None:
+        roots = _allowed_roots(user_id)
+    for candidate in (path, _resolved(path)):
+        reason = _sensitive_reason(candidate)
+        if reason:
+            return reason
+        if _under_protected_backend(candidate):
+            return "chemin protégé (backend)"
+    if not any(_contains(root, path) for root in roots):
+        return f"chemin hors périmètre autorisé : {path}"
+    return None
+
+
+def _fd_realpath(fd: int) -> Path | None:
+    for candidate in (f"/proc/self/fd/{fd}", f"/dev/fd/{fd}"):
+        probe = Path(candidate)
+        try:
+            if probe.exists():
+                return Path(os.path.realpath(probe))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _open_checked(
+    path: Path,
+    flags: int,
+    user_id: str | None,
+    roots: list[Path] | None = None,
+    *,
+    truncate: bool = False,
+) -> tuple[str | None, int | None]:
+    err = _guard(path, user_id, roots)
+    if err:
+        return err, None
+    # Pas de O_TRUNC avant le contrôle : un hardlink ne doit pas être vidé.
+    trunc = getattr(os, "O_TRUNC", 0)
+    open_flags = (flags & ~trunc) | _NOFOLLOW
+    try:
+        fd = os.open(path, open_flags, 0o644)
+    except AttributeError:
+        return "accès fichier indisponible sur cette plateforme", None
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return "fichier introuvable", None
+        if exc.errno == errno.ELOOP:
+            return "lien symbolique refusé", None
+        return f"accès refusé : {exc}", None
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        return f"accès refusé : {exc}", None
+    if stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        return "cible = dossier", None
+    if st.st_nlink > 1:
+        os.close(fd)
+        return "lien physique refusé", None
+    real = _fd_realpath(fd)
+    if real is not None:
+        real_err = _guard(real, user_id, roots)
+        if real_err:
+            os.close(fd)
+            return real_err, None
+    if truncate:
+        try:
+            os.ftruncate(fd, 0)
+        except OSError as exc:
+            os.close(fd)
+            return f"écriture échouée : {exc}", None
+    return None, fd
 
 
 def create_file(
@@ -70,14 +330,23 @@ def create_file(
 ) -> dict[str, Any]:
     """Écrit `content` dans `path` (crée les dossiers parents).
 
-    Chemins relatifs : sous le projet code actif si présent.
+    Chemins relatifs : sous le projet code actif, sinon sous le workspace.
     """
-    p = _resolve(path, user_id=user_id)
-    err = _guard(p)
+    if path and "\x00" in path:
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    try:
+        roots = _allowed_roots(user_id)
+        p = _resolve(path, user_id=user_id)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    err = _guard(p, user_id, roots)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
     if p.is_dir():
         return {"ok": False, "error": "cible existante = dossier", "path": str(p)}
+    parent_err = _guard(p.parent, user_id, roots)
+    if parent_err:
+        return {"ok": False, "error": parent_err, "path": str(p)}
     content = str(content or "")
     if content:
         content = content.rstrip("\n") + "\n"
@@ -87,8 +356,14 @@ def create_file(
         truncated = True
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if append else "w"
-        with open(p, mode, encoding="utf-8") as f:
+    except OSError as e:
+        return {"ok": False, "error": f"écriture échouée : {e}", "path": str(p)}
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else 0)
+    err, fd = _open_checked(p, flags, user_id, roots, truncate=not append)
+    if err or fd is None:
+        return {"ok": False, "error": err or "écriture refusée", "path": str(p)}
+    try:
+        with os.fdopen(fd, "a" if append else "w", encoding="utf-8") as f:
             f.write(content)
     except OSError as e:
         return {"ok": False, "error": f"écriture échouée : {e}", "path": str(p)}
@@ -103,22 +378,85 @@ def create_file(
     }
 
 
+def write_checked(user_id: str, path: Path, content: str) -> str | None:
+    """Écrit `content` tel quel. None si ok, sinon le motif de refus."""
+    try:
+        roots = _allowed_roots(user_id)
+        err = _guard(path, user_id, roots)
+    except (OSError, ValueError):
+        return "chemin invalide"
+    if err:
+        return err
+    if path.is_dir():
+        return "cible existante = dossier"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"écriture échouée : {exc}"
+    flags = os.O_WRONLY | os.O_CREAT
+    open_err, fd = _open_checked(path, flags, user_id, roots, truncate=True)
+    if open_err or fd is None:
+        return open_err or "écriture refusée"
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+    except OSError as exc:
+        return f"écriture échouée : {exc}"
+    return None
+
+
+def read_checked(user_id: str, path: Path) -> tuple[str | None, str | None]:
+    """(texte, None) ou (None, erreur). Fichier absent → ('', None) si le chemin est autorisé."""
+    try:
+        err = _guard(path, user_id)
+    except (OSError, ValueError):
+        return None, "chemin invalide"
+    if err:
+        return None, err
+    if path.is_symlink():
+        return None, "lien symbolique refusé"
+    if not path.exists():
+        return "", None
+    if path.is_dir():
+        return None, "cible = dossier"
+    open_err, fd = _open_checked(path, os.O_RDONLY, user_id)
+    if open_err or fd is None:
+        return None, open_err or "lecture refusée"
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read(), None
+    except OSError as exc:
+        return None, f"lecture échouée : {exc}"
+
+
 def read_local_file(
     user_id: str,
     path: str,
     max_chars: int = 0,
 ) -> dict[str, Any]:
     """Fichier texte → { ok, path, name, chars, data: [{path, name, text}] }."""
-    p = _resolve(path, user_id=user_id)
-    err = _guard(p)
+    if path and "\x00" in path:
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    try:
+        roots = _allowed_roots(user_id)
+        p = _resolve(path, user_id=user_id)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    err = _guard(p, user_id, roots)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
+    if p.is_symlink():
+        return {"ok": False, "error": "lien symbolique refusé", "path": str(p)}
     if not p.exists():
         return {"ok": False, "error": "fichier introuvable", "path": str(p)}
     if p.is_dir():
         return {"ok": False, "error": "cible = dossier (utilise list_files)", "path": str(p)}
+    err, fd = _open_checked(p, os.O_RDONLY, user_id, roots)
+    if err or fd is None:
+        return {"ok": False, "error": err or "lecture refusée", "path": str(p)}
     try:
-        raw = p.read_text(encoding="utf-8", errors="replace")
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
     except OSError as e:
         return {"ok": False, "error": f"lecture échouée : {e}", "path": str(p)}
     cap = max_chars or _max_read_chars()
@@ -140,8 +478,14 @@ def list_files(
     limit: int = 50,
 ) -> dict[str, Any]:
     """Liste le contenu d'un dossier → data = [{name, path, kind, size, mtime}]."""
-    p = _resolve(path, user_id=user_id)
-    err = _guard(p)
+    if path and "\x00" in path:
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    try:
+        roots = _allowed_roots(user_id)
+        p = _resolve(path, user_id=user_id)
+    except (OSError, ValueError):
+        return {"ok": False, "error": "chemin invalide", "path": path}
+    err = _guard(p, user_id, roots)
     if err:
         return {"ok": False, "error": err, "path": str(p)}
     if not p.exists():
@@ -152,6 +496,8 @@ def list_files(
         lim = max(1, min(int(limit or 50), _LIST_LIMIT_MAX))
         entries = []
         for child in p.iterdir():
+            if child.is_symlink() or _guard(child, user_id, roots):
+                continue
             st = child.stat()
             entries.append(
                 {
@@ -243,7 +589,8 @@ def list_project_tree(
                 "error": "aucun projet code actif — définis un root_path",
                 "data": [],
             }
-    err = _guard(root)
+    roots = _allowed_roots(user_id)
+    err = _guard(root, user_id, roots)
     if err:
         return {"ok": False, "error": err, "path": str(root), "data": []}
     if not root.is_dir():
@@ -265,6 +612,8 @@ def list_project_tree(
                 return
             name = child.name
             if name in _TREE_SKIP or name.startswith(".git"):
+                continue
+            if child.is_symlink() or _guard(child, user_id, roots):
                 continue
             if child.is_file() and child.suffix.casefold() in _TREE_SKIP_EXT:
                 continue
