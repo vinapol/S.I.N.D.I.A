@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  formatTrackerError,
+  classifyCameraError,
+  requestUserCamera,
+} from "../../lib/cameraAccess";
+import {
   useHandTracker,
   type HandTrackerStatus,
 } from "../../lib/handTracking/useHandTracker";
@@ -34,31 +37,6 @@ type Props = {
   onToggle: (next: boolean) => void;
   onFrame?: (frame: GestureFrame) => void;
 };
-
-async function requestCamera(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new DOMException("Webcam non supportée", "NotSupportedError");
-  }
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      video: true,
-      audio: false,
-    });
-  } catch (first) {
-    try {
-      return await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
-    } catch {
-      throw first;
-    }
-  }
-}
 
 function drawLandmarks(
   canvas: HTMLCanvasElement,
@@ -103,6 +81,9 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
   const streamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [camError, setCamError] = useState<string | null>(null);
+  const [accessStatus, setAccessStatus] = useState<HandTrackerStatus | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
 
   const releaseStream = useCallback(() => {
@@ -117,32 +98,25 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
     if (enabled) {
       releaseStream();
       setCamError(null);
+      setAccessStatus(null);
       onToggle(false);
       return;
     }
 
     setBusy(true);
     setCamError(null);
+    setAccessStatus(null);
     try {
-      const s = await requestCamera();
+      const s = await requestUserCamera();
       streamRef.current = s;
       setStream(s);
       onToggle(true);
     } catch (e) {
       releaseStream();
       onToggle(false);
-      const name = e instanceof DOMException ? e.name : "";
-      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-        setCamError(
-          "Caméra refusée — dans le navigateur : cadenas → Caméra → Autoriser, puis réessaie. Sous Tauri : relance make desktop (fix WebKit).",
-        );
-      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-        setCamError("Aucune webcam détectée.");
-      } else if (name === "NotSupportedError" || name === "SecurityError") {
-        setCamError("Webcam indisponible (HTTPS ou localhost requis).");
-      } else {
-        setCamError(formatTrackerError(e));
-      }
+      const failure = classifyCameraError(e);
+      setAccessStatus(failure.status);
+      setCamError(failure.message);
     } finally {
       setBusy(false);
     }
@@ -162,7 +136,8 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
     drawLandmarks(canvas, video, landmarks);
   }, [landmarks, enabled, gesture.hands]);
 
-  const hint = camError ?? error ?? STATUS_HINT[status] ?? null;
+  const shown: HandTrackerStatus = accessStatus ?? status;
+  const hint = camError ?? error ?? STATUS_HINT[shown] ?? null;
 
   return (
     <div className="hco">
@@ -182,7 +157,9 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
       </button>
 
       {hint && !enabled ? (
-        <p className="hco-banner-error">{hint}</p>
+        <p className="hco-banner-error" role="alert" data-status={shown}>
+          {hint}
+        </p>
       ) : null}
 
       <div className={`hco-panel${enabled ? "" : " hco-panel--hidden"}`}>
@@ -201,13 +178,15 @@ export function HandCameraOverlay({ enabled, onToggle, onFrame }: Props) {
             className={`hco-mode hco-mode--${gesture.mode}`}
             data-present={gesture.present ? "1" : "0"}
           >
-            {status === "starting"
+            {shown === "starting"
               ? "Chargement…"
-              : status === "error"
-                ? "Erreur tracking"
-                : gesture.present
+              : shown === "denied"
+                ? "Permission caméra refusée"
+                : shown === "error"
+                  ? "Erreur tracking"
+                  : gesture.present
                   ? `${MODE_LABEL[gesture.mode]} · ${gesture.hands} main${gesture.hands > 1 ? "s" : ""}`
-                  : status === "running"
+                  : shown === "running"
                     ? "Montre une main (paume face caméra)"
                     : "Pas de main"}
           </span>

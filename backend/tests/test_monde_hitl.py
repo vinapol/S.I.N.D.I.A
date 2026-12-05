@@ -125,3 +125,77 @@ def test_accept_blocks_when_live_graph_would_contradict(monkeypatch):
     assert refused["ok"] is False and refused["refused"] is True
     assert calls == []
     assert list_proposals("ada")["count"] == 1
+
+
+def test_prediction_is_stored_in_memory_fallback():
+    from world.monde_hitl import _fetch, set_queue_backend
+
+    set_queue_backend("memory")
+    monde = assemble(graph={"subsets": {("humain", "mortel")}})
+    action = Action("classer", add=(Atom("symbolic", "in", ("platon", "humain")),))
+    queued = submit_action("pred-u", action, monde)
+    assert queued["store"] == "memory"
+    pred = queued["proposal"]["prediction"]
+    assert pred["expected_add"][0]["args"] == ["platon", "humain"]
+    assert ["platon", "mortel"] in [a["args"] for a in pred["expected_derived"]]
+    assert _fetch(queued["proposal"]["id"])["prediction"] == pred
+    listed = list_proposals("pred-u")["data"][0]
+    assert listed["prediction"] == pred
+    assert "Je m'attends à" in listed["summary"]
+
+
+def test_postgres_error_falls_back_to_memory_with_prediction(monkeypatch):
+    import world.monde_hitl as hitl
+
+    hitl.set_queue_backend("auto")
+
+    def boom():
+        raise RuntimeError("pas de Postgres")
+
+    monkeypatch.setattr(hitl, "_pg_conn", boom)
+    action = Action("classer", add=(Atom("symbolic", "subset", ("humain", "mortel")),))
+    queued = submit_action("pred-fb", action, assemble())
+    assert queued["store"] == "memory"
+    assert hitl._fetch(queued["proposal"]["id"])["prediction"]["basis"] == "prior"
+    hitl.set_queue_backend("memory")
+
+
+def test_insert_writes_prediction_column(monkeypatch):
+    import json
+
+    import world.monde_hitl as hitl
+
+    seen = {}
+
+    class Conn:
+        def execute(self, sql, params=None):
+            seen["sql"], seen["params"] = sql, params
+            return self
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    hitl.set_queue_backend("auto")
+    monkeypatch.setattr(hitl, "_pg_conn", lambda: Conn())
+    action = Action("classer", add=(Atom("symbolic", "subset", ("humain", "mortel")),))
+    queued = submit_action("pred-sql", action, assemble())
+    hitl.set_queue_backend("memory")
+    assert queued["store"] == "postgres"
+    cols = hitl._COLS
+    assert "prediction = EXCLUDED.prediction" in seen["sql"]
+    assert len(seen["params"]) == len(cols)
+    stored = json.loads(seen["params"][cols.index("prediction")])
+    assert stored["action"] == "classer"
+
+
+def test_row_without_prediction_reads_as_none():
+    from world.monde_hitl import _row_to_entry
+
+    row = {"id": "x", "user_id": "u", "statut": "pending", "name": "n", "created_at": "t"}
+    assert _row_to_entry(row)["prediction"] is None
