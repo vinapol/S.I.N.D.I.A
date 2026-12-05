@@ -45,6 +45,10 @@ def fill_relations(
     if not extracted.get("ok"):
         return extracted
 
+    from core.system_relations import filter_extracted_relations
+
+    extracted = filter_extracted_relations(extracted)
+
     if pages_meta and pages_meta[0].get("url"):
         source_tag = f"web:{pages_meta[0]['url']}"
     elif search_meta and search_meta.get("query"):
@@ -65,6 +69,8 @@ def fill_relations(
             "pairs": extracted["pairs"],
             "decls": extracted["decls"],
         },
+        "dropped_system_pairs": extracted.get("dropped_system_pairs") or [],
+        "dropped_system_decls": extracted.get("dropped_system_decls") or [],
         "stored": stored,
         "data": stored.get("items", []),
     }
@@ -91,11 +97,13 @@ def _persist(user_id: str, extracted: dict, source: str = "web") -> dict:
             s = (row.get("set_name") or "").strip()
             if e and s:
                 candidates_to_insert.append({"kind": "instance", "gauche": e, "rel": "", "droite": s})
+        from core.system_relations import is_system_relation
+
         for row in extracted.get("pairs") or []:
             l = (row.get("left_el") or "").strip()
             r = (row.get("rel_name") or "").strip()
             rt = (row.get("right_el") or "").strip()
-            if l and r and rt:
+            if l and r and rt and not is_system_relation(r):
                 candidates_to_insert.append({"kind": "pair", "gauche": l, "rel": r, "droite": rt})
 
         for cand in candidates_to_insert:

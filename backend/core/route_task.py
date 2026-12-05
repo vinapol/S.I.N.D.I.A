@@ -1,8 +1,9 @@
 """Routage déterministe intent → tool.
 
-Source de vérité runtime : graphe de relations ``(intent)-[:PAIR route_vers]->(outil)``.
-``ROUTE`` dans ``core.sets`` sert au seed du graphe et de fallback si le graphe
-est vide / injoignable (sauf ``INTENT_GRAPH_ROUTE_STRICT=1``).
+Le graphe ``route_vers`` vit sous un scope système immuable ; ``ROUTE`` dans
+``core.sets`` est la liste blanche (outil autorisé par intent) et le fallback
+si le graphe est vide / hors whitelist / injoignable
+(sauf ``INTENT_GRAPH_ROUTE_STRICT=1``).
 """
 
 from __future__ import annotations

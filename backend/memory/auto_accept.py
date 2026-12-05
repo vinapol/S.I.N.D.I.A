@@ -33,6 +33,13 @@ _GENERALIZE_RE = re.compile(r"^consolidation:generalize:(\d+)$")
 AST_PAIR_RELS = frozenset({"definit_fonction", "definit_methode", "importe"})
 
 
+def is_system_rel_blocked(rel: str | None) -> bool:
+    """Relations système (route_vers, execute_via, déclencheurs…) : jamais d'auto-accept."""
+    from core.system_relations import is_system_relation
+
+    return is_system_relation(rel)
+
+
 def is_veille_blocked(source: str | None, tags: list | None = None) -> bool:
     """Candidates veille marché : jamais d'auto-accept (HITL obligatoire)."""
     s = (source or "").casefold()
@@ -53,6 +60,7 @@ def status() -> dict[str, Any]:
         "causal_transition_min_occ": CAUSAL_TRANSITION_MIN_OCC,
         "causal_transition_min_taux": CAUSAL_TRANSITION_MIN_TAUX,
         "blocked_ast_rels": sorted(AST_PAIR_RELS),
+        "blocked_system_rels": True,
         "veille_auto_blocked": True,
     }
 
@@ -101,6 +109,8 @@ def eligible_relation(cand: dict, *, source_confiance: float | None = None) -> b
         return False
     rel = (cand.get("rel") or "").strip().casefold()
     if rel in AST_PAIR_RELS:
+        return False
+    if is_system_rel_blocked(cand.get("rel") or rel):
         return False
     support = int(cand.get("support") or 1)
     support = max(support, support_from_source(cand.get("source"), support))
@@ -191,8 +201,15 @@ def try_auto_accept_relation(user_id: str, candidate_id: str) -> dict[str, Any]:
         }
         if (probe["rel"] or "").strip().casefold() in AST_PAIR_RELS:
             return {"ok": True, "accepted": False, "reason": "ast_noise"}
+        if is_system_rel_blocked(probe.get("rel")):
+            return {"ok": True, "accepted": False, "reason": "system_relation"}
         if not eligible_relation(probe, source_confiance=conf):
-            reason = "veille_hitl" if is_veille_blocked(probe.get("source"), fact_tags) else "thresholds"
+            if is_veille_blocked(probe.get("source"), fact_tags):
+                reason = "veille_hitl"
+            elif is_system_rel_blocked(probe.get("rel")):
+                reason = "system_relation"
+            else:
+                reason = "thresholds"
             return {
                 "ok": True,
                 "accepted": False,

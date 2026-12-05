@@ -97,7 +97,7 @@ def seed_workflow_taxonomy(user_id: str | None = None) -> dict[str, Any]:
         (REL_NEXT, SET_ETAPE, SET_ETAPE),
         (REL_EXECUTE, SET_ETAPE, "outil"),
     ):
-        r = add_relation_decl(uid, rel, dom, cod)
+        r = add_relation_decl(uid, rel, dom, cod, allow_system=True)
         if r.get("ok"):
             written += 1
         else:
@@ -269,13 +269,15 @@ def _seed_workflow_in_graph(user_id: str, row: dict[str, Any]) -> dict[str, Any]
             (REL_HAS_STEP, wf, sid),
             (REL_EXECUTE, sid, tool_el),
         ):
-            rp = add_pair(user_id, rel, a, b)
+            rp = add_pair(user_id, rel, a, b, allow_system=True)
             if rp.get("ok"):
                 n += 1
             else:
                 errors.append(f"pair {rel}: {rp.get('error')}")
         if prev_step:
-            rp = add_pair(user_id, REL_NEXT, prev_step, sid)
+            rp = add_pair(
+                user_id, REL_NEXT, prev_step, sid, allow_system=True
+            )
             if rp.get("ok"):
                 n += 1
         prev_step = sid

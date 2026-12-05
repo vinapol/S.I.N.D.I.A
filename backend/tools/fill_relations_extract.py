@@ -40,12 +40,24 @@ def extract_relations_json(text: str) -> dict:
 
     if not isinstance(data, dict):
         return {"ok": False, "error": "JSON invalide", "raw": raw[:500]}
+    from core.system_relations import filter_extracted_relations
+
+    filtered = filter_extracted_relations(
+        {
+            "subsets": list(data.get("subsets") or [])[:12],
+            "instances": list(data.get("instances") or [])[:12],
+            "pairs": list(data.get("pairs") or [])[:12],
+            "decls": list(data.get("decls") or [])[:12],
+        }
+    )
     return {
         "ok": True,
-        "subsets": list(data.get("subsets") or [])[:12],
-        "instances": list(data.get("instances") or [])[:12],
-        "pairs": list(data.get("pairs") or [])[:12],
-        "decls": list(data.get("decls") or [])[:12],
+        "subsets": filtered["subsets"],
+        "instances": filtered["instances"],
+        "pairs": filtered["pairs"],
+        "decls": filtered["decls"],
+        "dropped_system_pairs": filtered.get("dropped_system_pairs") or [],
+        "dropped_system_decls": filtered.get("dropped_system_decls") or [],
     }
 
 
