@@ -20,7 +20,11 @@ Deux tools SINDIA exposent le tout :
 
 Transports : stdio (commande locale) ou HTTP streamable (`url` + `headers` optionnels).
 Un process / session MCP par appel : simple, sans état caché.
-Les headers peuvent référencer l'env : ``${GITHUB_MCP_PAT}`` ou ``${env:GITHUB_MCP_PAT}``.
+Les headers d'un serveur déclaré dans le fichier peuvent référencer une
+variable d'env allowlistée pour un hôte précis, par exemple
+``${GITHUB_MCP_PAT}`` vers ``api.githubcopilot.com``. Une config écrite par
+l'API (``trust_env: false``) n'est jamais expansée : les secrets du
+processus ne partent pas vers une URL fournie par le client.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 CONFIG_FILE = Path(__file__).parent.parent / "mcp_servers.json"
 DEFAULT_TIMEOUT = float(os.getenv("MCP_TIMEOUT", "60"))
@@ -57,12 +62,27 @@ def _write_config(cfg: dict[str, Any]) -> None:
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
+# ${VAR} n'est résolu que pour ces hôtes, et seulement pour ces noms.
+# Tout autre endpoint reçoit le placeholder tel quel (pas la valeur d'env).
+_HEADER_ENV_ALLOW: dict[str, frozenset[str]] = {
+    "api.githubcopilot.com": frozenset({"GITHUB_MCP_PAT", "GITHUB_TOKEN"}),
+    "api.github.com": frozenset({"GITHUB_MCP_PAT", "GITHUB_TOKEN"}),
+}
 
-def _expand_env(value: str) -> str:
-    """Remplace ${VAR} / ${env:VAR} par os.environ."""
+
+def _allowed_header_env(url: str) -> frozenset[str]:
+    host = (urlparse(url or "").hostname or "").lower().rstrip(".")
+    return _HEADER_ENV_ALLOW.get(host, frozenset())
+
+
+def _expand_header_value(value: str, *, allowed: frozenset[str]) -> str:
+    """Remplace ${VAR} seulement si le nom est allowlisté pour cet hôte."""
 
     def repl(m: re.Match[str]) -> str:
-        return os.environ.get(m.group(1), "")
+        name = m.group(1)
+        if name not in allowed:
+            return m.group(0)
+        return os.environ.get(name, "")
 
     return _ENV_REF_RE.sub(repl, value)
 
@@ -71,11 +91,15 @@ def _resolve_headers(cfg: dict) -> dict[str, str]:
     raw = cfg.get("headers") or {}
     if not isinstance(raw, dict):
         return {}
+    # Absent = fichier local (confiance limitée à l'allowlist).
+    # False = config reçue par l'API : aucune lecture de l'environnement.
+    trust_env = cfg.get("trust_env", True) is not False
+    allowed = _allowed_header_env(str(cfg.get("url") or "")) if trust_env else frozenset()
     out: dict[str, str] = {}
     for k, v in raw.items():
         if not k or v is None:
             continue
-        out[str(k)] = _expand_env(str(v))
+        out[str(k)] = _expand_header_value(str(v), allowed=allowed)
     return out
 
 
@@ -117,6 +141,8 @@ def mcp_save(
         if not url.startswith(("http://", "https://")):
             return {"ok": False, "error": "« url » doit commencer par http:// ou https://"}
         scfg["url"] = url
+        # Jamais d'expansion d'env pour une config écrite par le code / l'API.
+        scfg["trust_env"] = False
         if headers:
             scfg["headers"] = {str(k): str(v) for k, v in headers.items() if str(k)}
     else:
