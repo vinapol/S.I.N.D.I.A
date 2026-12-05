@@ -8,7 +8,7 @@ from api._deps import *  # noqa: F403
 
 
 def tools_run_python(body: RunPythonBody):
-    """Console / exécuteur Python sandboxé (whitelist stdlib)."""
+    """Console Python. L'exécution sur l'hôte est désactivée."""
     from tools.run_python import run_python
 
     return run_python(

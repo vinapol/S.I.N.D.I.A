@@ -1,8 +1,9 @@
-"""Exécuteur Python sandbox pour le chat SINDIA.
+"""Exécuteur Python du chat SINDIA.
 
-Réutilise la whitelist d'`exploration.code_runner`, ajoute un garde-fou
-anti-APIs dangereuses, timeout et limite de taille. Pas d'accès réseau /
-FS / subprocess. Sortie = stdout (+ stderr si échec).
+L'exécution sur l'hôte est désactivée. Une liste noire (regex ou AST) ne
+suffit pas : les contournements (`import` après `;`, `random._os`,
+`getattr` reconstruit) lancent du code avec les droits du backend.
+Aucun snippet n'est passé à `python -c`.
 """
 
 from __future__ import annotations
@@ -10,16 +11,12 @@ from __future__ import annotations
 import ast
 import os
 import re
-import subprocess
-import sys
-import time
 from typing import Any
 
 from exploration.code_runner import _ALLOWED_IMPORTS_BASE, _check_imports
 from core.identity import DEFAULT_USER_ID
 
 _MAX_CHARS = int(os.getenv("PYTHON_EXEC_MAX_CHARS") or "8000")
-_TIMEOUT = float(os.getenv("PYTHON_EXEC_TIMEOUT_S") or "5")
 
 _FENCE_RE = re.compile(
     r"```(?:python|py)?\s*\n(.*?)```",
@@ -184,61 +181,19 @@ def run_python(
             "code": src[:500],
         }
 
-    timeout = float(timeout_s if timeout_s is not None else _TIMEOUT)
-    timeout = max(0.5, min(timeout, 15.0))
-
-    # -I : ignore user site ; environnement minimal
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "PYTHONPATH": "",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "HOME": "/tmp",
-        "LANG": "C.UTF-8",
+    # Le code a passé les filtres statiques : on ne l'exécute quand même pas.
+    # timeout_s est ignoré tant qu'il n'y a pas d'isolat réel (conteneur / WASM).
+    del timeout_s
+    return {
+        "ok": False,
+        "verdict": "disabled",
+        "error": (
+            "Exécution Python arbitraire désactivée : une liste noire ne "
+            "peut pas isoler le processus hôte. Aucun code n'est lancé."
+        ),
+        "stdout": "",
+        "stderr": "",
+        "code": src[:500],
+        "path": used_path,
+        "user_id": uid,
     }
-    start = time.monotonic()
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", src],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            cwd="/tmp",
-        )
-        duration_ms = round((time.monotonic() - start) * 1000.0, 1)
-        stdout = (proc.stdout or "")[:4000]
-        stderr = (proc.stderr or "")[:4000]
-        ok = proc.returncode == 0
-        return {
-            "ok": ok,
-            "verdict": "passed" if ok else "failed",
-            "stdout": stdout,
-            "stderr": stderr,
-            "returncode": proc.returncode,
-            "duration_ms": duration_ms,
-            "code": src[:500],
-            "path": used_path,
-            "user_id": uid,
-            "data": [{"stdout": stdout, "stderr": stderr}] if stdout or stderr else [],
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "ok": False,
-            "verdict": "timeout",
-            "error": f"Délai dépassé ({timeout} s)",
-            "stdout": "",
-            "stderr": f"timeout {timeout}s",
-            "duration_ms": round((time.monotonic() - start) * 1000.0, 1),
-            "code": src[:500],
-            "path": used_path,
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "verdict": "failed",
-            "error": str(exc),
-            "stdout": "",
-            "stderr": str(exc),
-            "code": src[:500],
-            "path": used_path,
-        }
