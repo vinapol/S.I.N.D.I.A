@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlencode
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from python_multipart.multipart import MultipartParser, parse_options_header
+from starlette.concurrency import run_in_threadpool
 
 from core.identity import DEFAULT_USER_ID
 
@@ -146,10 +147,15 @@ def _rewrite_json(body: bytes, user_id: str) -> bytes:
         data = json.loads(body)
     except json.JSONDecodeError:
         return body
+    except RecursionError as exc:
+        raise BodyRejected(400, "JSON trop profond") from exc
     if not isinstance(data, dict):
         return body
     data["user_id"] = user_id
-    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+    try:
+        return json.dumps(data, ensure_ascii=False).encode("utf-8")
+    except RecursionError as exc:
+        raise BodyRejected(400, "JSON trop profond") from exc
 
 
 def _rewrite_multipart(body: bytes, content_type: str, user_id: str) -> tuple[bytes, str]:
@@ -291,7 +297,8 @@ def _bind_endpoint(endpoint: Callable[..., Any]) -> Callable[..., Any]:
             _force_parsed_user(kwargs, uid, signature)
         if is_async:
             return await endpoint(*args, **kwargs)
-        return endpoint(*args, **kwargs)
+        # Un handler sync (LLM, DB) ne doit pas bloquer la boucle.
+        return await run_in_threadpool(endpoint, *args, **kwargs)
 
     wrapped._sindia_user_bound = True  # type: ignore[attr-defined]
     return wrapped

@@ -96,15 +96,16 @@ async def _read_limited(request: Request, limit: int) -> bytes | None:
     return b"".join(chunks)
 
 
-def _replay(body: bytes) -> Receive:
+def _replay(body: bytes, original: Receive) -> Receive:
+    """Rejoue le corps, puis rend la main au canal d'origine (disconnect inclus)."""
     sent = False
 
     async def receive() -> Message:
         nonlocal sent
-        if sent:
-            return {"type": "http.request", "body": b"", "more_body": False}
-        sent = True
-        return {"type": "http.request", "body": body, "more_body": False}
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await original()
 
     return receive
 
@@ -171,7 +172,7 @@ class AuthMiddleware:
                     _set_header(scope, "content-type", new_type)
                 if new_body != body or new_type:
                     _set_header(scope, "content-length", str(len(new_body)))
-                receive = _replay(new_body)
+                receive = _replay(new_body, request.receive)
 
             await self.app(scope, receive, send)
         finally:

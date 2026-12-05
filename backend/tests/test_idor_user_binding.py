@@ -423,3 +423,78 @@ def test_body_over_limit_is_rejected(token: str, monkeypatch: pytest.MonkeyPatch
         },
     )
     assert response.status_code == 413
+
+
+def test_replay_then_delegates_to_original_receive():
+    import asyncio
+
+    from auth.middleware import _replay
+
+    async def original():
+        return {"type": "http.disconnect"}
+
+    async def run():
+        receive = _replay(b"abc", original)
+        first = await receive()
+        assert first["type"] == "http.request"
+        assert first["body"] == b"abc"
+        assert first["more_body"] is False
+        second = await receive()
+        assert second["type"] == "http.disconnect"
+
+    asyncio.run(run())
+
+
+def test_sync_handlers_run_concurrently(token: str):
+    """Deux handlers sync lents doivent se chevaucher, pas s'enchaîner."""
+    import asyncio
+    import threading
+
+    import httpx
+
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+    gate = threading.Barrier(2, timeout=1)
+
+    @app.get("/slow")
+    def slow(user_id: str = "default"):
+        gate.wait()
+        return {"user_id": user_id}
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        headers = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await asyncio.gather(
+                client.get("/slow", headers=headers),
+                client.get("/slow", headers=headers),
+            )
+
+    first, second = asyncio.run(run())
+    assert first.status_code == 200 and second.status_code == 200, (
+        first.text,
+        second.text,
+    )
+    assert first.json()["user_id"] == "attacker"
+    assert second.json()["user_id"] == "attacker"
+
+
+def test_deeply_nested_json_is_rejected(token: str):
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/memory/facts")
+    def create(body: _Fact):
+        return {"user_id": body.user_id}
+
+    nested = b'{"a":' * 10000 + b"1" + b"}" * 10000
+    response = TestClient(app).post(
+        "/memory/facts",
+        content=nested,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 400
+    assert "profond" in response.text
