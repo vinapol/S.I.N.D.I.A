@@ -119,6 +119,13 @@ router.add_api_route(
     name='perception_vision_track_reanalyze',
 )
 
+from api.handlers.perception.perception_vision_stream import perception_vision_stream as _perception_vision_stream
+router.add_websocket_route(
+    '/perception/vision/stream',
+    _perception_vision_stream,
+    name='perception_vision_stream',
+)
+
 from api.handlers.perception.perception_alert_ack import perception_alert_ack as _perception_alert_ack
 router.add_api_route(
     '/perception/alerts/{alert_id}/ack',

@@ -107,6 +107,125 @@ def test_analyze_ollama_json(tmp_path, monkeypatch):
     assert out["spatial"]
 
 
+def test_analyze_reuses_track_objet_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(vision, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setattr(vision, "STATE_PATH", tmp_path / "vision_state.json")
+    monkeypatch.setattr(vision, "VISION_BACKEND", "stub")
+    vision.upsert_track(
+        "moise",
+        "trk-photo-1",
+        label="livre",
+        score=0.8,
+        objet_id="objet_keepme",
+    )
+    obs = vision.observe(
+        "moise",
+        b"\xff\xd8fakejpeg",
+        filename="photo-tasse.jpg",
+        track_id="trk-photo-1",
+    )
+    out = vision.analyze_image("moise", obs_id=obs["obs_id"], propose=False)
+    assert out["objet_id"] == "objet_keepme"
+    obs2 = vision.observe(
+        "moise",
+        b"\xff\xd8fakejpeg",
+        filename="photo-tasse.jpg",
+        track_id="trk-photo-1",
+    )
+    out2 = vision.analyze_image("moise", obs_id=obs2["obs_id"], propose=False)
+    assert out2["objet_id"] == "objet_keepme"
+    assert out["objet_id"] != f"objet_{obs['obs_id'][:8]}"
+
+
+def test_analyze_stable_objet_id_from_track(tmp_path, monkeypatch):
+    monkeypatch.setattr(vision, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setattr(vision, "STATE_PATH", tmp_path / "vision_state.json")
+    monkeypatch.setattr(vision, "VISION_BACKEND", "stub")
+    obs = vision.observe(
+        "moise",
+        b"\xff\xd8fakejpeg",
+        filename="photo-verre.jpg",
+        track_id="trk-same",
+    )
+    out = vision.analyze_image("moise", obs_id=obs["obs_id"], propose=False)
+    obs2 = vision.observe(
+        "moise",
+        b"\xff\xd8fakejpeg",
+        filename="photo-verre.jpg",
+        track_id="trk-same",
+    )
+    out2 = vision.analyze_image("moise", obs_id=obs2["obs_id"], propose=False)
+    assert out["objet_id"] == out2["objet_id"]
+    assert out["objet_id"].startswith("objet_")
+    assert obs["obs_id"][:8] not in out["objet_id"]
+
+
+def test_ollama_bare_bbox_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(vision, "MEDIA_ROOT", tmp_path)
+    monkeypatch.setattr(vision, "STATE_PATH", tmp_path / "vision_state.json")
+    monkeypatch.setattr(vision, "VISION_BACKEND", "ollama")
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"response": "[0.10, 0.20, 0.50, 0.70]"}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, *a, **k):
+            return FakeResp()
+
+    monkeypatch.setattr("httpx.Client", FakeClient)
+    obs = vision.observe("moise", b"\xff\xd8fakejpeg", filename="capture.jpg")
+    out = vision.analyze_image("moise", obs_id=obs["obs_id"], propose=False)
+    assert out["ok"] is True
+    assert out["mode"] == "ollama"
+    assert out["labels"][0]["label"] == "objet"
+    assert out["labels"][0]["box"] == [0.1, 0.2, 0.5, 0.7]
+
+
+def test_detect_frame_does_not_request_deepsort(monkeypatch):
+    seen: dict = {}
+
+    def fake_infer(*_a, **kw):
+        seen.update(kw)
+        return [], [], "stub", None
+
+    monkeypatch.setattr(vision, "_infer_labels", fake_infer)
+    vision.detect_frame("moise", b"\xff\xd8x", session_key="live-abc")
+    assert seen["use_deepsort"] is False
+    assert seen["session_key"] is None
+
+
+def test_deepsort_cache_evicts_oldest(monkeypatch):
+    monkeypatch.setattr(vision, "_DEEPSORT_MAX", 2)
+    vision._deepsort_trackers.clear()
+    try:
+        vision._bind_deepsort("a", "ta")
+        vision._bind_deepsort("b", "tb")
+        vision._bind_deepsort("c", "tc")
+        assert list(vision._deepsort_trackers) == ["b", "c"]
+    finally:
+        vision._deepsort_trackers.clear()
+
+
+def test_detect_frame_skips_invented_stub(monkeypatch):
+    monkeypatch.setattr(vision, "VISION_BACKEND", "stub")
+    out = vision.detect_frame("moise", b"\xff\xd8fakejpeg")
+    assert out["labels"] == []
+    assert out["mode"] == "stub"
+
+
 def test_canonicalize_aliases():
     assert vision._canonicalize_label("mug") == ("tasse", "vaisselle")
     assert vision._canonicalize_label("laptop")[0] == "ordinateur"
