@@ -238,6 +238,64 @@ def _isolate_web_search_runtime(monkeypatch):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _stub_auth_users_for_tokens(monkeypatch, request):
+    """H4 : ``verify_token`` lit auth_users. Hors Postgres (ou table vide),
+    les jetons de test resteraient invalides. Stub actif par défaut ; un test
+    peut le remplacer (compte inactif / inexistant).
+    """
+    monkeypatch.setattr(
+        "auth.users.get_user",
+        lambda uid: {
+            "user_id": uid,
+            "active": True,
+            "token_version": 1,
+            "display_name": uid,
+            "password_hash": "",
+        },
+    )
+    services = getattr(request.config, "_sindia_services", None) or {}
+    if not services.get("postgres", False):
+        # Révocation mémoire seule : la garde Postgres rendrait tout jeton
+        # « révoqué » (fail-closed is_revoked) et casserait les tests auth.
+        import time as _time
+
+        from auth.revoke import RevokeStoreError, clear_memory_for_tests
+        from auth import revoke as _revoke
+
+        clear_memory_for_tests()
+
+        def _revoke_mem(jti: str, expires_at: float) -> None:
+            raw = (jti or "").strip()
+            if not raw:
+                raise RevokeStoreError("jti manquant")
+            _revoke._CACHE[raw] = float(expires_at)
+
+        def _is_revoked_mem(jti: str) -> bool:
+            raw = (jti or "").strip()
+            if not raw:
+                return True
+            _revoke._purge_cache()
+            cached = _revoke._CACHE.get(raw)
+            return cached is not None and cached > _time.time()
+
+        monkeypatch.setattr("auth.revoke.revoke_jti", _revoke_mem)
+        monkeypatch.setattr("auth.revoke.is_revoked", _is_revoked_mem)
+    try:
+        from auth.revoke import clear_memory_for_tests
+
+        clear_memory_for_tests()
+    except Exception:
+        pass
+    yield
+    try:
+        from auth.revoke import clear_memory_for_tests
+
+        clear_memory_for_tests()
+    except Exception:
+        pass
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     _ITEM.set(item)
     item._sindia_offline_hits = []

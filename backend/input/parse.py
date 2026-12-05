@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from core.sets import INTENTS
+from core.sets import INTENTS, LLM_BLOCKED_INTENTS
 from input.models import get_llm_client
 from input.ollama_chat import ollama_chat
 from input.parse_guard import correct_intent, fast_path
@@ -234,6 +234,9 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
     payload["user_id"] = user_id
     # LLM renvoie parfois "quant_query" / tool name au lieu de QUANT_QUERY
     intent = _canonicalize_intent(intent)
+    # H2 : CONFIRM_MAIL (et assimilés) = fast_path / bouton seulement
+    if intent in LLM_BLOCKED_INTENTS:
+        intent = None
     if intent not in INTENTS:
         # 1) Rejouer le fast_path (intents inventés type list_objectives_and_hitl_plans)
         fp2 = fast_path(message)
@@ -246,10 +249,10 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 "payload": payload2,
                 "fast_path": True,
                 "parse_rescue": True,
-                "llm_intent": intent,
+                "llm_intent": data.get("intent"),
             }
         rescued, payload2 = correct_intent(message, "CHITCHAT", {})
-        if rescued != "CHITCHAT":
+        if rescued != "CHITCHAT" and rescued not in LLM_BLOCKED_INTENTS:
             payload2 = _normalize_payload(rescued, payload2)
             payload2["user_id"] = user_id
             return {
@@ -257,7 +260,7 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 "intent": rescued,
                 "payload": payload2,
                 "parse_rescue": True,
-                "llm_intent": intent,
+                "llm_intent": data.get("intent"),
             }
         # 2) Filet : jamais d'erreur brute sur un intent inventé → CHITCHAT
         from input.parse_guard import _nulled
@@ -269,10 +272,22 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
             "intent": "CHITCHAT",
             "payload": payload2,
             "parse_rescue": True,
-            "llm_intent": intent,
+            "llm_intent": data.get("intent"),
         }
 
     intent, payload = correct_intent(message, intent, payload)
+    if intent in LLM_BLOCKED_INTENTS:
+        from input.parse_guard import _nulled
+
+        payload2 = _nulled(content=message, text=message, query=None)
+        payload2["user_id"] = user_id
+        return {
+            "ok": True,
+            "intent": "CHITCHAT",
+            "payload": payload2,
+            "parse_rescue": True,
+            "llm_intent": data.get("intent"),
+        }
     payload = _normalize_payload(intent, payload)
     # REMEMBER : content = texte source strippé (pas de reformulation LLM)
     if intent == "REMEMBER":

@@ -28,6 +28,7 @@ class SessionCreate(BaseModel):
     project_id: str | None = None
 
 class SessionUpdate(BaseModel):
+    user_id: str = Field(default=DEFAULT_USER_ID)
     title: str | None = None
     project_id: str | None = None
     clear_project: bool = False

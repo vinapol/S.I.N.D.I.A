@@ -28,6 +28,18 @@ _SECRET = "test-only-hmac-secret"
 def _enable_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTH_SECRET", _SECRET)
     monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
+    monkeypatch.setattr(
+        "auth.users.get_user",
+        lambda uid: {
+            "user_id": uid,
+            "active": True,
+            "token_version": 1,
+            "display_name": uid,
+        },
+    )
+    from auth.revoke import clear_memory_for_tests
+
+    clear_memory_for_tests()
 
 
 def _routes() -> list[tuple[str, str]]:
@@ -53,7 +65,7 @@ def _fill(path: str) -> str:
 @pytest.fixture
 def token(monkeypatch: pytest.MonkeyPatch) -> str:
     _enable_auth(monkeypatch)
-    return issue_token("attacker")
+    return issue_token("attacker", token_version=1)
 
 
 def test_rewrite_query_replaces_and_injects():

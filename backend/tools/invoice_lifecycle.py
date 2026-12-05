@@ -311,8 +311,21 @@ def send_invoice(
                     plan.setdefault("to", dest)
                     plan.setdefault("media_uri", row.get("media_uri"))
                 return plan
-        except Exception:
-            pass
+            return {
+                "ok": False,
+                "sent": False,
+                "error": "HITL mail requis — envoi facture refusé",
+                "hitl_required": True,
+                "invoice_number": num,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "sent": False,
+                "error": f"HITL mail indisponible : {exc}",
+                "hitl_required": True,
+                "invoice_number": num,
+            }
 
     try:
         from tools.google_api import GOOGLE_INTEGRATIONS, _get_service

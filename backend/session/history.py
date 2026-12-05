@@ -14,7 +14,15 @@ Role = Literal["user", "assistant"]
 MAX_TURNS = int(os.getenv("CHAT_HISTORY_MAX_TURNS", "40"))
 
 
-def get_history(session_id: str) -> list[dict[str, Any]]:
+def get_history(
+    session_id: str,
+    *,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
+    if user_id is not None:
+        existing = store.get(session_id)
+        if existing is not None and str(existing.get("user_id") or "") != str(user_id):
+            raise store.SessionForbidden("conversation d'un autre utilisateur")
     return store.load(session_id)
 
 
@@ -62,6 +70,7 @@ def append_turn(
 def update_conversation(
     session_id: str,
     *,
+    user_id: str | None = None,
     title: str | None = None,
     project_id: str | None = None,
     clear_project: bool = False,
@@ -69,6 +78,7 @@ def update_conversation(
     try:
         row = store.update_meta(
             session_id,
+            user_id=user_id,
             title=title,
             project_id=project_id,
             clear_project=clear_project,
@@ -76,6 +86,8 @@ def update_conversation(
         if not row:
             return {"ok": False, "error": "conversation introuvable"}
         return {"ok": True, "data": row}
+    except store.SessionForbidden:
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -113,8 +125,11 @@ def strip_artifact_from_session(
 ) -> dict[str, Any]:
     """Supprime réellement un fence de l'historique (pas un simple masquage UI)."""
     try:
-        if not store.get(session_id):
+        existing = store.get(session_id)
+        if not existing:
             return {"ok": False, "error": "conversation introuvable"}
+        if str(existing.get("user_id") or "") != str(user_id):
+            return {"ok": False, "error": "accès refusé", "forbidden": True}
         turns = store.load(session_id)
         removed = 0
         new_turns: list[dict[str, Any]] = []
@@ -185,8 +200,11 @@ def patch_artifact_from_session(
 ) -> dict[str, Any]:
     """Met à jour le contenu d'un fence dans l'historique (édition Workspace)."""
     try:
-        if not store.get(session_id):
+        existing = store.get(session_id)
+        if not existing:
             return {"ok": False, "error": "conversation introuvable"}
+        if str(existing.get("user_id") or "") != str(user_id):
+            return {"ok": False, "error": "accès refusé", "forbidden": True}
         turns = store.load(session_id)
         patched = 0
         new_turns: list[dict[str, Any]] = []
@@ -216,12 +234,18 @@ def clear_history(session_id: str) -> None:
     store.delete(session_id)
 
 
-def delete_conversation(session_id: str) -> dict[str, Any]:
+def delete_conversation(
+    session_id: str,
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any]:
     try:
         if not store.get(session_id):
             return {"ok": False, "error": "conversation introuvable"}
-        store.delete(session_id)
+        store.delete(session_id, user_id=user_id)
         return {"ok": True, "id": session_id}
+    except store.SessionForbidden:
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -245,11 +269,17 @@ def list_conversations(
         return {"ok": False, "error": str(e)}
 
 
-def get_conversation(session_id: str) -> dict[str, Any]:
+def get_conversation(
+    session_id: str,
+    *,
+    user_id: str | None = None,
+) -> dict[str, Any]:
     try:
         row = store.get(session_id)
         if not row:
             return {"ok": False, "error": "conversation introuvable"}
+        if user_id is not None and str(row.get("user_id") or "") != str(user_id):
+            return {"ok": False, "error": "accès refusé", "forbidden": True}
         return {"ok": True, "data": row}
     except Exception as e:
         return {"ok": False, "error": str(e)}

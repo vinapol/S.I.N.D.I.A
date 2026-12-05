@@ -68,9 +68,10 @@ def send_invoice_tool(
     body: str | None = None,
     query: str | None = None,
     content: str | None = None,
-    hitl_bypass: bool = False,
     **extra,
 ) -> dict:
+    # Ne jamais propager hitl_bypass depuis un payload outil / LLM (H2).
+    extra.pop("hitl_bypass", None)
     return send_invoice(
         user_id,
         invoice_number=invoice_number,
@@ -79,7 +80,7 @@ def send_invoice_tool(
         body=body,
         query=query,
         content=content,
-        hitl_bypass=hitl_bypass,
+        hitl_bypass=False,
         **extra,
     )
 
