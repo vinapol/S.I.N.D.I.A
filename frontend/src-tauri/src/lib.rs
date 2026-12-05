@@ -4,7 +4,10 @@ use mesh_store::{
     delete_mesh, depth_capture_demo, desktop_status, import_mesh_file, list_meshes,
     read_mesh_bytes, start_photo_job, tick_photo_job, AppState, MeshMeta, PhotoJob,
 };
+use std::path::PathBuf;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::FilePath;
 
 #[tauri::command]
 fn sindia_desktop_status() -> serde_json::Value {
@@ -16,9 +19,37 @@ fn sindia_list_meshes() -> Result<Vec<MeshMeta>, String> {
     list_meshes()
 }
 
+fn dialog_path(picked: Option<FilePath>) -> Result<PathBuf, String> {
+    let Some(picked) = picked else {
+        return Err("annulé".into());
+    };
+    picked.into_path().map_err(|e| e.to_string())
+}
+
+fn safe_default_name(name: Option<String>) -> Option<String> {
+    let name = name?.trim().to_string();
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.contains("..")
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Le chemin vient du dialogue natif ouvert ici, jamais d'une chaîne JS.
 #[tauri::command]
-fn sindia_import_mesh(path: String) -> Result<MeshMeta, String> {
-    import_mesh_file(path, "import".into())
+fn sindia_import_mesh(app: tauri::AppHandle) -> Result<MeshMeta, String> {
+    let path = dialog_path(
+        app.dialog()
+            .file()
+            .add_filter("Mesh", &["obj", "stl", "ply"])
+            .set_title("Importer un mesh")
+            .blocking_pick_file(),
+    )?;
+    import_mesh_file(path.to_string_lossy().into_owned(), "import".into())
 }
 
 #[tauri::command]
@@ -33,10 +64,16 @@ fn sindia_depth_capture_demo(label: Option<String>) -> Result<MeshMeta, String> 
 
 #[tauri::command]
 fn sindia_photo_start(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    photos_dir: String,
 ) -> Result<PhotoJob, String> {
-    start_photo_job(&state, photos_dir)
+    let path = dialog_path(
+        app.dialog()
+            .file()
+            .set_title("Dossier de photos")
+            .blocking_pick_folder(),
+    )?;
+    start_photo_job(&state, path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -48,10 +85,21 @@ fn sindia_photo_tick(
 }
 
 #[tauri::command]
-fn sindia_export_mesh_copy(id: String, dest: String) -> Result<String, String> {
-    let meta = mesh_store::load_meta(&id)?;
-    std::fs::copy(&meta.path, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
+fn sindia_export_mesh_copy(
+    app: tauri::AppHandle,
+    id: String,
+    default_name: Option<String>,
+) -> Result<String, String> {
+    let mut dialog = app
+        .dialog()
+        .file()
+        .add_filter("STL", &["stl"])
+        .set_title("Exporter le mesh");
+    if let Some(name) = safe_default_name(default_name) {
+        dialog = dialog.set_file_name(name);
+    }
+    let dest = dialog_path(dialog.blocking_save_file())?;
+    mesh_store::export_mesh_copy(&id, &dest)
 }
 
 #[tauri::command]

@@ -4,7 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -45,6 +45,83 @@ pub fn sindia_root() -> PathBuf {
     dirs_home()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".sindia")
+}
+
+fn has_parent_dir(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Chemin choisi dans le dialogue natif : pas de `..`, puis canonicalize
+/// (les liens symboliques sont résolus avant toute lecture).
+pub fn resolve_user_file(raw: &str) -> Result<PathBuf, String> {
+    resolve_existing(raw, false)
+}
+
+pub fn resolve_user_dir(raw: &str) -> Result<PathBuf, String> {
+    resolve_existing(raw, true)
+}
+
+fn resolve_existing(raw: &str, want_dir: bool) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("chemin refusé".into());
+    }
+    let path = PathBuf::from(raw);
+    if has_parent_dir(&path) {
+        return Err("chemin refusé".into());
+    }
+    let canon = path.canonicalize().map_err(|e| format!("chemin refusé: {e}"))?;
+    if want_dir {
+        if !canon.is_dir() {
+            return Err("dossier invalide".into());
+        }
+    } else if !canon.is_file() {
+        return Err(format!("Fichier introuvable: {raw}"));
+    }
+    Ok(canon)
+}
+
+/// Fichier réel situé sous ~/.sindia. Un lien qui sort de l'arbre est refusé.
+pub fn resolve_inside_sindia(raw: &str) -> Result<PathBuf, String> {
+    let canon = resolve_user_file(raw)?;
+    let root = sindia_root();
+    let _ = fs::create_dir_all(&root);
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("racine ~/.sindia illisible: {e}"))?;
+    if !canon.starts_with(&root) {
+        return Err("chemin hors de ~/.sindia".into());
+    }
+    Ok(canon)
+}
+
+/// Destination d'export issue du dialogue. Le fichier peut ne pas exister encore.
+/// Le dossier parent est canonicalisé pour qu'un lien ne fasse pas écrire ailleurs.
+pub fn resolve_dialog_dest(raw: &Path) -> Result<PathBuf, String> {
+    if raw.as_os_str().is_empty() || has_parent_dir(raw) {
+        return Err("chemin refusé".into());
+    }
+    if raw.exists() {
+        let canon = raw
+            .canonicalize()
+            .map_err(|e| format!("chemin refusé: {e}"))?;
+        if canon.is_dir() {
+            return Err("destination invalide".into());
+        }
+        return Ok(canon);
+    }
+    let name = raw.file_name().ok_or("chemin refusé")?;
+    if name == std::ffi::OsStr::new("..") || name == std::ffi::OsStr::new(".") {
+        return Err("chemin refusé".into());
+    }
+    let parent = raw.parent().filter(|p| !p.as_os_str().is_empty());
+    let parent = match parent {
+        Some(p) => p
+            .canonicalize()
+            .map_err(|e| format!("dossier de destination refusé: {e}"))?,
+        None => PathBuf::from("."),
+    };
+    Ok(parent.join(name))
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -166,10 +243,7 @@ pub fn list_meshes() -> Result<Vec<MeshMeta>, String> {
 }
 
 pub fn import_mesh_file(src: String, source: String) -> Result<MeshMeta, String> {
-    let src_path = PathBuf::from(&src);
-    if !src_path.is_file() {
-        return Err(format!("Fichier introuvable: {src}"));
-    }
+    let src_path = resolve_user_file(&src)?;
     let ext = src_path
         .extension()
         .and_then(|e| e.to_str())
@@ -206,7 +280,16 @@ fn write_meta(meta: &MeshMeta) -> Result<(), String> {
 
 pub fn read_mesh_bytes(id: String) -> Result<Vec<u8>, String> {
     let meta = load_meta(&id)?;
-    fs::read(&meta.path).map_err(|e| e.to_string())
+    let path = resolve_inside_sindia(&meta.path)?;
+    fs::read(&path).map_err(|e| e.to_string())
+}
+
+pub fn export_mesh_copy(id: &str, dest: &Path) -> Result<String, String> {
+    let meta = load_meta(id)?;
+    let src = resolve_inside_sindia(&meta.path)?;
+    let dest = resolve_dialog_dest(dest)?;
+    fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 pub fn load_meta(id: &str) -> Result<MeshMeta, String> {
@@ -265,8 +348,11 @@ pub fn load_meta(id: &str) -> Result<MeshMeta, String> {
 
 pub fn delete_mesh(id: String) -> Result<MeshMeta, String> {
     let meta = load_meta(&id)?;
-    let _ = fs::remove_file(&meta.path);
+    if let Ok(path) = resolve_inside_sindia(&meta.path) {
+        let _ = fs::remove_file(path);
+    }
     let _ = fs::remove_file(meta_path(&id));
+    let _ = fs::remove_file(parts_dir().join(format!("{id}.json")));
     Ok(meta)
 }
 
@@ -347,10 +433,7 @@ pub fn depth_capture_demo(label: String) -> Result<MeshMeta, String> {
 }
 
 pub fn start_photo_job(state: &AppState, photos_src: String) -> Result<PhotoJob, String> {
-    let src = PathBuf::from(&photos_src);
-    if !src.is_dir() {
-        return Err("Dossier photos invalide".into());
-    }
+    let src = resolve_user_dir(&photos_src)?;
     let id = Uuid::new_v4().to_string();
     let dest_dir = photos_dir().join(&id);
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
@@ -362,11 +445,20 @@ pub fn start_photo_job(state: &AppState, photos_src: String) -> Result<PhotoJob,
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff") {
-            let name = p.file_name().unwrap();
-            fs::copy(&p, dest_dir.join(name)).map_err(|e| e.to_string())?;
-            count += 1;
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff") {
+            continue;
         }
+        let Ok(canon) = p.canonicalize() else {
+            continue;
+        };
+        if !canon.starts_with(&src) || !canon.is_file() {
+            continue;
+        }
+        let Some(name) = canon.file_name() else {
+            continue;
+        };
+        fs::copy(&canon, dest_dir.join(name)).map_err(|e| e.to_string())?;
+        count += 1;
     }
     if count == 0 {
         let _ = fs::remove_dir_all(&dest_dir);
@@ -418,6 +510,54 @@ pub fn tick_photo_job(state: &AppState, job_id: String) -> Result<PhotoJob, Stri
         job.progress = 1.0;
     }
     Ok(job.clone())
+}
+
+#[cfg(test)]
+mod path_guard_tests {
+    use super::*;
+
+    #[test]
+    fn parent_dir_is_rejected() {
+        let err = resolve_user_file("/tmp/../etc/passwd").unwrap_err();
+        assert!(err.contains("refusé"), "{err}");
+    }
+
+    #[test]
+    fn file_inside_sindia_is_accepted() {
+        let path = meshes_dir().join(format!("guard-{}.stl", Uuid::new_v4()));
+        fs::write(&path, b"solid test").unwrap();
+        let got = resolve_inside_sindia(&path.to_string_lossy()).unwrap();
+        let root = sindia_root().canonicalize().unwrap();
+        assert!(got.starts_with(&root));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn symlink_out_of_sindia_is_rejected() {
+        let outside = std::env::temp_dir().join(format!("sindia-out-{}", Uuid::new_v4()));
+        fs::write(&outside, b"secret").unwrap();
+        let link = meshes_dir().join(format!("link-{}", Uuid::new_v4()));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = resolve_inside_sindia(&link.to_string_lossy()).unwrap_err();
+        assert!(err.contains("hors"), "{err}");
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn dialog_dest_parent_symlink_does_not_escape() {
+        let outside = std::env::temp_dir().join(format!("sindia-dest-{}", Uuid::new_v4()));
+        fs::create_dir_all(&outside).unwrap();
+        let link_dir = std::env::temp_dir().join(format!("sindia-linkdir-{}", Uuid::new_v4()));
+        std::os::unix::fs::symlink(&outside, &link_dir).unwrap();
+        let raw = link_dir.join("piece.stl");
+        let got = resolve_dialog_dest(&raw).unwrap();
+        let outside = outside.canonicalize().unwrap();
+        assert!(got.starts_with(&outside), "{got:?}");
+        assert_eq!(got.file_name().unwrap(), "piece.stl");
+        let _ = fs::remove_file(&link_dir);
+        let _ = fs::remove_dir_all(&outside);
+    }
 }
 
 pub fn desktop_status() -> serde_json::Value {

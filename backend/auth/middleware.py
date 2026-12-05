@@ -24,11 +24,48 @@ def _is_public(path: str) -> bool:
     return False
 
 
-def extract_token(request: Request) -> str | None:
+# En-tête non simple : un formulaire cross-site ne peut pas le poser.
+# Le fetch du desktop l'envoie. Un Bearer valide (mobile) en est dispensé.
+CSRF_HEADER = "x-sindia-request"
+CSRF_VALUE = "1"
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def bearer_token(request: Request) -> str | None:
     auth = request.headers.get("authorization") or request.headers.get("Authorization")
     if auth and auth.lower().startswith("bearer "):
         return auth[7:].strip() or None
-    return request.cookies.get(COOKIE_NAME)
+    return None
+
+
+def extract_token(request: Request) -> str | None:
+    return bearer_token(request) or request.cookies.get(COOKIE_NAME)
+
+
+def cookie_csrf_failure(request: Request) -> JSONResponse | None:
+    """403 si une requête qui change l'état s'authentifie seulement par cookie.
+
+    Le Bearer (Expo) n'est pas concerné. Un Bearer invalide ne sert pas à
+    contourner le contrôle pendant que le cookie de session est présent.
+    """
+    if not AUTH_ENABLED:
+        return None
+    if request.method not in _UNSAFE_METHODS:
+        return None
+    if _is_public(request.url.path):
+        return None
+    raw_bearer = bearer_token(request)
+    if raw_bearer and verify_token(raw_bearer):
+        return None
+    if not request.cookies.get(COOKIE_NAME):
+        return None
+    sent = (request.headers.get(CSRF_HEADER) or "").strip()
+    if sent == CSRF_VALUE:
+        return None
+    return JSONResponse(
+        {"ok": False, "error": "csrf", "auth_required": True},
+        status_code=403,
+    )
 
 
 def resolve_user(request: Request) -> dict | None:
@@ -48,6 +85,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if request.method == "OPTIONS" or _is_public(path):
             return await call_next(request)
+
+        blocked = cookie_csrf_failure(request)
+        if blocked is not None:
+            return blocked
 
         user = resolve_user(request)
         if not user:

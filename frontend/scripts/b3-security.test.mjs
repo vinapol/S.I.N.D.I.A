@@ -58,6 +58,7 @@ test("le login desktop n'écrit pas le jeton et envoie le cookie", async () => {
   assert.match(authSrc, /localStorage\.removeItem/);
   assert.doesNotMatch(httpSrc, /localStorage/);
   assert.doesNotMatch(httpSrc, /Authorization/);
+  assert.match(httpSrc, /X-SINDIA-Request/);
 
   const store = new Map();
   store.set("sindia_token", "ancien-jeton");
@@ -112,6 +113,7 @@ test("le login desktop n'écrit pas le jeton et envoie le cookie", async () => {
   assert.ok(loginCall);
   assert.equal(loginCall.init.credentials, "include");
   assert.equal(new Headers(loginCall.init.headers).has("Authorization"), false);
+  assert.equal(new Headers(loginCall.init.headers).get("X-SINDIA-Request"), "1");
 
   store.set("sindia_token", "repose-par-un-script");
   mode = "me";
@@ -136,4 +138,5 @@ test("le login desktop n'écrit pas le jeton et envoie le cookie", async () => {
   const out = calls.find((c) => c.input.includes("/auth/logout"));
   assert.equal(out.init.method, "POST");
   assert.equal(out.init.credentials, "include");
+  assert.equal(new Headers(out.init.headers).get("X-SINDIA-Request"), "1");
 });
