@@ -6,16 +6,26 @@ client (query, JSON, formulaire) est écrasé avant les handlers.
 
 from __future__ import annotations
 
+import os
+
 from starlette.datastructures import State
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from auth import config as auth_config
-from auth.bind_user import rewrite_body, rewrite_query
+from auth.bind_user import (
+    BodyRejected,
+    reset_bound_user,
+    rewrite_body,
+    rewrite_query,
+    set_bound_user,
+)
 from auth.tokens import verify_token
 
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# Uploads (audio, documents) compris. Au-delà : 413, le corps n'est pas bufferisé.
+MAX_BODY_BYTES = int(os.getenv("SINDIA_MAX_BODY_BYTES", str(32 * 1024 * 1024)))
 
 
 def _is_public(path: str) -> bool:
@@ -72,6 +82,20 @@ def _ensure_state(scope: Scope) -> dict:
     return state
 
 
+async def _read_limited(request: Request, limit: int) -> bytes | None:
+    """Lit le corps jusqu'à ``limit`` octets. None si la limite est dépassée."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _replay(body: bytes) -> Receive:
     sent = False
 
@@ -122,13 +146,33 @@ class AuthMiddleware:
         state["user_id"] = uid
         state["auth_optional"] = False
         scope["query_string"] = rewrite_query(scope.get("query_string") or b"", uid)
+        bound = set_bound_user(uid)
+        try:
+            if method in _BODY_METHODS:
+                body = await _read_limited(request, MAX_BODY_BYTES)
+                if body is None:
+                    response = JSONResponse(
+                        {"ok": False, "error": "corps trop volumineux"},
+                        status_code=413,
+                    )
+                    await response(scope, receive, send)
+                    return
+                content_type = _header(scope, "content-type")
+                try:
+                    new_body, new_type = rewrite_body(body, content_type, uid)
+                except BodyRejected as exc:
+                    response = JSONResponse(
+                        {"ok": False, "error": exc.detail},
+                        status_code=exc.status_code,
+                    )
+                    await response(scope, receive, send)
+                    return
+                if new_type:
+                    _set_header(scope, "content-type", new_type)
+                if new_body != body or new_type:
+                    _set_header(scope, "content-length", str(len(new_body)))
+                receive = _replay(new_body)
 
-        if method in _BODY_METHODS:
-            body = await request.body()
-            content_type = _header(scope, "content-type")
-            new_body = rewrite_body(body, content_type, uid)
-            if new_body != body:
-                _set_header(scope, "content-length", str(len(new_body)))
-            receive = _replay(new_body)
-
-        await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
+        finally:
+            reset_bound_user(bound)

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
 from auth.bind_user import current_user, rewrite_body, rewrite_query
@@ -64,9 +65,13 @@ def test_rewrite_query_replaces_and_injects():
 
 def test_rewrite_json_body_overwrites_foreign_id():
     raw = json.dumps({"user_id": "victim", "content": "secret"}).encode()
-    out = json.loads(rewrite_body(raw, "application/json", "attacker"))
+    rewritten, content_type = rewrite_body(raw, "application/json", "attacker")
+    out = json.loads(rewritten)
+    assert content_type is None
     assert out["user_id"] == "attacker"
     assert out["content"] == "secret"
+    plus, _ctype = rewrite_body(raw, "application/merge-patch+json", "attacker")
+    assert json.loads(plus)["user_id"] == "attacker"
 
 
 def test_current_user_requires_token_when_auth_on(monkeypatch: pytest.MonkeyPatch):
@@ -243,3 +248,178 @@ def test_login_body_user_id_is_not_rewritten(token: str):
     )
     assert response.status_code == 200
     assert response.json()["user_id"] == "victim"
+
+
+class _Fact(BaseModel):
+    user_id: str = "default"
+    content: str = ""
+
+
+def test_merge_patch_json_cannot_impersonate(token: str):
+    """FastAPI accepte application/*+json, pas seulement application/json."""
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/memory/facts")
+    def create(body: _Fact):
+        return {"user_id": body.user_id, "content": body.content}
+
+    response = TestClient(app).post(
+        "/memory/facts",
+        content=json.dumps({"user_id": "victim", "content": "secret"}).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/merge-patch+json",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] == "attacker"
+    assert response.json()["content"] == "secret"
+
+
+def test_multipart_decoy_boundary_cannot_impersonate(token: str):
+    """xboundary= ne doit pas masquer le vrai boundary=."""
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/stt")
+    async def stt(file: UploadFile = File(...), user_id: str = Form(default="default")):
+        return {"user_id": user_id, "n": len(await file.read())}
+
+    body = (
+        b"--real\r\n"
+        b'Content-Disposition: form-data; name="user_id"\r\n\r\n'
+        b"victim\r\n"
+        b"--real\r\n"
+        b'Content-Disposition: form-data; name="file"; filename="a.webm"\r\n'
+        b"Content-Type: audio/webm\r\n\r\n"
+        b"abc\r\n"
+        b"--real--\r\n"
+    )
+    response = TestClient(app).post(
+        "/stt",
+        content=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "multipart/form-data; xboundary=zzz; boundary=real",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] == "attacker"
+    assert response.json()["n"] == 3
+
+    missing = TestClient(app).post(
+        "/stt",
+        content=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "multipart/form-data; xboundary=zzz",
+        },
+    )
+    assert missing.status_code == 400
+
+
+def test_multipart_duplicate_name_keeps_token_user(token: str):
+    """python-multipart garde le dernier name= ; il doit quand même valoir le jeton."""
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/documents/upload")
+    async def upload(
+        file: UploadFile = File(...),
+        user_id: str = Form(default="default"),
+    ):
+        return {"user_id": user_id, "n": len(await file.read())}
+
+    body = (
+        b"--real\r\n"
+        b'Content-Disposition: form-data; name="user_id"\r\n\r\n'
+        b"first\r\n"
+        b"--real\r\n"
+        b'Content-Disposition: form-data; name="zz"; name="user_id"\r\n\r\n'
+        b"victim\r\n"
+        b"--real\r\n"
+        b'Content-Disposition: form-data; name="file"; filename="a.txt"\r\n'
+        b"Content-Type: text/plain\r\n\r\n"
+        b"abc\r\n"
+        b"--real--\r\n"
+    )
+    response = TestClient(app).post(
+        "/documents/upload",
+        content=body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "multipart/form-data; xboundary=zzz; boundary=real",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["user_id"] == "attacker"
+    assert response.json()["n"] == 3
+
+
+def test_handler_gets_token_user_even_if_body_rewrite_is_skipped(
+    token: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Le filet post-parsing tient si la réécriture du corps est contournée."""
+
+    def passthrough(body: bytes, content_type: str, user_id: str):
+        del content_type, user_id
+        return body, None
+
+    monkeypatch.setattr("auth.middleware.rewrite_body", passthrough)
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/memory/facts")
+    def create(body: _Fact, user_id: str = "default"):
+        return {"body": body.user_id, "query": user_id}
+
+    response = TestClient(app).post(
+        "/memory/facts?user_id=victim",
+        content=json.dumps({"user_id": "victim", "content": "x"}).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/merge-patch+json",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"body": "attacker", "query": "attacker"}
+
+
+def test_unknown_content_type_is_rejected(token: str):
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/memory/facts")
+    def create(body: _Fact):
+        return {"user_id": body.user_id}
+
+    response = TestClient(app).post(
+        "/memory/facts",
+        content=b'{"user_id":"victim","content":"x"}',
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "text/plain",
+        },
+    )
+    assert response.status_code == 415
+
+
+def test_body_over_limit_is_rejected(token: str, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("auth.middleware.MAX_BODY_BYTES", 32)
+    app = FastAPI()
+    app.add_middleware(AuthMiddleware)
+
+    @app.post("/memory/facts")
+    def create(body: _Fact):
+        return {"user_id": body.user_id}
+
+    response = TestClient(app).post(
+        "/memory/facts",
+        content=b'{"user_id":"victim","content":"' + b"x" * 80 + b'"}',
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert response.status_code == 413

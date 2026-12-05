@@ -1,40 +1,68 @@
 """Lie l'identité effective au jeton, pas au `user_id` envoyé par le client.
 
-Les handlers lisent `user_id` dans la query, le JSON ou le formulaire.
-Quand l'auth est active, ces valeurs sont remplacées par le sujet du jeton
-avant que la route ne s'exécute. Un compte ne peut plus agir au nom d'un autre.
+Deux filets :
+- réécriture du corps avant FastAPI (JSON, y compris ``*+json``, formulaire) ;
+- après le parsing, chaque route reçoit ``current_user()`` (query, modèle, dict).
+
+Le multipart n'est pas réécrit à la main : python-multipart lit le boundary
+et le dernier ``name=``, les parties ``user_id`` sont retirées, une seule
+est ajoutée à la fin.
 """
 
 from __future__ import annotations
 
+import email.message
+import functools
+import inspect
 import json
-import re
+import secrets
+from collections.abc import Callable
+from contextvars import ContextVar, Token
+from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+from python_multipart.multipart import MultipartParser, parse_options_header
 
 from core.identity import DEFAULT_USER_ID
 
-_JSON_RE = re.compile(r"application/json", re.I)
-_FORM_RE = re.compile(r"application/x-www-form-urlencoded", re.I)
-_MULTI_RE = re.compile(r"multipart/form-data", re.I)
-_BOUNDARY_RE = re.compile(r"""boundary\s*=\s*("?)([^";]+)\1""", re.I)
-_DISP_NAME_RE = re.compile(
-    r"""(?:^|;\s*)name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s;]+))""",
-    re.I,
-)
+_BOUND_UID: ContextVar[str | None] = ContextVar("sindia_bound_uid", default=None)
+_PATCHED = False
+
+
+class BodyRejected(Exception):
+    """Corps refusé avant les handlers (type inconnu ou multipart illisible)."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(detail)
 
 
 def current_user(request: Request) -> str:
     """Identité de l'appelant. 401 si l'auth est active et qu'aucun jeton n'a été posé."""
     from auth.config import AUTH_ENABLED
 
-    uid = _state_user_id(request)
+    uid = _state_user_id(request) or _BOUND_UID.get()
     if uid:
         return uid
     if not AUTH_ENABLED:
         return DEFAULT_USER_ID
     raise HTTPException(status_code=401, detail="non authentifié")
+
+
+def bind_user_id(request: Request) -> str:
+    """Dépendance FastAPI : ``user_id: str = Depends(bind_user_id)``."""
+    return current_user(request)
+
+
+def set_bound_user(user_id: str | None) -> Token[str | None]:
+    return _BOUND_UID.set(user_id)
+
+
+def reset_bound_user(token: Token[str | None]) -> None:
+    _BOUND_UID.reset(token)
 
 
 def _state_user_id(request: Request) -> str | None:
@@ -54,6 +82,31 @@ def _safe_user_id(user_id: str) -> str:
     return str(user_id).replace("\r", "").replace("\n", "").strip()
 
 
+def _media_type(content_type: str) -> tuple[str, str]:
+    message = email.message.Message()
+    message["content-type"] = content_type or ""
+    return (
+        (message.get_content_maintype() or "").lower(),
+        (message.get_content_subtype() or "").lower(),
+    )
+
+
+def _is_json_type(content_type: str) -> bool:
+    """Même règle que FastAPI : ``application/json`` ou ``application/*+json``."""
+    main, sub = _media_type(content_type)
+    return main == "application" and (sub == "json" or sub.endswith("+json"))
+
+
+def _is_urlencoded(content_type: str) -> bool:
+    main, sub = _media_type(content_type)
+    return main == "application" and sub == "x-www-form-urlencoded"
+
+
+def _is_multipart(content_type: str) -> bool:
+    main, sub = _media_type(content_type)
+    return main == "multipart" and sub == "form-data"
+
+
 def rewrite_query(query_string: bytes, user_id: str) -> bytes:
     """Force `user_id` dans la query (présent ou non)."""
     uid = _safe_user_id(user_id)
@@ -64,17 +117,25 @@ def rewrite_query(query_string: bytes, user_id: str) -> bytes:
     return urlencode(rewritten).encode("utf-8")
 
 
-def rewrite_body(body: bytes, content_type: str, user_id: str) -> bytes:
-    """Force `user_id` dans un JSON, un formulaire urlencodé ou un multipart."""
+def rewrite_body(body: bytes, content_type: str, user_id: str) -> tuple[bytes, str | None]:
+    """Force `user_id`. Retourne ``(corps, nouveau content-type ou None)``.
+
+    Lève ``BodyRejected`` si le type n'est pas reconnu ou si le multipart
+    n'a pas de boundary parseable.
+    """
     uid = _safe_user_id(user_id)
+    if not body:
+        return body, None
     ctype = content_type or ""
-    if _JSON_RE.search(ctype):
-        return _rewrite_json(body, uid)
-    if _FORM_RE.search(ctype):
-        return rewrite_query(body, uid)
-    if _MULTI_RE.search(ctype):
+    if not ctype.strip():
+        raise BodyRejected(415, "type de contenu manquant")
+    if _is_json_type(ctype):
+        return _rewrite_json(body, uid), None
+    if _is_urlencoded(ctype):
+        return rewrite_query(body, uid), None
+    if _is_multipart(ctype):
         return _rewrite_multipart(body, ctype, uid)
-    return body
+    raise BodyRejected(415, "type de contenu non pris en charge")
 
 
 def _rewrite_json(body: bytes, user_id: str) -> bytes:
@@ -91,61 +152,163 @@ def _rewrite_json(body: bytes, user_id: str) -> bytes:
     return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
 
-def _rewrite_multipart(body: bytes, content_type: str, user_id: str) -> bytes:
-    match = _BOUNDARY_RE.search(content_type)
-    if not match or not body:
-        return body
-    boundary = match.group(2)
-    marker = b"--" + boundary.encode("utf-8", "surrogateescape")
-    if marker not in body:
-        return body
-    parts = body.split(marker)
-    found = False
-    rebuilt: list[bytes] = [parts[0]]
-    for part in parts[1:]:
-        if part.startswith(b"--"):
-            rebuilt.append(part)
-            continue
-        updated, replaced = _replace_user_id_part(part, user_id)
-        found = found or replaced
-        rebuilt.append(updated)
-    if not found:
-        injection = (
-            b'\r\nContent-Disposition: form-data; name="user_id"\r\n\r\n'
-            + user_id.encode("utf-8")
-            + b"\r\n"
-        )
-        if rebuilt and rebuilt[-1].startswith(b"--"):
-            rebuilt.insert(-1, injection)
-        else:
-            rebuilt.append(injection)
-    return marker.join(rebuilt)
+def _rewrite_multipart(body: bytes, content_type: str, user_id: str) -> tuple[bytes, str]:
+    _ctype, options = parse_options_header(content_type)
+    boundary = options.get(b"boundary")
+    if not boundary:
+        raise BodyRejected(400, "multipart invalide : boundary manquant")
+    parts = _parse_parts(body, boundary)
+    kept = [part for part in parts if not _is_user_id_field(part)]
+    new_type, payload = _build_multipart(kept, user_id)
+    return payload, new_type
 
 
-def _replace_user_id_part(part: bytes, user_id: str) -> tuple[bytes, bool]:
-    header_blob, sep, content = part.partition(b"\r\n\r\n")
-    if not sep:
-        return part, False
+def _parse_parts(body: bytes, boundary: bytes) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+    current: dict[str, Any] = {}
+
+    def begin() -> None:
+        current.clear()
+        current["field"] = bytearray()
+        current["value"] = bytearray()
+        current["headers"] = []
+        current["data"] = bytearray()
+
+    def on_field(data: bytes, start: int, end: int) -> None:
+        current["field"] += data[start:end]
+
+    def on_value(data: bytes, start: int, end: int) -> None:
+        current["value"] += data[start:end]
+
+    def on_header_end() -> None:
+        current["headers"].append((bytes(current["field"]), bytes(current["value"])))
+        current["field"].clear()
+        current["value"].clear()
+
+    def on_data(data: bytes, start: int, end: int) -> None:
+        current["data"] += data[start:end]
+
+    def on_end() -> None:
+        headers = [(name.lower(), value) for name, value in current["headers"]]
+        parts.append({"headers": headers, "data": bytes(current["data"])})
+
+    parser = MultipartParser(
+        boundary,
+        {
+            "on_part_begin": begin,
+            "on_header_field": on_field,
+            "on_header_value": on_value,
+            "on_header_end": on_header_end,
+            "on_part_data": on_data,
+            "on_part_end": on_end,
+        },
+    )
     try:
-        header = header_blob.decode("utf-8", "replace")
-    except Exception:
-        return part, False
-    if "filename=" in header.lower():
-        return part, False
-    name = _disposition_name(header)
-    if name != "user_id":
-        return part, False
-    suffix = b"\r\n" if content.endswith(b"\r\n") else b""
-    return header_blob + sep + user_id.encode("utf-8") + suffix, True
+        parser.write(body)
+        finalize = getattr(parser, "finalize", None)
+        if callable(finalize):
+            finalize()
+    except BodyRejected:
+        raise
+    except Exception as exc:
+        raise BodyRejected(400, "multipart illisible") from exc
+    return parts
 
 
-def _disposition_name(header: str) -> str:
-    # Le premier en-tête utile est Content-Disposition.
-    for line in header.split("\r\n"):
-        if "content-disposition" not in line.lower():
-            continue
-        match = _DISP_NAME_RE.search(line)
-        if not match:
-            return ""
-        return next(group for group in match.groups() if group is not None)
-    return ""
+def _part_disposition(part: dict[str, Any]) -> tuple[str, str | None, str | None]:
+    headers = {name: value for name, value in part["headers"]}
+    _disp, options = parse_options_header(headers.get(b"content-disposition"))
+    name = (options.get(b"name") or b"").decode("utf-8", "replace")
+    filename_b = options.get(b"filename")
+    filename = filename_b.decode("utf-8", "replace") if filename_b is not None else None
+    raw_type = headers.get(b"content-type")
+    content_type = raw_type.decode("latin-1") if raw_type else None
+    return name, filename, content_type
+
+
+def _is_user_id_field(part: dict[str, Any]) -> bool:
+    name, filename, _ctype = _part_disposition(part)
+    return name == "user_id" and filename is None
+
+
+def _quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _build_multipart(parts: list[dict[str, Any]], user_id: str) -> tuple[str, bytes]:
+    token = secrets.token_hex(8)
+    boundary = f"sindia{token}"
+    blob = boundary.encode("ascii")
+    while any(blob in part["data"] for part in parts):
+        boundary = f"sindia{secrets.token_hex(8)}"
+        blob = boundary.encode("ascii")
+    chunks: list[bytes] = []
+    for part in parts:
+        name, filename, content_type = _part_disposition(part)
+        chunks.append(b"--" + blob + b"\r\n")
+        line = f"Content-Disposition: form-data; name={_quote(name)}"
+        if filename is not None:
+            line += f"; filename={_quote(filename)}"
+        chunks.append(line.encode("utf-8") + b"\r\n")
+        if content_type:
+            chunks.append(f"Content-Type: {content_type}\r\n".encode("latin-1"))
+        chunks.append(b"\r\n")
+        chunks.append(part["data"])
+        chunks.append(b"\r\n")
+    chunks.append(b"--" + blob + b"\r\n")
+    chunks.append(
+        f"Content-Disposition: form-data; name={_quote('user_id')}\r\n\r\n".encode("utf-8")
+    )
+    chunks.append(user_id.encode("utf-8"))
+    chunks.append(b"\r\n")
+    chunks.append(b"--" + blob + b"--\r\n")
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def _force_parsed_user(kwargs: dict[str, Any], user_id: str, signature: inspect.Signature) -> None:
+    if "user_id" in signature.parameters:
+        kwargs["user_id"] = user_id
+    for key, value in list(kwargs.items()):
+        if isinstance(value, BaseModel) and "user_id" in type(value).model_fields:
+            kwargs[key] = value.model_copy(update={"user_id": user_id})
+        elif isinstance(value, dict) and "user_id" in value:
+            value["user_id"] = user_id
+
+
+def _bind_endpoint(endpoint: Callable[..., Any]) -> Callable[..., Any]:
+    """Après le parsing FastAPI, force l'identité du jeton sur la route."""
+    if getattr(endpoint, "_sindia_user_bound", False):
+        return endpoint
+    signature = inspect.signature(endpoint)
+    is_async = inspect.iscoroutinefunction(endpoint)
+
+    @functools.wraps(endpoint)
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        from auth.config import AUTH_ENABLED
+
+        uid = _BOUND_UID.get()
+        if AUTH_ENABLED and uid:
+            _force_parsed_user(kwargs, uid, signature)
+        if is_async:
+            return await endpoint(*args, **kwargs)
+        return endpoint(*args, **kwargs)
+
+    wrapped._sindia_user_bound = True  # type: ignore[attr-defined]
+    return wrapped
+
+
+def install_user_binding() -> None:
+    """Enveloppe ``add_api_route`` pour que chaque handler reçoive ``current_user``."""
+    global _PATCHED
+    if _PATCHED:
+        return
+    original = APIRouter.add_api_route
+
+    def add_api_route(self: APIRouter, path: str, endpoint: Callable[..., Any], **kwargs: Any) -> None:
+        return original(self, path, _bind_endpoint(endpoint), **kwargs)
+
+    APIRouter.add_api_route = add_api_route  # type: ignore[method-assign]
+    _PATCHED = True
+
+
+install_user_binding()
