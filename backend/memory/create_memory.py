@@ -31,6 +31,21 @@ def create_memory(
     if not content:
         return {"ok": False, "error": "content vide"}
 
+    # H3 — contenus externes : neutraliser les marqueurs d'autorité avant stockage
+    try:
+        from memory.trust import is_external_source, neutralize_authority_markers
+
+        if is_external_source(source, tags):
+            content = neutralize_authority_markers(content).strip()
+            if not content:
+                return {"ok": False, "error": "content vide après neutralisation"}
+            # Garantir un tag explicite de non-fiabilité
+            tagset = {str(t).casefold() for t in tags}
+            if "external" not in tagset and "untrusted" not in tagset:
+                tags = list(tags) + ["external"]
+    except Exception:
+        pass
+
     conn = get_connection()
     candidats: list[dict] = []
     graph_commit: dict = {}
