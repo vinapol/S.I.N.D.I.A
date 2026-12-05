@@ -195,11 +195,16 @@ def mcp_probe(name: str) -> dict:
 
 def _server_params(name: str, cfg: dict) -> tuple:
     """Serveur stdio : (StdioServerParameters, timeout) ou (None, message d'erreur)."""
-    from mcp import StdioServerParameters
+    from mcp_policy import reject_stdio_command
 
     cmd = cfg.get("commande") or cfg.get("command")
     if not cmd or not isinstance(cmd, list) or not cmd[0]:
         return None, f"serveur « {name} » : ni « commande » ni « url » valide dans mcp_servers.json"
+    refused = reject_stdio_command([c for c in cmd if isinstance(c, str)])
+    if refused:
+        return None, f"serveur « {name} » : {refused}"
+    from mcp import StdioServerParameters
+
     if not shutil.which(cmd[0]):
         return None, f"serveur « {name} » : exécutable « {cmd[0]} » introuvable sur le PATH"
     env = cfg.get("env") or None
