@@ -148,8 +148,30 @@ pub fn photos_dir() -> PathBuf {
     d
 }
 
-fn meta_path(id: &str) -> PathBuf {
-    meshes_dir().join(format!("{id}.json"))
+/// Identifiant d'un seul composant. Les ids générés sont des UUID
+/// (`Uuid::new_v4`, `uuid.uuid4` côté atelier) : 36 caractères `[0-9a-f-]`.
+/// `Path::join` remplace la base si le second chemin est absolu, donc
+/// `id` ne doit jamais contenir `/`, `\`, `..` ni être vide.
+pub fn require_id(id: &str) -> Result<&str, String> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if ok {
+        Ok(id)
+    } else {
+        Err("identifiant refusé".into())
+    }
+}
+
+fn id_path(dir: &Path, id: &str, ext: &str) -> Result<PathBuf, String> {
+    let id = require_id(id)?;
+    Ok(dir.join(format!("{id}.{ext}")))
+}
+
+fn meta_path(id: &str) -> Result<PathBuf, String> {
+    id_path(&meshes_dir(), id, "json")
 }
 
 fn resolve_mesh_path(meta: &mut MeshMeta) {
@@ -157,10 +179,14 @@ fn resolve_mesh_path(meta: &mut MeshMeta) {
     if p.is_file() {
         return;
     }
-    for cand in [
-        meshes_dir().join(format!("{}.stl", meta.id)),
-        parts_dir().join(format!("{}.stl", meta.id)),
-    ] {
+    let Ok(id) = require_id(&meta.id) else {
+        return;
+    };
+    let cands = [
+        id_path(&meshes_dir(), id, "stl"),
+        id_path(&parts_dir(), id, "stl"),
+    ];
+    for cand in cands.into_iter().flatten() {
         if cand.is_file() {
             meta.path = cand.to_string_lossy().to_string();
             meta.bytes = fs::metadata(&cand).map(|m| m.len()).unwrap_or(meta.bytes);
@@ -275,28 +301,88 @@ pub fn import_mesh_file(src: String, source: String) -> Result<MeshMeta, String>
 
 fn write_meta(meta: &MeshMeta) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
-    fs::write(meta_path(&meta.id), raw).map_err(|e| e.to_string())
+    fs::write(meta_path(&meta.id)?, raw).map_err(|e| e.to_string())
+}
+
+/// Lecture qui échoue si le dernier composant est devenu un lien après canonicalize.
+fn read_file_nofollow(path: &Path) -> Result<Vec<u8>, String> {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Linux 0x20000, macOS / BSD 0x0100.
+        let flag: i32 = if cfg!(target_os = "linux") {
+            0x20000
+        } else {
+            0x0100
+        };
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flag)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        return Ok(buf);
+    }
+    #[cfg(not(unix))]
+    {
+        fs::read(path).map_err(|e| e.to_string())
+    }
+}
+
+fn copy_nofollow(src: &Path, dest: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::OpenOptionsExt;
+        let flag: i32 = if cfg!(target_os = "linux") {
+            0x20000
+        } else {
+            0x0100
+        };
+        let mut input = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flag)
+            .open(src)
+            .map_err(|e| e.to_string())?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(flag)
+            .open(dest)
+            .map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        input.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        output.write_all(&buf).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(unix))]
+    {
+        fs::copy(src, dest).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 pub fn read_mesh_bytes(id: String) -> Result<Vec<u8>, String> {
+    let id = require_id(&id)?.to_string();
     let meta = load_meta(&id)?;
     let path = resolve_inside_sindia(&meta.path)?;
-    fs::read(&path).map_err(|e| e.to_string())
+    read_file_nofollow(&path)
 }
 
 pub fn export_mesh_copy(id: &str, dest: &Path) -> Result<String, String> {
+    let id = require_id(id)?;
     let meta = load_meta(id)?;
     let src = resolve_inside_sindia(&meta.path)?;
     let dest = resolve_dialog_dest(dest)?;
-    fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+    copy_nofollow(&src, &dest)?;
     Ok(dest.to_string_lossy().into_owned())
 }
 
 pub fn load_meta(id: &str) -> Result<MeshMeta, String> {
-    for p in [
-        meta_path(id),
-        parts_dir().join(format!("{id}.json")),
-    ] {
+    let id = require_id(id)?;
+    for p in [meta_path(id)?, id_path(&parts_dir(), id, "json")?] {
         if !p.is_file() {
             continue;
         }
@@ -307,11 +393,8 @@ pub fn load_meta(id: &str) -> Result<MeshMeta, String> {
         }
         // JSON atelier (stl_path / ops…)
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let mid = v
-                .get("id")
-                .and_then(|x| x.as_str())
-                .unwrap_or(id)
-                .to_string();
+            let mid = v.get("id").and_then(|x| x.as_str()).unwrap_or(id);
+            let mid = require_id(mid).unwrap_or(id).to_string();
             let mut m = MeshMeta {
                 id: mid.clone(),
                 name: v
@@ -347,12 +430,17 @@ pub fn load_meta(id: &str) -> Result<MeshMeta, String> {
 }
 
 pub fn delete_mesh(id: String) -> Result<MeshMeta, String> {
+    let id = require_id(&id)?.to_string();
     let meta = load_meta(&id)?;
     if let Ok(path) = resolve_inside_sindia(&meta.path) {
         let _ = fs::remove_file(path);
     }
-    let _ = fs::remove_file(meta_path(&id));
-    let _ = fs::remove_file(parts_dir().join(format!("{id}.json")));
+    if let Ok(path) = meta_path(&id) {
+        let _ = fs::remove_file(path);
+    }
+    if let Ok(path) = id_path(&parts_dir(), &id, "json") {
+        let _ = fs::remove_file(path);
+    }
     Ok(meta)
 }
 
@@ -457,7 +545,7 @@ pub fn start_photo_job(state: &AppState, photos_src: String) -> Result<PhotoJob,
         let Some(name) = canon.file_name() else {
             continue;
         };
-        fs::copy(&canon, dest_dir.join(name)).map_err(|e| e.to_string())?;
+        copy_nofollow(&canon, &dest_dir.join(name))?;
         count += 1;
     }
     if count == 0 {
@@ -483,6 +571,7 @@ pub fn start_photo_job(state: &AppState, photos_src: String) -> Result<PhotoJob,
 
 /// Avance un job photo : sans COLMAP, produit un mesh démo à progress≥1.
 pub fn tick_photo_job(state: &AppState, job_id: String) -> Result<PhotoJob, String> {
+    let job_id = require_id(&job_id)?.to_string();
     let mut jobs = state.photo_jobs.lock().map_err(|e| e.to_string())?;
     let job = jobs
         .iter_mut()
@@ -498,7 +587,10 @@ pub fn tick_photo_job(state: &AppState, job_id: String) -> Result<PhotoJob, Stri
         let bytes = write_demo_box_stl(&dest, 30.0 + (job_id.len() as f32), 20.0, 12.0)?;
         let meta = MeshMeta {
             id: mesh_id.clone(),
-            name: format!("photo_{}.stl", &job_id[..8]),
+            name: format!(
+                "photo_{}.stl",
+                &job_id[..job_id.len().min(8)]
+            ),
             path: dest.to_string_lossy().to_string(),
             source: "photogrammetry".into(),
             created_at: Utc::now().to_rfc3339(),
@@ -515,6 +607,46 @@ pub fn tick_photo_job(state: &AppState, job_id: String) -> Result<PhotoJob, Stri
 #[cfg(test)]
 mod path_guard_tests {
     use super::*;
+
+    #[test]
+    fn mesh_id_allowlist() {
+        let uuid = Uuid::new_v4().to_string();
+        assert_eq!(require_id(&uuid).unwrap(), uuid);
+        assert!(require_id("atelier_part-1").is_ok());
+        for bad in [
+            "",
+            "..",
+            "../x",
+            "/etc/passwd",
+            r"C:\windows",
+            "a/b",
+            "a\\b",
+            "has space",
+            &"a".repeat(65),
+        ] {
+            assert!(require_id(bad).is_err(), "{bad}");
+        }
+        assert!(meta_path("../etc/passwd").is_err());
+        assert!(meta_path("/etc/passwd").is_err());
+        let inside = meta_path(&uuid).unwrap();
+        assert!(inside.starts_with(meshes_dir()));
+        assert_eq!(
+            inside.file_name().unwrap().to_string_lossy(),
+            format!("{uuid}.json")
+        );
+    }
+
+    #[test]
+    fn read_nofollow_rejects_symlink() {
+        let real = meshes_dir().join(format!("real-{}", Uuid::new_v4()));
+        fs::write(&real, b"data").unwrap();
+        let link = meshes_dir().join(format!("sym-{}", Uuid::new_v4()));
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_file_nofollow(&link).is_err());
+        assert_eq!(read_file_nofollow(&real).unwrap(), b"data");
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&real);
+    }
 
     #[test]
     fn parent_dir_is_rejected() {

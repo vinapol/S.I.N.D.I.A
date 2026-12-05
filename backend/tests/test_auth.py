@@ -65,7 +65,7 @@ def test_expose_bearer_token_seulement_sans_origin():
     from auth.config import expose_bearer_token
 
     assert expose_bearer_token(None) is True
-    assert expose_bearer_token("") is True
+    assert expose_bearer_token("") is False
     assert expose_bearer_token("   ") is False
     assert expose_bearer_token("http://127.0.0.1:5175") is False
     assert expose_bearer_token("http://tauri.localhost") is False

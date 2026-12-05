@@ -35,14 +35,14 @@ _SECRET_FILE = Path(
 
 
 def expose_bearer_token(origin: str | None) -> bool:
-    """Le JSON de login ne contient le jeton que si Origin est absent.
+    """Le JSON de login ne contient le jeton que si l'en-tête Origin est absent.
 
-    Expo natif n'envoie pas cet en-tête. Un navigateur l'envoie sur tout POST
-    (y compris same-origin) et le script de la page ne peut pas le retirer :
-    c'est un en-tête interdit. Une XSS qui enveloppe fetch ne reçoit donc
-    pas le jeton ; le cookie HttpOnly suffit au desktop.
+    Expo natif ne l'envoie pas. Une valeur vide (un proxy peut relayer
+    ``Origin:``) ne doit pas recevoir le jeton : seul ``None`` compte.
+    Un navigateur envoie une origine réelle sur tout POST, et le script
+    de la page ne peut pas retirer cet en-tête.
     """
-    return origin is None or origin == ""
+    return origin is None
 
 
 def get_secret() -> str:

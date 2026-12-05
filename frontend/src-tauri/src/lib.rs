@@ -54,6 +54,7 @@ fn sindia_import_mesh(app: tauri::AppHandle) -> Result<MeshMeta, String> {
 
 #[tauri::command]
 fn sindia_read_mesh_bytes(id: String) -> Result<Vec<u8>, String> {
+    let id = mesh_store::require_id(&id)?.to_string();
     read_mesh_bytes(id)
 }
 
@@ -81,6 +82,7 @@ fn sindia_photo_tick(
     state: tauri::State<'_, AppState>,
     job_id: String,
 ) -> Result<PhotoJob, String> {
+    let job_id = mesh_store::require_id(&job_id)?.to_string();
     tick_photo_job(&state, job_id)
 }
 
@@ -98,12 +100,14 @@ fn sindia_export_mesh_copy(
     if let Some(name) = safe_default_name(default_name) {
         dialog = dialog.set_file_name(name);
     }
+    let id = mesh_store::require_id(&id)?.to_string();
     let dest = dialog_path(dialog.blocking_save_file())?;
     mesh_store::export_mesh_copy(&id, &dest)
 }
 
 #[tauri::command]
 fn sindia_delete_mesh(id: String) -> Result<MeshMeta, String> {
+    let id = mesh_store::require_id(&id)?.to_string();
     delete_mesh(id)
 }
 
