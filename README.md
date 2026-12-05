@@ -111,6 +111,4 @@ Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DE
 ## Documentation
 
 S.I.N.D.I.A est aujourd'hui **cliente** MCP (`backend/tools/mcp_client.py`, routes `/mcp/servers`).
-La note [docs/mcp.md](docs/mcp.md) décrit comment elle pourrait exposer un **serveur** MCP,
-adaptateur mince sur l'API actuelle, pour que des assistants externes (JARVIS, FRIDAY, EDITH, Ultron)
-lisent la mémoire et le monde, et proposent une action que l'humain valide. Ce serveur n'est pas implémenté.
+La note [docs/mcp.md](docs/mcp.md) décrit un **serveur** MCP encore à construire : JARVIS, FRIDAY, EDITH, Ultron et Vision pourraient lui **apprendre** des choses (contexte filtré, leçons en attente validées par Moïse). Ils n'agissent ni à sa place, ni par son intermédiaire.

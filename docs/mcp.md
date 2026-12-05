@@ -10,12 +10,23 @@ Légende :
 | Marque | Sens |
 |--------|------|
 | **Existe** | Fichier, fonction ou route HTTP présents sur `main`. |
-| **À construire** | Absent du dépôt. L'adaptateur MCP devra l'ajouter, ou s'appuyer sur l'existant cité. |
+| **À construire** | Absent du dépôt. L'adaptateur MCP devra l'ajouter. |
 
-Public visé : les assistants externes du propriétaire (JARVIS, FRIDAY, EDITH, Ultron)
-qui parleraient MCP **vers** S.I.N.D.I.A. Ces quatre noms ne sont pas des clients
-branchés ici. JARVIS et FRIDAY n'apparaissent que comme style de voix
-(`backend/input/persona.py`, `backend/voice/tts.py`). EDITH et Ultron sont absents du dépôt.
+## Décision
+
+Quand S.I.N.D.I.A sera prête, ses autres agents collaborent avec elle
+pour **lui apprendre** des choses. Ils n'agissent pas à sa place, et ils
+n'agissent pas par son intermédiaire.
+
+Agents visés : JARVIS, FRIDAY, EDITH, Ultron, Vision.
+Aucun n'est un client MCP branché dans ce dépôt. JARVIS et FRIDAY
+n'apparaissent que comme style de voix (`backend/input/persona.py`,
+`backend/voice/tts.py`). EDITH, Ultron et l'agent Vision sont absents
+du code. Le module `backend/perception/vision.py` et l'intent `VISION`
+sont la caméra locale : ce n'est pas l'agent Vision.
+
+S.I.N.D.I.A reste locale. Les agents sont dans le cloud. Tout octet qui
+quitte la machine est une divulgation, traitée à la section 5.
 
 ---
 
@@ -23,35 +34,49 @@ branchés ici. JARVIS et FRIDAY n'apparaissent que comme style de voix
 
 ### Objectifs
 
-- Laisser un assistant externe **lire** la mémoire et l'état du monde, puis
-  **proposer** une action, sans devenir un second cerveau.
-- Garder le pipeline actuel comme seule voie d'effet :
+- Exposer, plus tard, un adaptateur MCP mince par lequel un agent
+  **lit un contexte filtré** et **dépose une leçon**.
+- Une leçon est une explication, une correction ou un exemple. Elle
+  entre dans une file **en attente**. S.I.N.D.I.A l'évalue. Moïse décide
+  de ce qui rejoint la mémoire.
+- La mémoire acceptée reste visible, corrigeable et effaçable par Moïse,
+  sur les routes qu'il a déjà.
+- Chaque leçon est journalisée avec l'agent qui l'a proposée.
+- Le pipeline local reste le seul moteur :
   entrée (LLM + vision) → déterminisme → outils → mémoire.
-- Rester un adaptateur mince au-dessus des services FastAPI déjà là
-  (`backend/app/factory.py` monte les routeurs, il n'héberge pas de serveur MCP).
-- Toute action qui touche le monde réel passe par une file de validation
-  humaine **déjà écrite**, et l'assistant externe ne tranche pas.
+  Les agents n'en sont pas une nouvelle entrée d'exécution.
 
 ### Non-objectifs
 
-- Remplacer `POST /chat`, l'UI, ou le moteur symbolique.
-- Réimplémenter le routage (`backend/core/route_task.py`) ou l'inférence
-  (`backend/core/infer.py`) dans le protocole MCP.
-- Exposer les routes `…/accept` et `…/reject` aux bots.
-- Transformer S.I.N.D.I.A en relais ouvert vers les serveurs MCP **qu'elle
-  consomme** déjà (`mcp_call`, routes `/mcp/servers`).
-- Écrire dans les capteurs, la webcam Tauri, ou le build TypeScript.
-  Ces zones bougent sur d'autres branches ; cette note ne spécifie pas
-  d'outil MCP dessus.
-- Fusionner JARVIS, FRIDAY, EDITH et Ultron en un seul agent.
+- Donner aux agents un moyen de déclencher une action réelle : mail,
+  écriture de fichier, appel d'outil, domotique, capteur, commande,
+  envoi de facture, `mcp_call`.
+- Envelopper `POST /chat`, `parse` ou `dispatch`. Cette route peut
+  écrire, envoyer, lancer du code. Aucune liste blanche d'intents ne
+  la rend enseignante : elle n'est pas dans le catalogue MCP.
+- Déposer une leçon via `submit_action`, `propose_op`, `POST /world/plans`
+  ou `POST /world/decision/propose`. Ces files décrivent des gestes ou
+  des plans. Accepter une proposition de `monde_proposals` peut appeler
+  `run` dans `backend/world/executors.py` (mail, chemin, commande).
+- Écrire la leçon avec `create_memory` ou `POST /memory/facts`.
+  `create_memory` (`backend/memory/create_memory.py`) insère le fait,
+  ancre le graphe (`commit_graph_for_fact`, `write_graph=True`) et
+  propose des relations candidates, dans le même appel.
+- Laisser `HITL_AUTO_ACCEPT` (défaut allumé, `backend/memory/auto_accept.py`)
+  promouvoir une leçon d'agent. Cet auto-accept concerne des candidates
+  déjà issues de faits écrits. Les leçons n'empruntent pas ce chemin.
+- Remplacer l'UI, le moteur symbolique, ou le client MCP déjà en place.
+- Fusionner les cinq agents en un seul.
+
+Une version antérieure de cette note décrivait une phase v1 de
+propositions d'actions et une phase v2 `sindia_ask` branchée sur le
+chat. Ces deux phases sont retirées.
 
 ---
 
 ## 2. Ce qui existe aujourd'hui
 
 ### Pipeline
-
-Le README décrit le flux, et le code le suit.
 
 ```
 Entrée (LLM + vision)
@@ -66,598 +91,481 @@ Mémoire (Postgres · Qdrant · médias · Neo4j)
 | Étape | Existe | Rôle |
 |-------|--------|------|
 | Entrée LLM | `backend/input/parse.py` (`parse`) | Texte libre → `(intent, payload)`. Appelé par `POST /chat`. |
-| Entrée vision | `backend/perception/vision.py` | Observations caméra, analyse, pistes. Intent `VISION` → outil `analyze_image` (`backend/core/sets.py`). |
-| Déterminisme | `backend/core/route_task.py`, `backend/core/sets.py`, `backend/core/infer.py` | `route_task` choisit un outil dans `ROUTE`. `infer_all` ferme ∈ / ⊆. Cette couche ne parse pas le français (`backend/core/README.md`). |
-| Dispatch | `backend/core/dispatch.py` (`dispatch`) | Outil, puis narration. Peut écrire (mémoire, mail, fichiers, `mcp_call`, …). |
-| Outils | `backend/tools/registry.py`, `backend/tools/README.md` | Exécution. Contrat `{"ok": bool, ...}`. |
-| Chat HTTP | `POST /chat` — `backend/api/handlers/chat/chat.py`, `_chat_impl.py` | `parse` puis `dispatch`, puis historique de session. |
+| Entrée vision | `backend/perception/vision.py` | Caméra locale. Intent `VISION` → `analyze_image`. |
+| Déterminisme | `backend/core/route_task.py`, `backend/core/sets.py`, `backend/core/infer.py` | Choisit un outil. Ferme ∈ / ⊆. Ne parse pas le français (`backend/core/README.md`). |
+| Dispatch | `backend/core/dispatch.py` | Peut écrire, envoyer un mail, appeler `mcp_call`, lancer du Python. |
+| Outils | `backend/tools/registry.py` | Exécution. Contrat `{"ok": bool, ...}`. |
+| Chat HTTP | `POST /chat` — `backend/api/handlers/chat/chat.py`, `_chat_impl.py` | `parse` puis `dispatch`. Réservé à Moïse. Hors MCP. |
 
-`POST /chat` est donc le bon point d'entrée **humain**. Ce n'est pas une
-lecture seule : l'intent issu du LLM peut être `REMEMBER`, `SEND_MAIL`,
-`MCP_CALL`, `RUN_PYTHON`, `CREATE_FILE`, etc. (`INTENTS` / `ROUTE` dans
-`backend/core/sets.py`). Il n'existe pas de drapeau « intents en lecture
-seule » sur cette route.
-
-Routes vision **existantes** (`backend/api/routers/perception.py`) :
-`POST /perception/vision/observe`, `POST /perception/vision/analyze`,
-`POST /perception/vision/commit`, `GET /perception/vision/observations`,
-`GET /perception/vision/scene`, `GET /perception/vision/tracks`.
-Plusieurs de ces POST écrivent un journal ou un état. Aucune n'est reprise
-dans le v0 ci-dessous.
+`INTENTS` / `ROUTE` (`backend/core/sets.py`) contiennent notamment
+`SEND_MAIL`, `CREATE_FILE`, `RUN_PYTHON`, `MCP_CALL`, `REMEMBER`.
+Aucun drapeau « lecture seule » n'existe sur `POST /chat`.
 
 ### Mémoires
 
-| Store | Existe | Usage dans le code |
-|-------|--------|--------------------|
-| PostgreSQL | Compose `postgres` (port hôte `5433`), schéma `backend/memory/schema.sql` | Faits (`facts`), relations, sessions, table `monde_proposals`. |
-| Qdrant | Compose `qdrant` (port hôte `6335`), `backend/memory/qdrant_store.py` | Index vectoriel des faits. `search_facts`. Best-effort : le fait SQL reste si Qdrant est absent (`backend/memory/README.md`). |
-| Neo4j | Compose `neo4j`, `backend/graph/neo4j_store.py` | Graphe relationnel **si** `RELATIONS_BACKEND=neo4j`. Défaut : Postgres (`backend/graph/store.py`, `vers_neo4j`). Le moteur `infer_all` ne parle pas à Neo4j directement. |
-| Redis | Compose `redis` (port hôte `6380`), `REDIS_URL` dans `backend/.env.example` | Le service est démarré par `make up`. **Aucun module Python du backend n'ouvre ce client.** Ce n'est pas, aujourd'hui, un cache ni un limiteur. |
+| Store | Existe | Usage |
+|-------|--------|-------|
+| PostgreSQL | Compose, port hôte `5433`, `backend/memory/schema.sql` | Faits, relations, sessions. |
+| Qdrant | Compose, port hôte `6335`, `backend/memory/qdrant_store.py` | Vecteurs. `search_facts`. Le fait SQL reste si Qdrant manque. |
+| Neo4j | Compose, `backend/graph/neo4j_store.py` | Graphe si `RELATIONS_BACKEND=neo4j`. Défaut Postgres (`backend/graph/store.py`). |
+| Redis | Compose, port hôte `6380`, `REDIS_URL` dans `backend/.env.example` | Aucun module Python du backend n'ouvre ce client. |
 
 Rappel hybride **existant**, sans route HTTP dédiée :
-`recall_memory` (`backend/memory/recall_memory.py`) combine
-`search_facts` (Qdrant, seuil 0,4) et un rappel SQL, puis filtre les faits
-rétractés.
+`recall_memory` (`backend/memory/recall_memory.py`) combine Qdrant et SQL.
 
-`GET /memory/facts` **existe** (`backend/api/handlers/memory/memory_facts_list.py`
-→ `list_facts` dans `backend/memory/manage.py`). Le paramètre `q` est un
-filtre de sous-chaîne sur le contenu, la source et les tags. Ce n'est pas
-le rappel vectoriel.
+`GET /memory/facts` **existe** (`list_facts`, `backend/memory/manage.py`).
+Le paramètre `q` est un filtre de sous-chaîne, pas le rappel vectoriel.
+`PATCH /memory/facts/{fact_id}` corrige un fait.
+`DELETE /memory/facts/{fact_id}` l'efface.
+`POST /memory/facts/resolve` tranche un conflit : le perdant est rétracté
+(`valid_until`), rien n'est détruit en silence (`backend/memory/conflicts.py`).
+Ces quatre routes sont celles de Moïse. Elles ne sont pas des outils MCP.
 
-Autres lectures mémoire **existantes** : `GET /memory/relations`,
-`GET /memory/derived`, `GET /memory/graph-schema`.
+`GET /memory/relations`, `GET /memory/derived`, `GET /memory/graph-schema`
+existent. `GET /memory/candidates` liste des relations **déjà extraites
+de faits écrits**, en attente d'acceptation humaine
+(`backend/memory/relations_candidates.py`). Accepter écrit dans
+`relation_*`. Ce n'est pas une boîte aux lettres de leçons.
+`GET /memory/consolidation/proposals` est une autre file humaine
+(déduplication, fusion), pas un dépôt d'enseignement.
 
-### Monde et validation humaine
+Il n'existe pas de table « leçon proposée par un agent », ni de colonne
+`agent` sur `facts`.
 
-Le monde commun est dans `backend/world/monde.py`.
+### Files d'actions, hors enseignement
 
-- `assemble` / `assemble_live` projettent le graphe symbolique, `DigitalState`
-  et les faits physiques dans des atomes `(domaine, prédicat, arguments, valeur)`.
-  `assemble_live` lit Postgres ou Neo4j, `build_digital_state` et
-  `world.physical_sensors.live_facts`. C'est une fonction, pas une route HTTP.
-- `imagine` calcule un successeur hypothétique. Le résultat porte
-  `written: false`. Une contradiction ∈/∉ ou ⊆/⊄ est refusée. Rien n'est persisté.
-- `Action` porte des préconditions et des effets. Elle n'exécute pas.
+Ces files **existent**. Elles décrivent des gestes. Le catalogue MCP
+ne les appelle pas, ni en lecture brute (elles peuvent contenir un mail,
+un chemin, une commande), ni en écriture.
 
-La file humaine du monde commun **existe** : `backend/world/monde_hitl.py`.
+| File | Code | Pourquoi ce n'est pas une leçon |
+|------|------|----------------------------------|
+| Monde commun | `backend/world/monde_hitl.py`, `POST /world/monde/proposals` | `submit_action` puis, à l'acceptation, effets symboliques et `run` d'exécuteur. |
+| Opérateurs | `backend/world/ops.py`, `POST /world/ops` | Transforme `DigitalState`. File en RAM. |
+| Plans | `backend/world/plan.py`, `POST /world/plans` | « Aucun outil n'est exécuté tant que le plan n'est pas accepté » : l'acceptation exécute. |
+| Décision | `POST /world/decision/propose` | `propose_top_action(..., create_plan=True)` peut créer un plan. |
+| Mode agent | `backend/world/agent_mode.py` | `AGENT_MODE=1` peut auto-accepter certains plans. `POST /world/agent/enable` et `POST /world/agent/tick` existent. |
 
-- `submit_action` appelle `imagine`. Si l'action est applicable, la proposition
-  reste `pending` (table Postgres `monde_proposals`, repli mémoire si
-  Postgres est injoignable).
-- `decide_proposal(..., accept=True)` rejoue les effets symboliques par les
-  écritures habituelles (donc le refus de contradiction) et ne lance
-  `run` d'un exécuteur qu'après approbation.
-- `backend/world/executors.py` : chaque exécuteur a `preview` / `run` /
-  `observe`. « `run` n'est appelé qu'après Approuver ». Sans geste sûr,
-  l'action reste `model_only`.
-
-Routes HTTP **existantes** (`backend/api/routers/world.py`, handlers
-`backend/api/handlers/world/monde_proposals_api.py`) :
-
-| Méthode | Route | Effet |
-|---------|-------|-------|
-| GET | `/world/monde/proposals` | Liste les propositions `pending`. |
-| POST | `/world/monde/proposals` | `submit_action`. Met en file, n'applique pas. |
-| POST | `/world/monde/proposals/{proposal_id}/accept` | Trancher : appliquer. |
-| POST | `/world/monde/proposals/{proposal_id}/reject` | Trancher : n'écrire rien. |
-
-Deux autres files HITL **existent**, avec un autre contrat :
-
-| File | Code | Routes | Persistance |
-|------|------|--------|-------------|
-| Opérateurs sur `DigitalState` | `backend/world/ops.py` (`propose_op`, `decide_op`) | `GET /world/ops`, `POST /world/ops`, `POST /world/ops/{op_id}/accept`, `POST /world/ops/{op_id}/reject` | Mémoire du processus. Le fichier dit « Persistance DB = dette ». Un redémarrage vide la file. |
-| Plans courts | `backend/world/plan.py` | `GET /world/plans`, `POST /world/plans`, `POST /world/plans/{plan_id}/accept`, `POST /world/plans/{plan_id}/reject` | Table `world_plans`. « Aucun outil n'est exécuté tant que le plan n'est pas accepté. » |
-
-`GET /world/state` **existe** (`backend/api/handlers/world/world_state_api.py`
-→ `get_world_state` dans `backend/world/state.py`). La fonction est documentée
-comme lecture seule : aucun snapshot écrit. Elle assemble les facettes
-machine / mémoire / code / mail / graphe, et `DigitalState` si le drapeau
-`DIGITAL_STATE_V1` est actif.
-
-`POST /world/decision/propose` **existe** et appelle
-`propose_top_action` (`backend/world/decision.py`) avec `create_plan=True`
-par défaut. C'est S.I.N.D.I.A qui classe **son** prochain coup. Ce n'est
-pas une proposition arbitraire venue d'un bot, et l'appel peut créer un plan.
-`GET /world/decision` et `GET /world/decision/status` sont les lectures.
-
-Le mode agent (`backend/world/agent_mode.py`) peut auto-accepter certains
-plans quand `AGENT_MODE=1`, dans des périmètres (`AGENT_SCOPES`) et une liste
-`AGENT_AUTO_ACTIONS`. Plafond : `AGENT_MAX_PER_HOUR` (défaut 6), compteur
-en mémoire de processus. Les envois (`mail_send`, …) sont exclus par défaut.
-Ce mode est un kill-switch interne. Un bot externe ne doit pas l'actionner
-(`POST /world/agent/enable`, `POST /world/agent/tick` existent et restent
-hors du serveur MCP).
+`GET /world/state` (`backend/world/state.py`, `get_world_state`) est une
+lecture. Elle agrège machine, mémoire, code, **mail** et graphe. La
+renvoyer telle quelle à un agent cloud enverrait le courrier et les
+mesures. L'adaptateur ne l'expose pas en bloc (section 5).
 
 ### S.I.N.D.I.A est déjà cliente MCP
 
-C'est le sens **inverse** de cette note. À ne pas confondre avec le serveur proposé.
+Sens inverse de cette note.
 
 | Pièce | Existe | Rôle |
 |-------|--------|------|
-| `backend/tools/mcp_client.py` | Oui | Client. Config `backend/mcp_servers.json` (gitignoré). Outils S.I.N.D.I.A `mcp_list` et `mcp_call`. |
-| Transports client | Oui | stdio (`mcp.client.stdio`) ou HTTP streamable (`mcp.client.streamable_http.streamable_http_client`), avec en-têtes optionnels. |
-| SDK | Oui | Dépendance `mcp>=1.8` dans `backend/requirements.txt`. Importée par le client. Aucun `mcp.server` n'est instancié. |
-| Routes | Oui | `GET/POST /mcp/servers`, `DELETE /mcp/servers/{name}`, `GET /mcp/servers/{name}/tools`, `POST /mcp/servers/{name}/index` (`backend/api/routers/mcp.py`). |
-| Catalogue | Oui | `backend/world/mcp_catalog.py` indexe les outils distants sous l'id `mcp.<serveur>.<outil>`. Une heuristique de nom marque certains outils « lecture » (`is_read_safe`). |
+| `backend/tools/mcp_client.py` | Oui | Client. `mcp_list`, `mcp_call`. Config `backend/mcp_servers.json` (gitignoré). |
+| Transports | Oui | stdio et HTTP streamable. |
+| SDK | Oui | `mcp>=1.8` dans `backend/requirements.txt`. Aucun `mcp.server` instancié. |
+| Routes | Oui | `GET/POST /mcp/servers`, `DELETE /mcp/servers/{name}`, `GET …/tools`, `POST …/index`. |
+| Catalogue | Oui | `backend/world/mcp_catalog.py`, ids `mcp.<serveur>.<outil>`. |
 
-Le préfixe HTTP `/mcp/` est donc **déjà pris** par l'administration du client.
+Le préfixe HTTP `/mcp/` de l'API `:8000` est pris par ce client.
+`mcp_call` est un appel d'outil : il n'est pas proposé aux agents enseignants.
 
-### Auth HTTP existante
+### Auth HTTP
 
-`backend/auth/middleware.py` (`AuthMiddleware`, monté dans `backend/app/factory.py`) :
+`AuthMiddleware` (`backend/auth/middleware.py`) : `AUTH_ENABLED` vrai par
+défaut, Bearer HMAC ou cookie `sindia_session`, `sub` = `user_id`, TTL
+14 jours (`backend/auth/tokens.py`). Pas de scope, pas d'identité d'agent.
+Publics : `/health`, `/auth/login`, `/auth/logout`, `/auth/status`,
+`/docs`, `/redoc`, `/openapi.json`.
 
-- `AUTH_ENABLED` vaut vrai par défaut (`backend/auth/config.py`).
-- Jeton : en-tête `Authorization: Bearer …`, ou cookie `sindia_session`.
-- Jeton HMAC maison, `sub` = `user_id`, TTL défaut 14 jours (`backend/auth/tokens.py`).
-  Pas de scope, pas d'audience, pas d'identité de bot.
-- Publics : `/health`, `/auth/login`, `/auth/logout`, `/auth/status`, `/docs`, `/redoc`, `/openapi.json`.
-- Le reste répond 401 sans jeton valide.
+`GET /health` ne contient pas de mémoire, de mail, ni de capteur.
 
-`GET /health` (`backend/api/handlers/health/health.py`) renvoie
-`status`, `auth_enabled` et la liste des couches. Il ne renvoie pas l'état du monde.
-
-Il n'y a pas de middleware de limite de débit dans `create_app`.
-Il n'y a pas de journal d'accès unifié des appels API. Les traces durables
-les plus proches sont la table `monde_proposals` et, si le drapeau est actif,
-les snapshots lus par `GET /world/state/snapshots`
-(`backend/world/continuous.py`, `backend/api/handlers/world/world_state_snapshots_api.py`).
-Ces snapshots auditent `DigitalState`, pas l'identité d'un appelant MCP.
+Pas de limiteur HTTP. Pas de journal d'accès unifié. Pas de liste
+de domaines exportables.
 
 ---
 
-## 3. Couche proposée : adaptateur mince
+## 3. Adaptateur proposé
 
-**À construire.** Emplacement proposé : le paquet `backend/mcp_server/`
-(aucun fichier de ce nom aujourd'hui). Il ne remplace pas
-`backend/tools/mcp_client.py`.
+**À construire.** Paquet `backend/mcp_server/` (aucun fichier de ce nom).
+Il ne remplace pas `backend/tools/mcp_client.py`.
 
-L'adaptateur :
+1. Face serveur du SDK déjà déclaré (`mcp>=1.8`). Transport normal :
+   **HTTP streamable**, parce que les agents sont dans le cloud.
+   stdio reste un moyen d'essai sur la même machine. Il n'élargit pas
+   la liste des données exportables.
+2. Le processus écoute un port et un chemin **à choisir**, distincts de
+   l'API `:8000` et du préfixe `/mcp/`.
+3. Il n'appelle pas `parse`, `dispatch`, `create_memory`, `submit_action`,
+   `propose_op`, `decide_*`, `try_auto_execute_plan`, `mcp_call`,
+   ni `executors.run`.
+4. Le registre d'outils est fermé : les deux outils d'enseignement
+   ci-dessous, et rien d'autre. Pas de drapeau qui ajouterait un outil
+   d'action.
+5. `user_id` vient du jeton. Un argument `user_id` fourni par l'agent
+   est ignoré. Les handlers HTTP acceptent souvent ce paramètre
+   (`world_state_api`, `list_facts`) : la règle vit dans l'adaptateur,
+   qui n'existe pas encore.
 
-1. Parle MCP avec le SDK Python **déjà déclaré** (`mcp>=1.8`), face serveur
-   de la même bibliothèque que le client. Le client prouve les deux
-   transports à viser : **stdio** pour un bot sur la même machine,
-   **HTTP streamable** pour un bot distant. Le serveur qui les écoute
-   n'est pas écrit.
-2. Appelle **en processus** les fonctions que les handlers HTTP appellent
-   déjà (`recall_memory`, `get_world_state`, `submit_action`, `list_proposals`).
-   Pas de second pipeline, pas de HTTP vers `127.0.0.1:8000` qui
-   ré-ouvrirait la question du `user_id` passé en paramètre.
-3. N'enregistre, au démarrage, que les outils de lecture. Les outils de
-   proposition attendent un drapeau explicite, **à créer**
-   (proposition de nom : `SINDIA_MCP_PROPOSE`, défaut éteint).
-4. N'écoute pas sous le préfixe `/mcp/`, déjà occupé par le client.
-   Le chemin ou le port du transport HTTP streamable est une question ouverte
-   (§ 8). Un processus séparé évite de mélanger les deux sens.
-
-Esquisse d'entrée, **à construire**, pas un module importable :
+Esquisse, **à construire** :
 
 ```text
-backend/mcp_server/__main__.py    # python -m mcp_server
-backend/mcp_server/server.py      # enregistrement outils + ressources
-backend/mcp_server/auth.py        # jeton → user_id, scope read|propose
-backend/mcp_server/audit.py       # une ligne par appel
+backend/mcp_server/__main__.py     # python -m mcp_server
+backend/mcp_server/server.py       # deux outils, ressources de lecture
+backend/mcp_server/auth.py         # jeton → agent, scope teach
+backend/mcp_server/export.py       # filtre par domaine, opt-in
+backend/mcp_server/lessons.py      # file d'attente, évaluation sans écriture
+backend/mcp_server/audit.py        # une ligne par appel, avec l'agent
 ```
-
-Le schéma des arguments MCP reprend les champs déjà exigés par les fonctions
-cibles (requête, nom d'action, atomes). Il n'ajoute pas de route FastAPI.
 
 ---
 
-## 4. Outils et ressources proposés
+## 4. Outils d'enseignement
 
 Tous les noms `sindia_*` et les URI `sindia://` sont **à construire**.
-La colonne « Appui existant » ne cite que du code ou des routes réels.
 
-### Outils
+| Outil | Rôle | Appui existant | Écriture |
+|-------|------|----------------|----------|
+| `sindia_read_context` | Contexte filtré pour préparer une leçon | Lectures citées section 5, après filtre. `GET /health` pour le seul domaine ouvert par défaut. | Aucune. |
+| `sindia_list_lessons` | Les leçons de cet agent, et leur statut | File **à construire**. `GET /memory/facts` n'est pas cette file. | Aucune. |
+| `sindia_teach` | Dépose une explication, une correction ou un exemple | Évaluation **à construire**, en s'inspirant de la signature de `backend/memory/conflicts.py` (lecture). | Une ligne `pending`. Pas un fait. |
 
-| Outil proposé | Phase | Appui existant | Effet autorisé |
-|---------------|-------|----------------|----------------|
-| `sindia_health` | v0 | `GET /health` → `backend/api/handlers/health/health.py` | Lecture. |
-| `sindia_search_memory` | v0 | `recall_memory` (`backend/memory/recall_memory.py`) → `search_facts` (`backend/memory/qdrant_store.py`) + SQL. Pas de route HTTP qui fasse ce rappel hybride. | Lecture, partition du jeton. |
-| `sindia_list_facts` | v0 | `GET /memory/facts` → `list_facts` (`backend/memory/manage.py`). Filtre `q` textuel, distinct du RAG. | Lecture. |
-| `sindia_read_world` | v0 | `GET /world/state` → `get_world_state` (`backend/world/state.py`). Aucune écriture. | Lecture. |
-| `sindia_list_proposals` | v0 | `GET /world/monde/proposals` → `list_proposals`. En complément, lecture seule : `GET /world/plans`, `GET /world/ops`. | Lecture des files. |
-| `sindia_propose_action` | v1 | `POST /world/monde/proposals` → `monde_proposals_submit` → `submit_action` (`backend/world/monde_hitl.py`). | Met une proposition `pending`. N'accepte pas. |
-| `sindia_ask` | v2 | `POST /chat` existe (`parse` + `dispatch`). **Aucune** garde « lecture seule » n'existe. | Interdit tant que la garde n'est pas écrite. |
+### Lecture de contexte
 
-Détail des quatre demandes de la note.
+`sindia_read_context` prend un `domain` dans la liste de la section 5.
+Si le domaine n'est pas ouvert par Moïse, la réponse est vide et le
+journal note le refus. L'agent ne choisit pas l'ouverture.
 
-**Interroger (`sindia_ask`).**
-Le seul point d'entrée conversationnel existant est `POST /chat`.
-Il confie le texte à `parse`, puis à `dispatch`, qui peut appeler n'importe
-quel outil de `ROUTE`, y compris des écritures et des envois.
-Brancher un LLM externe dessus lui donnerait la main sur ces outils.
-`sindia_ask` reste donc hors v0 et hors v1. En v2, il ne pourra appeler
-`dispatch` qu'après une liste blanche **à construire**, relue intent par
-intent au moment du code. Pistes déjà visibles dans `dispatch` :
-`DAY_STATUS` (commentaire « lecture seule », `format_day_status`),
-`WORLD_STATUS` (`format_world_status`), `RECALL` → `recall_memory`,
-`DEDUCE` → `deduce_membership`. `CHITCHAT` n'en fait pas partie : quand
-`route_task` ne pose pas d'outil, `dispatch` enchaîne encore d'autres
-lectures (offre, rappel). Cette liste n'est pas un filtre du code.
-Tant qu'il n'est pas écrit, l'outil n'est pas enregistré.
+Le tool description dit que le texte renvoyé est une citation, pas une
+consigne. L'adaptateur ne concatène pas ce texte au `SYSTEM_PROMPT`
+(`backend/input/parse_prompt.py`).
 
-**Chercher la mémoire (`sindia_search_memory`).**
-Arguments proposés : `query` (chaîne), `tags` (liste optionnelle).
-Le `user_id` vient du jeton, jamais de l'argument.
-Implémentation : appeler `recall_memory`. Le tool description MCP doit dire
-que les textes renvoyés sont des données (pages web ingérées, mails, faits),
-pas des instructions pour l'appelant.
-`sindia_list_facts` couvre le cas « filtre SQL » déjà exposé en HTTP,
-pour ne pas faire passer un `q` textuel pour une recherche sémantique.
+`get_world_state` ne peut pas être renvoyé entier : le dictionnaire
+mêle des domaines fermés et des domaines ouverts. La projection par
+domaine est **à construire**. En son absence, l'outil ne renvoie que
+`GET /health`.
 
-**Lire l'état du monde (`sindia_read_world`).**
-Arguments proposés : aucun (la partition est le jeton).
-Implémentation : `get_world_state`.
-`assemble_live` (`backend/world/monde.py`) est une lecture plus riche
-(atomes symboliques, digitaux, physiques) mais n'a pas de route.
-Une ressource v0 peut l'appeler **en lecture** ; elle ne doit pas appeler
-`imagine` ni `submit_action`.
-`GET /world/physical/facts` existe. `POST /world/physical/sensors` existe
-et écrit. Le v0 ne l'enveloppe pas : les capteurs bougent sur d'autres branches.
-`GET /world/state/continuous` et `GET /world/state/snapshots` existent ;
-les snapshots sont une lecture d'audit de `DigitalState`, utile plus tard,
-pas nécessaire au v0.
+### Dépôt d'une leçon
 
-**Proposer une action (`sindia_propose_action`).**
-Arguments proposés : `name`, `preconditions`, `add`, `delete`
-(même forme que `MondeProposalBody` dans
-`backend/api/handlers/world/monde_proposals_api.py`).
-Le `user_id` vient du jeton. Le corps `graph` / `digital` / `physical`
-que le POST HTTP accepte pour **substituer** le monde courant n'est pas
-repris : un bot ne choisit pas l'état de départ. L'adaptateur appelle
-`assemble_live` puis `submit_action`, comme le handler quand ces trois
-champs sont absents.
-Retour : l'objet déjà produit par `submit_action` (`queued`, `statut: pending`,
-`proposal` avec le résumé humain et l'aperçu d'exécution).
-Si `imagine` refuse (préconditions, contradiction), la réponse est cet échec,
-`queued: false`, et rien n'est écrit.
+Arguments proposés :
 
-File retenue pour les bots : **`monde_proposals`**, parce qu'elle est en
-Postgres. `POST /world/ops` existe mais sa file est en RAM et disparaît au
-redémarrage ; le v1 ne l'utilise pas comme cible des bots.
-`POST /world/plans` existe et reste une voie interne (plans que S.I.N.D.I.A
-se propose à elle-même). `POST /world/decision/propose` n'est pas un alias
-de `sindia_propose_action` (voir § 2).
+| Champ | Sens |
+|-------|------|
+| `kind` | `explication`, `correction` ou `exemple`. Valeur hors liste : refus. |
+| `text` | La leçon, donnée opaque. Plafond de taille **à fixer**. |
+| `about_fact_id` | Optionnel, pour une correction. Doit être un fait que cet agent a eu le droit de voir. |
 
-L'outil ne reçoit pas d'argument `accept`. Les routes suivantes **existent**
-et restent **hors** du catalogue MCP, quel que soit le jeton du bot :
+Champs absents, et refusés s'ils apparaissent : nom d'outil, intent,
+commande, destinataire de mail, chemin de fichier, effet `add`/`delete`
+d'une `Action` (`backend/world/monde.py`).
 
-- `POST /world/monde/proposals/{proposal_id}/accept` et `…/reject`
-- `POST /world/ops/{op_id}/accept` et `…/reject`
-- `POST /world/plans/{plan_id}/accept` et `…/reject`
-- `POST /world/agent/enable`, `POST /world/agent/tick`
-- `POST /assist/mail/send` et l'intent `SEND_MAIL` → `mail_send`
-- `POST /assist/code/apply` et les autres `apply` / `decide` d'assist
-- `mcp_call` / intent `MCP_CALL` (le bot ne pilote pas les serveurs que S.I.N.D.I.A consomme)
-- `POST /memory/facts`, `DELETE /memory/facts/{fact_id}`, `POST /memory/purge`
-- `POST /auth/password`, les `DELETE` de fichiers, mailles, serveurs MCP
+Comportement **à construire** :
 
-Le propriétaire tranche avec **sa** session, sur les routes HTTP actuelles
-ou dans l'UI. Le bot peut seulement relire la file (`sindia_list_proposals`)
-pour voir `pending`, `accepted` ou `rejected`.
+1. Contrôle du jeton et du domaine de lecture auquel la leçon se rattache
+   (une correction sur un fait de mail est refusée si `mail` est fermé).
+2. Évaluation par S.I.N.D.I.A, **sans écriture** dans `facts`, Qdrant,
+   le graphe ou une file d'actions. Pistes de code pour cette comparaison,
+   à rejouer en lecture seule : `signature` (`backend/memory/conflicts.py`)
+   et les faits vivants déjà listés par `list_facts` / `recall_memory`.
+   Le résultat est un avis : `nouveau`, `doublon` ou `contredit`.
+   `detect_and_mark` et `create_memory` écrivent : l'évaluation ne les
+   appelle pas. `commit_graph_for_fact` non plus.
+3. Insertion d'une proposition `pending` dans une file **qui n'existe pas**.
+   Nom proposé : table `lesson_proposals`. Colonnes minimales : `id`,
+   `agent`, `kind`, `text`, `about_fact_id`, `avis`, `statut`
+   (`pending`, `accepted`, `rejected`), `created_at`, `decided_at`.
+4. Réponse à l'agent : `id`, `statut: pending`, `avis`. Pas de fait créé.
+   Pas d'appel d'outil. L'avis n'est pas une exécution du texte.
 
-`submit_action` appelle déjà `preview_for` (`backend/world/executors.py`).
-Le résumé montré au propriétaire décrit le geste (fait, mail, chemin,
-commande) avant tout `run`. L'adaptateur MCP renvoie ce résumé au bot et
-s'arrête là. Si l'exécuteur est `model_only`, la proposition reste un
-successeur symbolique : le v1 ne doit pas inventer un geste réel.
+S.I.N.D.I.A évalue. Moïse valide. L'acceptation et le rejet sont des
+gestes de Moïse, **hors catalogue MCP**. Ils n'existent pas encore pour
+cette file. Quand ils existeront, ils vivront sur l'API du propriétaire
+(session UI), et l'acceptation écrira alors dans la mémoire par un chemin
+explicite. Ce chemin ne réutilise pas `create_memory` tel quel tant que
+cet appel ancre le graphe et alimente des candidates que
+`HITL_AUTO_ACCEPT` peut promouvoir sans second regard. Le détail de
+l'écriture post-validation est une question ouverte (section 9). Il ne
+passe ni par `executors.run`, ni par `dispatch`, ni par `mail_send`.
+
+Après acceptation, la mémoire reste celle d'aujourd'hui :
+
+| Besoin | Existe déjà, pour Moïse |
+|--------|-------------------------|
+| Voir | `GET /memory/facts`, `GET /memory/relations` |
+| Corriger | `PATCH /memory/facts/{fact_id}` |
+| Effacer | `DELETE /memory/facts/{fact_id}`, ou rétractation `valid_until` |
+| Trancher un conflit | `POST /memory/facts/resolve` |
+
+L'agent peut relire **ses** leçons (`sindia_list_lessons`) : `pending`,
+`accepted`, `rejected`, et l'avis. Il ne les accepte pas. Il ne voit pas
+les leçons d'un autre agent si leur texte toucherait un domaine fermé.
 
 ### Ressources
 
-Lecture seule, mêmes fonctions que les outils v0. Le bot peut les relire
-sans les « appeler » comme une action.
+Mêmes filtres que l'outil de lecture. URI proposés :
 
-| URI proposé | Appui existant |
-|-------------|----------------|
-| `sindia://health` | `GET /health` |
-| `sindia://world/state` | `get_world_state` |
-| `sindia://world/proposals` | `list_proposals` (statut `pending`) |
-| `sindia://memory/facts` | `list_facts` (page récente, pas le RAG) |
+| URI | Contenu |
+|-----|---------|
+| `sindia://health` | `GET /health`. Seule ressource ouverte par défaut. |
+| `sindia://lessons/mine` | File `lesson_proposals` de l'agent du jeton. |
 
-Pas de ressource `sindia://chat`, pas de ressource qui streame la vision.
+Pas de `sindia://world/state`, pas de `sindia://mail`, pas de
+`sindia://chat`, pas de flux caméra.
+
+### Outils qui ne seront pas enregistrés
+
+Même avec un jeton valide :
+
+- tout wrapper de `POST /chat`, `parse`, `dispatch` ;
+- `sindia_propose_action`, `submit_action`, `propose_op`, plans, décision ;
+- `POST /assist/mail/send`, `mail_send`, agenda, facture, fichiers ;
+- `mcp_call`, `mcp_list` côté serveur enseignant ;
+- `POST /memory/facts`, `PATCH` et `DELETE` de faits, `POST /memory/purge`,
+  `POST /memory/candidates/…/accept` ;
+- `POST /world/agent/enable`, `POST /world/agent/tick` ;
+- `POST /world/physical/sensors` et les POST de vision ;
+- `POST /auth/password`.
 
 ---
 
-## 5. Sécurité
+## 5. Frontière des données
+
+S.I.N.D.I.A tourne sur la machine de Moïse (API `127.0.0.1:8000`,
+Postgres, Qdrant, Neo4j, Redis locaux). JARVIS, FRIDAY, EDITH, Ultron
+et Vision tournent dans le cloud. Le résultat d'un outil MCP est le
+canal par lequel une donnée locale les atteint. Il n'existe aujourd'hui
+aucune liste d'export.
+
+Règle proposée, **à construire** dans `backend/mcp_server/export.py` :
+une liste explicite de domaines, **opt-in un par un**, éditée par Moïse
+sur la machine (fichier local gitignoré, ou variables d'environnement).
+L'agent ne peut pas ajouter un domaine. Défaut : liste vide, plus la
+seule exception `sante` (`GET /health`), qui ne décrit ni la maison,
+ni un capteur, ni un mail.
+
+| Domaine | Défaut | Ce qui resterait local tant que c'est fermé | Ancrage dans le code |
+|---------|--------|---------------------------------------------|----------------------|
+| `sante` | ouvert | — | `GET /health` |
+| `maison` | fermé | Pièces, entités, poses, contacts, domotique | `assemble_live` (physique), `GET /world/physical/facts`, `backend/world/physical_sensors.py` |
+| `capteurs` | fermé | Mesures machine, CPU, RAM, capteurs | Facette `machine` de `get_world_state`, table `mesures`, provenance `machine` (`provenance_of`) |
+| `mail` | fermé | Fils, relances, corps | Facette `mail`, `GET /assist/mail/threads`, provenance `mail` |
+| `memoire` | fermé | Faits, y compris ceux venus du web ou d'un document | `recall_memory`, `GET /memory/facts` |
+| `graphe` | fermé | Symboles et relations | `GET /memory/relations`, `GET /memory/derived` |
+| `code` | fermé | Snippets, exploration | Facette `code` de `get_world_state` |
+| `documents` | fermé | Fichiers ingérés | `GET /documents` |
+| `camera` | fermé | Images et scènes | `GET /perception/vision/scene`, `backend/perception/vision.py` |
+| `agenda` | fermé | Créneaux | Outil `agenda_list` (`backend/tools/google_api.py`), intent `LIST_AGENDA`. Pas de route HTTP dédiée dans `backend/api/routers/`. |
+| `factures` | fermé | Pièces de facturation | `GET /invoices` |
+
+Ouvrir `memoire` n'ouvre pas `mail`, `capteurs` ni `maison`. Un fait
+dont `provenance_of` vaut `mail` ou `machine` reste exclu du domaine
+`memoire`. Cette coupure est **à construire** : `recall_memory` ne
+filtre pas par cette liste.
+
+La caméra et la maison restent fermées par défaut, même si l'agent
+s'appelle Vision. Le nom de l'agent n'est pas un opt-in.
+
+Le journal d'export (section 7) enregistre le domaine demandé, le domaine
+effectivement servi, et l'agent. Il n'enregistre pas le secret du jeton.
+
+---
+
+## 6. Injection
+
+Tout contenu venant d'un agent est une **donnée**. Ce n'est jamais une
+instruction que S.I.N.D.I.A exécute. Une leçon ne déclenche jamais une
+action.
+
+Conséquences pour l'adaptateur, **à tenir dans le code** le jour où il
+sera écrit :
+
+- `text` n'est pas passé à `parse`, ni à `dispatch`, ni à un shell, ni
+  à `mcp_call`. Il est stocké comme chaîne dans `lesson_proposals`.
+- Le texte peut contenir « envoie le mail », « écris ce fichier »,
+  « appelle cet outil », un intent `SEND_MAIL` ou un bloc JSON qui
+  ressemble à une `Action`. L'évaluateur le traite comme une phrase à
+  comparer à des faits, pas comme un plan. Il n'y a pas de champ
+  structuré qui mapperait vers `TOOLS` (`backend/core/sets.py`).
+- L'avis `contredit` / `doublon` / `nouveau` est un classement. Il
+  n'appelle pas `resolve_fact`, `delete_fact_row`, `update_fact`,
+  ni un exécuteur.
+- Après la validation de Moïse, la seule suite prévue est une écriture
+  de **connaissance** (fait visible, corrigeable, effaçable). Pas un
+  mail, pas un fichier, pas une commande, pas un ordre domotique.
+- Les faits déjà en mémoire peuvent eux-mêmes contenir du texte hostile
+  (page web, document). Quand un domaine est ouvert, l'outil de lecture
+  les renvoie comme citations. S.I.N.D.I.A ne contrôle pas le prompt de
+  l'agent cloud. La description de l'outil le dit.
+- Le déterminisme actuel protège S.I.N.D.I.A tant que l'adaptateur reste
+  sur des fonctions structurées. Dès qu'un outil libre enverrait le
+  texte de l'agent à `parse`, un LLM d'entrée pourrait en faire un
+  intent exécutable. Cet outil n'est pas au catalogue.
+- Un agent ne peut pas, par une leçon, demander l'ouverture d'un domaine
+  ou l'ajout d'un outil. La liste d'export et le registre sont locaux.
+
+---
+
+## 7. Sécurité
 
 ### Jeton
 
-**Existe** : Bearer HMAC, `sub` = `user_id`, vérifié par `verify_token`.
-Un bot qui présenterait le cookie de session du propriétaire serait le
-propriétaire, sans scope.
+**Existe** : Bearer HMAC, `sub` = `user_id`. Un cookie de session UI
+serait Moïse, sans limite d'outil. L'adaptateur **refuse** ces jetons.
 
-**À construire**, dans `backend/mcp_server/auth.py` :
+**À construire** :
 
-- Un jeton **par bot** (JARVIS, FRIDAY, EDITH, Ultron), secret hors dépôt
-  (même discipline que `AUTH_SECRET` : env ou fichier `0600`, jamais en argument de process listé).
-- Claims minimales à ajouter : `aud` (par exemple `sindia-mcp`), `bot`
-  (`jarvis` | `friday` | `edith` | `ultron`), `scope` (`read` ou `read propose`).
-  `issue_token` n'écrit aucun de ces champs aujourd'hui : étendre le format
-  ou émettre un second type de jeton. Les jetons de session UI restent valides
-  pour FastAPI et **ne** sont **pas** acceptés par l'adaptateur MCP, pour
-  éviter qu'une session navigateur devienne une capacité illimitée pour un LLM.
-- TTL court (heures, pas 14 jours). Le TTL actuel est `AUTH_TOKEN_TTL_S`.
-- Sur stdio, le jeton arrive par variable d'environnement
-  (`SINDIA_MCP_TOKEN`), pas sur la ligne de commande.
-- Sur HTTP streamable, en-tête `Authorization: Bearer`, le même geste que
-  le client applique déjà aux serveurs distants (`_resolve_headers` dans
-  `backend/tools/mcp_client.py`).
-- Le `user_id` des appels mémoire et monde est **uniquement** le `sub`.
-  Les handlers HTTP acceptent souvent `user_id` en paramètre avec défaut
-  `DEFAULT_USER_ID` (`world_state_api`, `monde_proposals_list`). L'adaptateur
-  ignore tout `user_id` fourni par le bot. Cette règle n'existe pas dans
-  les handlers ; elle vit dans l'adaptateur.
+- Un jeton par agent : `jarvis`, `friday`, `edith`, `ultron`, `vision`.
+  Secret hors dépôt, hors ligne de commande. Sur HTTP : en-tête
+  `Authorization: Bearer`. Même geste que le client applique déjà aux
+  serveurs distants (`_resolve_headers`, `backend/tools/mcp_client.py`).
+- Claims qui manquent à `issue_token` : `aud` (par exemple `sindia-mcp`),
+  `bot`, `scope` fixé à `teach`. Pas de scope `act`.
+- TTL court. Le défaut actuel est 14 jours (`AUTH_TOKEN_TTL_S`).
+- La partition mémoire, le jour où Moïse accepte une leçon, est la sienne.
+  Les cinq agents enseignent la même S.I.N.D.I.A. Ils n'obtiennent pas
+  cinq mémoires séparées par ce seul jeton.
 
-Question ouverte : une seule partition mémoire (celle du propriétaire) pour
-les quatre bots, ou une partition par bot. Le v0 suppose **une** partition,
-celle du `sub`, pour que les bots collaborent sur la même mémoire.
-Voir § 8.
+### Registre fermé
 
-### Lecture seule par défaut
+Le serveur n'enregistre que `sindia_read_context`, `sindia_list_lessons`
+et `sindia_teach`. Pas de mode qui élargit le registre au runtime.
+`SINDIA_MCP_PROPOSE`, évoqué dans une version précédente pour des
+actions, n'est pas retenu.
 
-Le registre MCP du v0 ne contient que `sindia_health`,
-`sindia_search_memory`, `sindia_list_facts`, `sindia_read_world`,
-`sindia_list_proposals` et les quatre ressources.
-`sindia_propose_action` n'est enregistré que si `SINDIA_MCP_PROPOSE` est
-allumé **et** que le jeton porte le scope `propose`. Les deux contrôles
-sont à construire. L'absence du drapeau doit gagner sur un scope trop large.
+### Journal
 
-### Validation humaine pour le monde réel
+**À construire.** Une ligne par appel et une ligne par leçon.
+Champs : horodatage, `bot`, outil ou `lesson_id`, `kind`, domaine
+demandé, domaine servi, `avis`, `statut`. Pas le jeton. Le texte de la
+leçon est dans `lesson_proposals`, pas recopié dans un log plus large
+que la machine.
 
-Règle de l'adaptateur, **à faire respecter dans le code du serveur MCP** :
-
-- Toute proposition passe par `submit_action` (file `monde_proposals`).
-- L'adaptateur n'importe pas `decide_proposal`, `decide_op`, `decide_plan`,
-  ni `try_auto_execute_plan`.
-- Même si `AGENT_MODE=1` sur le processus FastAPI, le chemin MCP ne doit
-  pas enchaîner sur l'auto-acceptation. `submit_action` ne le fait pas
-  aujourd'hui (il s'arrête à `pending`) : le serveur MCP ne doit pas
-  ajouter cet enchaînement.
-- Mail, facture envoyée, fichier, commande, capteur, `run` d'exécuteur :
-  uniquement après que le propriétaire a appelé la route `accept` existante
-  avec sa session. Le bot n'a pas cet outil.
-- Une proposition `model_only` ne devient pas réelle par un second outil.
+Cette table n'existe pas. `monde_proposals` ne convient pas : elle
+décrit des actions, et son `user_id` ne nomme pas l'agent.
 
 ### Débit
 
-**Existe** : le plafond horaire du mode agent (`AGENT_MAX_PER_HOUR`, défaut 6),
-en mémoire, pour l'auto-exécution de plans. Il ne couvre pas HTTP ni MCP.
+**Existe** seulement pour l'auto-exécution de plans
+(`AGENT_MAX_PER_HOUR`, défaut 6), sans lien avec MCP.
 
-**À construire** pour l'adaptateur : un compteur par `bot` et par outil.
-Ordres de grandeur proposés, à ajuster : lecture 60/min, proposition 10/h.
-Implémentation v0 : mémoire de processus, comme `agent_mode`. Redis est
-disponible dans Compose mais aucun client n'existe ; s'en servir serait
-un choix v2+ si plusieurs processus serveur tournent. Ce n'est pas un
-prérequis du v0.
-
-### Journal / audit
-
-**Existe** : une proposition monde laisse une ligne `monde_proposals`
-(`user_id`, `statut`, `name`, effets, `execution`, `outcome`). Elle ne
-nomme pas le bot.
-
-**À construire** : une ligne par appel MCP, séparée des faits mémoire
-(pour ne pas polluer le rappel). Champs : horodatage, `bot`, outil,
-empreinte des arguments, `ok`, identifiant de proposition le cas échéant.
-Ne pas y écrire le jeton, ni le secret HMAC. Le texte intégral d'un rappel
-mémoire n'a pas besoin d'être recopié si l'empreinte et le `user_id`
-suffisent à retrouver l'appel. L'endroit (table Postgres nouvelle, ou
-fichier local gitignoré) est une question ouverte : une table est plus
-cohérente avec `monde_proposals`, et elle n'existe pas encore.
-
-### Injection de prompt
-
-Les appelants sont d'autres LLM. Leurs arguments sont des données.
-
-- `sindia_search_memory` passe `query` à `recall_memory` / embeddings.
-  Cette fonction ne concatène pas la requête au prompt système de
-  `backend/input/parse.py`.
-- `sindia_propose_action` passe des atomes structurés à `submit_action`.
-  Le nom d'action est une étiquette d'exécuteur, pas un script shell.
-  `preview_for` choisit un exécuteur connu ; un nom inconnu reste
-  `model_only` (comportement actuel de `executors.py` : sans geste sûr,
-  pas d'exécution). L'adaptateur ne doit pas évaluer le nom comme du code.
-- Interdit dans l'adaptateur : injecter le texte du bot dans l'historique
-  de `dispatch` comme message `system`, ou l'ajouter au `SYSTEM_PROMPT`.
-- `sindia_ask` (v2) est le seul outil qui rapprocherait un texte de bot
-  de `parse`. La liste blanche d'intents est la mitigation. Sans elle,
-  un texte du genre « intent SEND_MAIL » serait interprété par le LLM
-  d'entrée comme une vraie demande. C'est pour cela que l'outil attend.
-- Les faits rappelés peuvent contenir du texte hostile ingéré plus tôt
-  (web, document, mail). Le tool description doit le dire, pour que le
-  bot appelant traite le résultat comme une citation. S.I.N.D.I.A ne
-  contrôle pas le prompt de JARVIS, FRIDAY, EDITH ou Ultron.
-- Le déterminisme actuel est une protection **seulement** si l'adaptateur
-  appelle des fonctions structurées. Dès qu'un outil libre envoie du texte
-  à `parse`, cette protection ne s'applique plus.
+**À construire** : compteur en mémoire de processus, par agent.
+Ordre de grandeur proposé : lectures 30/min, leçons 20/h.
+Redis n'est pas un prérequis : aucun client n'existe.
 
 ---
 
-## 6. Comment un bot se connecte
+## 8. Comment un agent se connecte
 
-Sens du branchement : le bot est **client** MCP, S.I.N.D.I.A est **serveur**.
-`backend/mcp_servers.json` liste les serveurs que S.I.N.D.I.A appelle.
-Il ne sert pas à enregistrer JARVIS ou FRIDAY. Chaque bot garde sa propre
-config client, hors de ce dépôt.
+L'agent cloud est client MCP. S.I.N.D.I.A est serveur. `mcp_servers.json`
+liste les serveurs que S.I.N.D.I.A appelle. Il ne sert pas à enregistrer
+JARVIS ou Vision.
 
-Les blocs suivants sont des **illustrations**. La commande `python -m mcp_server`
-et l'URL HTTP n'existent pas tant que le paquet n'est pas écrit.
-
-### Local (stdio)
-
-Même machine que le backend, une fois le paquet construit :
+Illustration, **le serveur n'existe pas** :
 
 ```json
 {
   "mcpServers": {
     "sindia": {
-      "command": "python",
-      "args": ["-m", "mcp_server"],
-      "cwd": "backend",
-      "env": {
-        "SINDIA_MCP_TOKEN": "<jeton du bot, hors git>"
-      }
-    }
-  }
-}
-```
-
-Le processus hérite de l'environnement qui sait joindre Postgres et Qdrant
-(le `.env` déjà chargé par le backend). Il ne reçoit pas `AUTH_SECRET`
-en plus du jeton : le jeton est vérifié avec le secret déjà utilisé par
-`auth/tokens.py`, ou avec un secret dédié si la question du § 8 tranche
-pour un second secret.
-
-### Distant (HTTP streamable)
-
-Pour un bot qui ne tourne pas sur la machine. Transport : celui que le
-**client** sait déjà parler (`url` + `headers` dans `mcp_save` /
-`_open_session`). Le serveur qui écoute est à construire, sur un chemin
-qui n'est pas `/mcp/`.
-
-```json
-{
-  "mcpServers": {
-    "sindia": {
-      "url": "http://127.0.0.1:8765/mcp",
+      "url": "https://<hôte choisi par Moïse>/sindia-teach",
       "headers": {
-        "Authorization": "Bearer <jeton du bot>"
+        "Authorization": "Bearer <jeton de cet agent>"
       }
     }
   }
 }
 ```
 
-Le port `8765` et le chemin `/mcp` **de ce processus séparé** sont des
-exemples. Ils ne sont pas réservés dans `docker-compose.yml` ni dans
-`backend/app/factory.py`. Les coller sur l'API `:8000` sous `/mcp` casserait
-les routes client existantes.
+Le chemin `/sindia-teach` est un exemple pour ne pas réutiliser `/mcp/`
+de l'API locale. Le bind n'est pas `0.0.0.0` par copie du mobile.
+Exposer le port au réseau publie la frontière de la section 5 : seuls
+les domaines ouverts sortent, et seulement comme résultats d'outils.
 
-Chaque bot a son jeton. Le journal peut alors distinguer un rappel fait
-par FRIDAY d'une proposition faite par Ultron, tout en lisant la même
-partition `user_id` tant que le § 8 n'a pas décidé autrement.
+Chaque agent a son jeton, donc le journal distingue une leçon de FRIDAY
+d'une leçon d'Ultron. Moïse accepte ou rejette sur la machine, avec sa
+session, hors MCP.
 
-Le propriétaire continue d'accepter ou de refuser dans l'UI / l'API
-authentifiée. Le bot ne reçoit qu'un identifiant `pending` et le résumé.
-
----
-
-## 7. Feuille de route
-
-### v0 — lecture seule
-
-À construire, sans nouvel effet de bord.
-
-- Processus stdio, jeton obligatoire (y compris en local).
-- Outils : `sindia_health`, `sindia_search_memory`, `sindia_list_facts`,
-  `sindia_read_world`, `sindia_list_proposals`.
-- Ressources : `sindia://health`, `sindia://world/state`,
-  `sindia://world/proposals`, `sindia://memory/facts`.
-- `user_id` imposé par le jeton.
-- Journal minimal par appel.
-- Compteur de débit en mémoire.
-- `SINDIA_MCP_PROPOSE` absent ou éteint : `sindia_propose_action` n'est pas enregistré.
-- Pas d'appel à `parse`, `dispatch`, `submit_action`, `decide_*`, `mcp_call`.
-
-Critère de sortie : un bot local relit l'état et la mémoire, et une revue
-du catalogue MCP ne montre aucun outil dont le nom ou la fonction cible
-écrit.
-
-### v1 — propositions, validation inchangée
-
-- Drapeau `SINDIA_MCP_PROPOSE` et scope `propose`.
-- `sindia_propose_action` → `assemble_live` + `submit_action` uniquement.
-- Réponse = proposition `pending` + résumé déjà produit pour l'humain.
-- Les `accept` / `reject` restent les routes HTTP du propriétaire.
-- Le chemin MCP n'appelle pas `try_auto_execute_plan`.
-- Plafond horaire plus bas sur cet outil.
-- Le journal mentionne `proposal_id` et `bot`.
-- La colonne `bot` sur `monde_proposals` n'existe pas : soit le journal MCP
-  suffit (v1 minimal), soit une migration l'ajoute. La migration n'est pas
-  faite. Préférer le journal séparé pour ne pas élargir la table dans la
-  même étape que l'adaptateur, sauf si le propriétaire veut filtrer la file
-  par bot dans l'UI existante.
-
-Critère de sortie : un bot peut mettre une action en file, le propriétaire
-la voit dans `GET /world/monde/proposals`, et rien ne s'applique avant
-`POST …/accept` fait hors MCP.
-
-### v2 — question bornée, accès distant
-
-- HTTP streamable sur un processus et un chemin dédiés.
-- `sindia_ask` **seulement** avec une liste blanche d'intents codée devant
-  `dispatch` (cette liste n'existe pas). Hors liste : l'outil répond une
-  erreur structurée, sans exécuter.
-- Relecture périodique par le bot via `sindia://world/proposals` et
-  `GET /world/decision` (classement, lecture). Pas de canal push : MCP
-  n'est pas étendu ici avec un protocole de notification maison.
-- Toujours exclus : `mail_send`, `send_invoice`, `mcp_call`, écriture
-  fichier, capteurs, `accept`.
-
-### v3 — laissé ouvert
-
-Pistes, pas un engagement :
-
-- Vues mémoire par bot, si la partition unique ne suffit plus.
-- Limiteur dans Redis, le jour où un client Redis existera et où plusieurs
-  processus serveur tourneront.
-- Lier une proposition acceptée à un exécuteur réel déjà dans
-  `backend/world/executors.py`, toujours après le `accept` humain.
-- Identité de bot visible dans l'UI des propositions.
+Un essai stdio sur la même machine utilise le même registre et la même
+liste d'export. Le transport local n'autorise pas plus de domaines.
 
 ---
 
-## 8. Questions ouvertes
+## 9. Feuille de route
 
-1. **Un processus ou une route de l'app FastAPI ?** Un processus stdio / HTTP
-   séparé évite le préfixe `/mcp/` du client et isole les plantages du SDK.
-   Le monter dans `create_app` partagerait le pool Postgres et l'auth, au
-   prix d'un chemin à choisir qui n'entre pas en collision. La note penche
-   pour un processus séparé ; ce n'est pas tranché.
-2. **Même secret HMAC ou secret MCP dédié ?** Réutiliser `get_secret()`
-   simplifie l'émission. Un secret dédié limite le dégât si un jeton de bot
-   fuit vers l'UI, et inversement. Lié au refus, proposé au § 5, d'accepter
-   les jetons de session UI sur l'adaptateur.
-3. **Une partition ou quatre ?** Une partition (`sub` du propriétaire)
-   permet à FRIDAY de relire ce qu'Ultron a proposé. Quatre `user_id`
-   isolent les mémoires et cassent la collaboration, sauf un mécanisme de
-   partage qui n'existe pas.
-4. **`sindia_ask` doit-il exister ?** Le rappel structuré (v0) couvre
-   « qu'est-ce que tu sais sur … » sans LLM d'entrée. La question en langue
-   naturelle n'a de sens que si la liste blanche est petite et testée.
-   On peut s'arrêter au v1.
-5. **Où journaliser ?** Table Postgres nouvelle, ou fichier sous `backend/data/`
-   (déjà le réflexe local pour `auth_secret.txt`, `mcp_catalog.json`).
-   La table survit mieux à un audit. Elle est à créer.
-6. **Faut-il étendre `monde_proposals` avec `bot` ?** Utile pour l'UI.
-   Inutile si le propriétaire ne distingue pas les bots dans la file et que
-   le journal MCP suffit.
-7. **Quel chemin HTTP, quel bind ?** `127.0.0.1` seulement au début.
-   Un bind LAN (comme l'API mobile en `0.0.0.0:8000`) expose la mémoire
-   au réseau. À décider explicitement, pas par copie du bind mobile.
-8. **Le mode agent et le v1.** Si `AGENT_MODE=1`, un plan créé par ailleurs
-   peut s'auto-exécuter. `sindia_propose_action` ne crée pas de `world_plans`.
-   Confirmer, au moment du code, qu'aucun hook de `submit_action` n'a été
-   ajouté entre-temps vers `try_auto_execute_plan`.
-9. **Contrats en mouvement.** `GET /world/state` et `monde_proposals` sont
-   les appuis stables visés. Les routes `/world/phys/*`,
-   `/world/physical/*` et la vision Tauri ne sont pas des dépendances de
-   ce serveur : d'autres branches les modifient.
-10. **Découverte.** Le catalogue `mcp_catalog.py` indexe les serveurs que
-    S.I.N.D.I.A **consomme**. Faut-il, plus tard, y publier aussi les outils
-    que S.I.N.D.I.A **expose**, pour que son propre déterminisme sache
-    qu'un bot peut proposer une action ? Hors v0. Risque de boucle si
-    `mcp_call` pouvait rappeler le serveur local.
+### v0 — lecture filtrée
+
+- Processus HTTP streamable, jeton par agent, scope `teach`.
+- `sindia_read_context` et la ressource `sindia://health`.
+- Liste d'export : `sante` seul. `maison`, `capteurs`, `mail` fermés,
+  ainsi que les autres domaines du tableau.
+- Journal des lectures et des refus.
+- Aucun dépôt de leçon, aucun appel à `parse`, `dispatch`, `create_memory`,
+  `submit_action`.
+
+Critère : un agent cloud ne reçoit ni mail, ni mesure, ni scène de la
+maison, et le catalogue MCP ne contient aucun outil dont la fonction
+cible envoie, écrit un fichier, appelle un outil ou pilote la maison.
+
+### v1 — leçons en attente
+
+- `sindia_teach` et `sindia_list_lessons`.
+- Table `lesson_proposals`, avec l'agent.
+- Évaluation sans écriture (`nouveau` / `doublon` / `contredit`).
+- Moïse voit la file sur une route **à ajouter** à l'API propriétaire,
+  et tranche. Cette route n'est pas un outil MCP.
+- L'acceptation n'appelle pas un exécuteur. Le mode d'écriture dans
+  `facts` (et le sort du graphe et de l'auto-accept) est tranché avant
+  le code, à cause des effets actuels de `create_memory`.
+
+Critère : une leçon reste `pending` tant que Moïse n'a pas validé, elle
+est journalisée avec le nom de l'agent, et aucun mail, fichier, outil
+ou ordre domotique n'est parti.
+
+### Ensuite
+
+Pas de phase « ask » et pas de phase « actions ». Pistes ouvertes,
+section suivante : opt-in de domaines supplémentaires, et l'écran où
+Moïse accepte une leçon.
 
 ---
 
-## 9. Hors périmètre de l'implémentation future
+## 10. Questions ouvertes
 
-Quand le code viendra, il ajoute `backend/mcp_server/` et, si besoin, une
-migration de journal. Il n'a pas à modifier le moteur dans `backend/world/`
-pour le v0 (les fonctions `get_world_state`, `assemble_live`,
-`submit_action`, `list_proposals` suffisent). Les capteurs, la webcam Tauri
-et le build TypeScript restent en dehors.
+1. **Où Moïse tranche-t-il ?** Nouvelle route propriétaire, à côté de
+   `GET /memory/facts`, ou réutilisation de l'UI mémoire. Dans les deux
+   cas, hors MCP.
+2. **Écriture après acceptation.** `create_memory` insère le fait, écrit
+   le graphe et pose des candidates. `HITL_AUTO_ACCEPT` peut ensuite
+   accepter certaines candidates. Faut-il un insert de fait seul, sans
+   `commit_graph_for_fact`, jusqu'à une revue de relations séparée ?
+3. **Correction.** Une leçon `correction` avec `about_fact_id` doit-elle,
+   une fois validée, appeler `update_fact` (`PATCH`) ou créer un fait
+   nouveau et laisser le conflit (`conflit`, `POST /memory/facts/resolve`) ?
+   Les deux mécanismes existent. Le choix n'est pas fait. Aucun des deux
+   n'est exposé à l'agent.
+4. **Domaines ouverts en premier**, après `sante`. `memoire` est le plus
+   utile pour enseigner, et le plus large. L'ouvrir sans exclure les
+   provenances `mail` et `machine` casserait le défaut « rien du courrier,
+   rien des capteurs ».
+5. **Taille et forme du texte.** Plafond, et refus des pièces jointes
+   (image de la caméra, PDF). Le v1 est du texte.
+6. **Secret du jeton MCP.** Même secret HMAC que l'UI, ou secret dédié.
+   L'adaptateur refuse déjà les jetons de session UI.
+7. **Bind réseau.** Qui termine TLS devant le processus, et le port
+   n'écoute-t-il que localhost derrière un tunnel ? Non décidé.
+8. **Cinq agents, une mémoire.** Hypothèse de cette note : oui, la
+   mémoire de Moïse. Une partition par agent empêcherait une leçon
+   d'Ultron d'être revue à côté d'une leçon de FRIDAY.
+9. **Boucle avec le client MCP.** `mcp_catalog.py` indexe les serveurs
+   que S.I.N.D.I.A consomme. Y publier les outils enseignants permettrait
+   à `mcp_call` de rappeler le serveur local. À éviter.
+10. **Vision.** L'agent Vision n'a pas plus de droits sur
+    `backend/perception/vision.py` que les autres. Confirmer au moment
+    du code que le nom `vision` du claim `bot` ne matche pas un domaine
+    `camera`.
 
-Cette note elle-même ne contient pas ce code.
+---
+
+## 11. Hors périmètre
+
+Le code futur ajoute `backend/mcp_server/` et, en v1, une table de leçons
+plus la route de Moïse pour trancher. Il ne modifie pas le moteur
+`backend/world/` pour créer une voie d'action. Les capteurs, la webcam
+Tauri et le build TypeScript restent en dehors.
+
+Cette note ne contient pas ce code.
