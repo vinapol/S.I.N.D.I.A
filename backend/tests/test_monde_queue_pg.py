@@ -54,6 +54,9 @@ def test_pending_proposal_survives_memory_reset():
     forget_memory()
     listed = list_proposals(uid)
     assert any(row["id"] == pid for row in listed["data"])
+    row = next(r for r in listed["data"] if r["id"] == pid)
+    assert row["prediction"]["action"] == "classer"
+    assert row["prediction"]["expected_add"][0]["args"] == ["humain", "mortel"]
     # rejet pour ne pas laisser la ligne (et sans écriture graphe)
     decided = decide_proposal(uid, pid, accept=False)
     assert decided["statut"] == "rejected"

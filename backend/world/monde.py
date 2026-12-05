@@ -266,6 +266,38 @@ def assemble_live(user_id: str) -> Monde:
     )
 
 
+def assemble_observed(user_id: str) -> Monde:
+    """Monde observé pour comparer avant / après une action.
+
+    Comme ``assemble_live``, mais l'état numérique vient du cache
+    ``world.continuous`` (pas de reconstruction complète, qui relit machine,
+    mails et agenda). Chaque source absente est simplement omise.
+    """
+    graph = None
+    digital = None
+    physical: list[dict] = []
+    try:
+        from core.relations_graph import get_full_graph
+
+        graph = get_full_graph(user_id)
+    except Exception:
+        graph = None
+    try:
+        import world.continuous as cont
+
+        cached = cont.get_cached_state(user_id)
+        digital = cached if isinstance(cached, dict) else None
+    except Exception:
+        digital = None
+    try:
+        from world.physical_sensors import live_facts
+
+        physical = live_facts(user_id)
+    except Exception:
+        physical = []
+    return assemble(graph=graph, digital=digital, physical=physical)
+
+
 @dataclass(frozen=True)
 class Action:
     """Préconditions et effets sur le monde commun. Pas d'exécution."""

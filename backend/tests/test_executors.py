@@ -435,3 +435,64 @@ def test_project_and_env_roots_stay_inside(tmp_path, monkeypatch):
     queued = submit_action("ada", action, assemble())
     assert str(proj / "note.txt") in queued["proposal"]["summary"]
     assert queued["proposal"]["execution"]["model_only"] is False
+
+
+def test_outcome_keeps_status_and_adds_comparison(monkeypatch):
+    stored = {}
+
+    def write(path, content):
+        stored[str(path)] = content
+        return {"ok": True}
+
+    monkeypatch.setattr("world.executors._write_text", write)
+    monkeypatch.setattr("world.executors._read_text", lambda path: stored.get(str(path)))
+    action = action_for_goal("créer une note bilan : tout va bien", "organisation")
+    queued = submit_action("ada", action, assemble())
+    pred = queued["proposal"]["prediction"]
+    assert pred and pred["basis"] == "prior" and pred["expected_add"]
+    assert "Je m'attends à" in queued["proposal"]["summary"]
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    outcome = decided["outcome"]
+    assert outcome["status"] == "success"
+    assert outcome["comparison"]["class"] == "confirmed"
+    assert outcome["comparison"]["surprise_bits"] < 1.0
+
+
+def test_machine_action_comparison_is_unverifiable():
+    plan = preview_for("reduire_ram", "u")
+    out = execute_and_verify({"name": "reduire_ram", "user_id": "u", "execution": plan, "add": []})
+    assert out["status"] == "model_only"
+    assert out["comparison"]["class"] == "unverifiable"
+
+
+def test_run_failure_is_not_a_wrong_prediction(monkeypatch):
+    monkeypatch.setattr("world.executors._run_pytest", lambda path: {"ok": False, "error": "pytest absent"})
+    monkeypatch.setattr("world.executors._write_text", lambda p, c: {"ok": False, "error": "disque"})
+    monkeypatch.setattr("world.executors._read_text", lambda path: None)
+    action = action_for_goal("lancer les tests backend/tests/test_compare.py", "code")
+    queued = submit_action("ada", action, assemble())
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    assert decided["outcome"]["status"] == "failed"
+    assert decided["outcome"]["comparison"]["class"] == "run_failed"
+
+
+def test_world_snapshots_feed_side_effects(monkeypatch):
+    import world.monde_hitl as hitl
+
+    stored = {}
+    worlds = iter(
+        [
+            assemble(graph={"instances": set()}),
+            assemble(graph={"instances": {("intrus", "ensemble")}}),
+        ]
+    )
+    monkeypatch.setattr("world.executors._write_text", lambda p, c: stored.update({str(p): c}) or {"ok": True})
+    monkeypatch.setattr("world.executors._read_text", lambda path: stored.get(str(path)))
+    monkeypatch.setattr(hitl, "_observe_world", lambda uid: next(worlds))
+    action = action_for_goal("créer une note intrus : rien", "organisation")
+    queued = submit_action("ada", action, assemble())
+    decided = decide_proposal("ada", queued["proposal"]["id"], accept=True, writers=_writers())
+    comp = decided["outcome"]["comparison"]
+    assert decided["outcome"]["status"] == "success"
+    assert comp["side_effects"] is True
+    assert comp["side_effect_atoms"][0]["args"] == ["intrus", "ensemble"]

@@ -291,3 +291,19 @@ def _offline_service(blob: str, hits: list[str]) -> str | None:
         if f"SINDIA_OFFLINE:{name}" in blob:
             return name
     return None
+
+
+@pytest.fixture(autouse=True)
+def _monde_action_stats_in_memory():
+    """Les statistiques d'action ne touchent jamais la base pendant les tests."""
+    try:
+        import world.action_stats as stats
+    except Exception:
+        yield
+        return
+    previous = stats.stats_backend()
+    stats.set_stats_backend("memory")
+    stats.clear_memory()
+    yield
+    stats.clear_memory()
+    stats.set_stats_backend(previous)
