@@ -45,6 +45,18 @@ CSRF_HEADER = "x-sindia-request"
 CSRF_VALUE = "1"
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
+# Copie au chargement. Les tests patchent soit ce nom
+# (``auth.middleware.AUTH_ENABLED``), soit ``auth.config.AUTH_ENABLED``.
+# Une valeur identique à la copie suit la config ; une valeur remplacée prime.
+AUTH_ENABLED = auth_config.AUTH_ENABLED
+_AUTH_SNAPSHOT = AUTH_ENABLED
+
+
+def _auth_enabled() -> bool:
+    if AUTH_ENABLED is not _AUTH_SNAPSHOT:
+        return bool(AUTH_ENABLED)
+    return bool(auth_config.AUTH_ENABLED)
+
 
 def bearer_token(request: Request) -> str | None:
     auth = request.headers.get("authorization") or request.headers.get("Authorization")
@@ -63,7 +75,7 @@ def cookie_csrf_failure(request: Request) -> JSONResponse | None:
     Le Bearer (Expo) n'est pas concerné. Un Bearer invalide ne sert pas à
     contourner le contrôle pendant que le cookie de session est présent.
     """
-    if not auth_config.AUTH_ENABLED:
+    if not _auth_enabled():
         return None
     if request.method not in _UNSAFE_METHODS:
         return None
@@ -158,7 +170,7 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if not auth_config.AUTH_ENABLED:
+        if not _auth_enabled():
             state = _ensure_state(scope)
             state["user_id"] = None
             state["auth_optional"] = True
