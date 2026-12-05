@@ -48,7 +48,7 @@ def _http(
     *,
     token: str | None = None,
     query: bytes = b"",
-) -> tuple[int, bytes, bytes]:
+) -> tuple[int, bytes, dict[str, str]]:
     """Appel ASGI brut : httpx normalise ``..`` avant que la route ne le voie."""
     headers: list[tuple[bytes, bytes]] = []
     if token:
@@ -85,11 +85,8 @@ def _http(
     body = b"".join(
         m.get("body", b"") for m in events if m["type"] == "http.response.body"
     )
-    ctype = b""
-    for key, value in raw_headers:
-        if key.lower() == b"content-type":
-            ctype = value
-    return status, body, ctype
+    headers = {key.decode().lower(): value.decode() for key, value in raw_headers}
+    return status, body, headers
 
 
 @pytest.fixture
@@ -283,12 +280,43 @@ def test_legit_media_and_own_invoice(roots, auth_on):
     assert status == 200
     assert body == b"LEGIT_MEDIA"
 
-    status, body, ctype = _http(
+    status, body, headers = _http(
         app, "/media/invoices/alice/drafts/a.pdf", token=token
     )
     assert status == 200
     assert body == b"%PDF alice-own"
-    assert b"application/pdf" in ctype
+    assert "application/pdf" in headers.get("content-type", "")
+    assert headers.get("content-length") == str(len(body))
+    assert 'filename="a.pdf"' in headers.get("content-disposition", "")
+
+
+def test_symlink_swapped_after_resolve(roots, auth_off, monkeypatch: pytest.MonkeyPatch):
+    """Un lien posé après l'identité vérifiée ne doit pas être suivi."""
+    media, _ = roots
+    folder = media / "vision"
+    folder.mkdir()
+    legit = folder / "ok.txt"
+    legit.write_text("LEGIT_MEDIA", encoding="utf-8")
+    outside = media.parent / "swapped-secret.txt"
+    outside.write_text("SWAPPED_SECRET", encoding="utf-8")
+
+    import importlib
+
+    handler = importlib.import_module("api.handlers.media_io.media_file")
+    real_identity = handler._file_identity
+
+    def identity_then_swap(path: Path):
+        info = real_identity(path)
+        if Path(path) == legit and not legit.is_symlink():
+            legit.unlink()
+            legit.symlink_to(outside)
+        return info
+
+    monkeypatch.setattr(handler, "_file_identity", identity_then_swap)
+    status, body, _ = _http(_app(), "/media/vision/ok.txt")
+    assert status == 404
+    assert b"SWAPPED_SECRET" not in body
+    assert b"LEGIT_MEDIA" not in body
 
 
 def test_invoice_requires_identity_when_auth_disabled(roots, auth_off):
