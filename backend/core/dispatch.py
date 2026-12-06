@@ -179,7 +179,11 @@ def _chain_auto_remember_pages(result: dict, args: dict) -> dict:
     fn = get_tool("create_memory")
     if fn is None:
         return result
-    sargs = {"user_id": args.get("user_id", DEFAULT_USER_ID), **(step.get("args") or {})}
+    # Identité session en dernier : un user_id dans step.args ne doit jamais
+    # remplacer l'identité authentifiée (isolation workspaces / IDOR).
+    step_args = dict(step.get("args") or {})
+    step_args.pop("user_id", None)
+    sargs = {**step_args, "user_id": args.get("user_id", DEFAULT_USER_ID)}
     try:
         res = fn(**prepare_args("create_memory", sargs))
     except Exception as e:
@@ -237,7 +241,9 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
         fn = get_tool(step["task"])
         if fn is None:
             break
-        sargs = {"user_id": args.get("user_id", DEFAULT_USER_ID), **(step.get("args") or {})}
+        step_args = dict(step.get("args") or {})
+        step_args.pop("user_id", None)
+        sargs = {**step_args, "user_id": args.get("user_id", DEFAULT_USER_ID)}
         res = fn(**prepare_args(step["task"], sargs))
         seen.add((step["task"], json.dumps(step.get("args") or {}, sort_keys=True)))
 
@@ -505,7 +511,9 @@ def _run_triggered_tools(result: dict, args: dict, user_message: str) -> dict:
                 available_not_run.append(tool)
             continue
         try:
-            res = t_fn(**prepare_args(tool, {"user_id": user_id, **t_args}))
+            safe_t_args = dict(t_args or {})
+            safe_t_args.pop("user_id", None)
+            res = t_fn(**prepare_args(tool, {**safe_t_args, "user_id": user_id}))
         except Exception:
             if tool not in available_not_run:
                 available_not_run.append(tool)

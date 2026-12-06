@@ -198,9 +198,23 @@ def test_effects_verify_exec():
     assert bad["verified"] is False
 
 
-def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
-    """Chemin réel _try_run_via_ide avec service monkeypatché."""
+def test_run_python_ide_requires_hitl(svc, ide_root, monkeypatch):
     monkeypatch.setenv("IDE_ENABLED", "1")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
+    config.reload_from_env()
+    import ide.service as ide_service_mod
+
+    monkeypatch.setattr(ide_service_mod, "get_ide_service", lambda: svc)
+    out = run_python_mod.run_python("moise", code="print('ide-hello')")
+    assert out.get("via") == "ide"
+    assert out.get("needs_hitl") is True or out.get("verdict") == "needs_hitl"
+    assert out.get("ok") is False
+
+
+def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
+    """Chemin réel _try_run_via_ide avec service monkeypatché (HITL off)."""
+    monkeypatch.setenv("IDE_ENABLED", "1")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
     config.reload_from_env()
     import ide.service as ide_service_mod
 
@@ -211,6 +225,11 @@ def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
     assert out.get("ok") is True
     assert "ide-hello" in (out.get("stdout") or "")
     assert "donnees_non_fiables" in (out.get("stdout") or "")
+    # Workspace pyrun éphémère nettoyé
+    ws_root = ide_root / "ws" / "moise"
+    if ws_root.is_dir():
+        leftovers = [p for p in ws_root.iterdir() if p.name.startswith("pyrun-")]
+        assert leftovers == []
 
 
 def test_wrap_marker_matches_trust_helper():

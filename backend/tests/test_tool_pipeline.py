@@ -52,24 +52,71 @@ def test_pipeline_requires_hitl_decision():
 
 
 def test_hitl_decision_one_shot():
-    approved = approve_decision("test-pipe", PROPOSAL, human_channel=True)
+    patch = "# stub\n"
+    paths = ["tools/user/x.py"]
+    approved = approve_decision(
+        "test-pipe", PROPOSAL, patch_text=patch, patch_paths=paths, human_channel=True
+    )
     assert approved["ok"] is True
     token = approved["decision_id"]
-    first = consume_decision("test-pipe", token, proposal=PROPOSAL)
+    first = consume_decision(
+        "test-pipe", token, proposal=PROPOSAL, patch_text=patch, patch_paths=paths
+    )
     assert first["ok"] is True
-    second = consume_decision("test-pipe", token, proposal=PROPOSAL)
+    second = consume_decision(
+        "test-pipe", token, proposal=PROPOSAL, patch_text=patch, patch_paths=paths
+    )
     assert second["ok"] is False
     assert second["error"] == "already_consumed"
 
 
+def test_hitl_decision_bound_to_patch():
+    """La validation humaine porte sur le patch exact, pas seulement la proposition."""
+    paths = ["tools/user/rank_helper.py"]
+    good_patch = "--- a/tools/user/rank_helper.py\n+++ b/tools/user/rank_helper.py\n+ok\n"
+    evil_patch = "--- a/auth/tokens.py\n+++ b/auth/tokens.py\n+pwn\n"
+    approved = approve_decision(
+        "test-pipe",
+        PROPOSAL,
+        patch_text=good_patch,
+        patch_paths=paths,
+        human_channel=True,
+    )
+    # Même proposition, autre patch → refus
+    bad = consume_decision(
+        "test-pipe",
+        approved["decision_id"],
+        proposal=PROPOSAL,
+        patch_text=evil_patch,
+        patch_paths=paths,
+    )
+    assert bad["ok"] is False
+    assert bad["error"] == "patch_mismatch"
+
+
 def test_pipeline_eval_and_export():
-    approved = approve_decision("test-pipe", PROPOSAL, human_channel=True)
+    paths = ["tools/user/rank_helper.py"]
+    patch = (
+        "--- a/tools/user/rank_helper.py\n"
+        "+++ b/tools/user/rank_helper.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+def helper():\n"
+        "+    return 1\n"
+    )
+    approved = approve_decision(
+        "test-pipe",
+        PROPOSAL,
+        patch_text=patch,
+        patch_paths=paths,
+        human_channel=True,
+    )
     out = run_tool_pipeline(
         "test-pipe",
         PROPOSAL,
         decision_id=approved["decision_id"],
-        patch_paths=["tools/user/rank_helper.py"],
-        _testing={"fake_metrics": {"score": 0.9, "pass_rate": 0.9}, "allow_fake_metrics": True},
+        patch_paths=paths,
+        patch_text=patch,
+        _testing={"fake_metrics": {"score": 0.9, "pass_rate": 0.9}},
     )
     assert out["ok"] is True
     assert out["code_forge_hot_path"] is False
@@ -77,6 +124,36 @@ def test_pipeline_eval_and_export():
     assert out["export"]["ok"] is True
     assert out["export"]["needs_hitl"] is True
     assert out["install_hitl"]["needs_hitl"] is True
+
+
+def test_fake_metrics_flag_alone_does_nothing(monkeypatch):
+    """Sans PYTEST_CURRENT_TEST, allow_fake_metrics ne force pas le score."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    paths = ["tools/user/rank_helper.py"]
+    patch = "+x\n"
+    approved = approve_decision(
+        "test-pipe", PROPOSAL, patch_text=patch, patch_paths=paths, human_channel=True
+    )
+    # Simule un appel « prod » : pas de contexte pytest
+    import self_improve.tool_pipeline as tp
+
+    monkeypatch.setattr(tp, "_testing_context", lambda: False)
+    out = run_tool_pipeline(
+        "test-pipe",
+        PROPOSAL,
+        decision_id=approved["decision_id"],
+        patch_paths=paths,
+        patch_text=patch,
+        _testing={
+            "fake_metrics": {"score": 0.99, "pass_rate": 1.0},
+            "allow_fake_metrics": True,
+        },
+    )
+    # Sans fake, le score réel (baseline) ne doit pas être forcé à better
+    # (peut ok ou pas selon baseline) — l'essentiel : pas de fake appliqué.
+    if out.get("ok") and out.get("eval"):
+        assert out["eval"].get("fake") is not True
+
 
 
 def test_export_uses_forbidden_check():

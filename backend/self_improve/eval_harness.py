@@ -219,12 +219,10 @@ def run_eval(
             },
         }
 
-    # fake_metrics : tests only
+    # fake_metrics : uniquement sous pytest (pas de flag client).
     allow_fake = False
     if fake_metrics is not None:
-        allow_fake = _testing_context() or bool(
-            _testing and _testing.get("allow_fake_metrics")
-        )
+        allow_fake = _testing_context()
         if not allow_fake:
             _LOG.warning("fake_metrics refused outside tests")
             return {"ok": False, "error": "fake_metrics_forbidden"}

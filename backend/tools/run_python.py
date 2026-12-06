@@ -222,6 +222,19 @@ def _try_run_via_ide(
     if not config.IDE_ENABLED:
         return None
 
+    # Pas d'exécution sandbox sans validation humaine quand HITL est exigé.
+    if getattr(config, "IDE_REQUIRE_HITL", True):
+        return {
+            "ok": False,
+            "verdict": "needs_hitl",
+            "error": "run_python via IDE requiert une approbation HITL",
+            "stdout": "",
+            "stderr": "",
+            "via": "ide",
+            "needs_hitl": True,
+            "status": "needs_hitl",
+        }
+
     try:
         svc = get_ide_service()
         if not svc.enabled or svc.get_backend() is None:
@@ -280,8 +293,21 @@ def _try_run_via_ide(
                 "via": "ide",
             }
         finally:
+            # confirm=True : sinon delete est no-op sous IDE_REQUIRE_HITL
+            # (workspace pyrun orphelin). Éphémère → force cleanup.
             try:
-                svc.delete_workspace(slug, user_id=uid)
+                svc.delete_workspace(slug, confirm=True, user_id=uid)
+            except Exception:
+                pass
+            # Filet : rmtree direct si le service a échoué silencieusement
+            try:
+                from ide.paths import workspace_dir
+
+                wdir = workspace_dir(slug, user_id=uid)
+                if wdir.is_dir():
+                    import shutil
+
+                    shutil.rmtree(wdir, ignore_errors=True)
             except Exception:
                 pass
     except Exception:  # noqa: BLE001

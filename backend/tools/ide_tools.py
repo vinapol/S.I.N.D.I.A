@@ -28,9 +28,11 @@ def _svc():
 
 
 def _strip_llm_bypass(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Ignore tout hitl_bypass / approved injecté via kwargs LLM."""
+    """Ignore hitl_bypass / approved / user_id injectés via kwargs LLM."""
     kwargs.pop("hitl_bypass", None)
     kwargs.pop("approved", None)
+    # Un user_id dans **kwargs (plan/LLM) ne doit jamais écraser le paramètre.
+    kwargs.pop("user_id", None)
     return kwargs
 
 

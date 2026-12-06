@@ -205,14 +205,29 @@ def run_tool_pipeline(
     if not is_enabled():
         return {"ok": False, "error": "self_improve_disabled"}
 
-    consumed = consume_decision(user_id, decision_id or "", proposal=proposal)
+    paths = list(patch_paths or ["tools/user/self_improve_helper.py"])
+    consumed = consume_decision(
+        user_id,
+        decision_id or "",
+        proposal=proposal,
+        patch_text=patch_text,
+        patch_paths=paths,
+    )
     if not consumed.get("ok"):
         return {
             "ok": False,
             "error": consumed.get("error") or "hitl_required",
             "needs_hitl": True,
-            "message": "proposition non approuvée — décision HITL serveur requise",
+            "message": (
+                "proposition/patch non approuvés — décision HITL serveur "
+                "liée au patch exact requise"
+            ),
         }
+
+    # Re-contrôle B5 sur le patch approuvé (défense en profondeur).
+    export_gate = export_patch_safe(paths, patch_text=patch_text, user_id=user_id)
+    if not export_gate.get("ok"):
+        return export_gate
 
     gate = check_budget(cycles=1)
     if not gate.get("ok"):
@@ -238,16 +253,16 @@ def run_tool_pipeline(
         "workspace": workspace.get("slug"),
     }
 
+    # fake_metrics : uniquement sous pytest (pas de flag client allow_*).
     fake_metrics = None
-    if _testing and isinstance(_testing, dict):
-        if _testing_context() or _testing.get("allow_fake_metrics"):
-            fake_metrics = _testing.get("fake_metrics")
+    if _testing_context() and isinstance(_testing, dict):
+        fake_metrics = _testing.get("fake_metrics")
 
     eval_report = run_eval(
         user_id,
         fake_metrics=fake_metrics,
         consume=True,
-        _testing={"allow_fake_metrics": bool(fake_metrics)} if fake_metrics else None,
+        _testing={"fake_metrics": fake_metrics} if fake_metrics else None,
     )
     if not eval_report.get("ok"):
         return eval_report
@@ -257,12 +272,10 @@ def run_tool_pipeline(
     tool_req: dict[str, Any] | None = None
 
     if better:
-        paths = patch_paths or ["tools/user/self_improve_helper.py"]
-        export = export_patch_safe(paths, patch_text=patch_text, user_id=user_id)
-        if export.get("ok"):
-            tool_req = create_tool_request_note(
-                user_id, proposal, eval_report=eval_report
-            )
+        export = export_gate
+        tool_req = create_tool_request_note(
+            user_id, proposal, eval_report=eval_report
+        )
 
     consume_budget(cycles=1)
 

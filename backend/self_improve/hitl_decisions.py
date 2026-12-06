@@ -29,16 +29,25 @@ def proposal_hash(proposal: dict[str, Any] | None) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def patch_hash(patch_text: str | None) -> str:
+    blob = (patch_text or "").encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
 def approve_decision(
     user_id: str,
     proposal: dict[str, Any],
     *,
+    patch_text: str = "",
+    patch_paths: list[str] | None = None,
     ttl_s: float = DEFAULT_TTL_S,
     human_channel: bool = True,
 ) -> dict[str, Any]:
-    """Émet un jeton one-shot. Uniquement pour canal humain (UI / HITL).
+    """Émet un jeton one-shot lié à la proposition **et** au patch exact.
 
-    Si ``human_channel=False`` (ex. appel outil LLM) → refuse.
+    Uniquement pour canal humain (UI / HITL). Si ``human_channel=False``
+    (ex. appel outil LLM) → refuse. Le patch doit être re-présenté à
+    ``consume_decision`` / ``run_tool_pipeline`` à l'identique.
     """
     uid = (user_id or "").strip()
     if not uid:
@@ -47,12 +56,17 @@ def approve_decision(
         return {"ok": False, "error": "human_channel_required"}
 
     ph = proposal_hash(proposal)
+    pth = patch_hash(patch_text)
+    paths_key = json.dumps(list(patch_paths or []), sort_keys=True, ensure_ascii=False)
+    paths_h = hashlib.sha256(paths_key.encode("utf-8")).hexdigest()
     token = secrets.token_urlsafe(32)
     now = time.time()
     entry = {
         "decision_id": token,
         "user_id": uid,
         "proposal_hash": ph,
+        "patch_hash": pth,
+        "paths_hash": paths_h,
         "created_at": now,
         "expires_at": now + max(1.0, float(ttl_s)),
         "consumed": False,
@@ -64,6 +78,7 @@ def approve_decision(
         "ok": True,
         "decision_id": token,
         "proposal_hash": ph,
+        "patch_hash": pth,
         "expires_at": entry["expires_at"],
     }
 
@@ -73,8 +88,10 @@ def consume_decision(
     decision_id: str,
     *,
     proposal: dict[str, Any] | None = None,
+    patch_text: str | None = None,
+    patch_paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Consomme un jeton one-shot. Refuse pending / déjà consommé / TTL / mismatch."""
+    """Consomme un jeton one-shot. Refuse pending / TTL / mismatch proposition|patch."""
     uid = (user_id or "").strip()
     if not uid:
         return {"ok": False, "error": "user_id_required"}
@@ -103,6 +120,18 @@ def consume_decision(
             ph = proposal_hash(proposal)
             if ph != entry.get("proposal_hash"):
                 return {"ok": False, "error": "proposal_mismatch"}
+        # Patch lié à la décision humaine (obligatoire si la décision en a un)
+        expected_patch = entry.get("patch_hash")
+        if expected_patch:
+            if patch_text is None:
+                return {"ok": False, "error": "patch_required"}
+            if patch_hash(patch_text) != expected_patch:
+                return {"ok": False, "error": "patch_mismatch"}
+        if entry.get("paths_hash") and patch_paths is not None:
+            paths_key = json.dumps(list(patch_paths or []), sort_keys=True, ensure_ascii=False)
+            paths_h = hashlib.sha256(paths_key.encode("utf-8")).hexdigest()
+            if paths_h != entry.get("paths_hash"):
+                return {"ok": False, "error": "paths_mismatch"}
         entry["consumed"] = True
         entry["consumed_at"] = now
         entry["status"] = "consumed"
@@ -110,4 +139,5 @@ def consume_decision(
             "ok": True,
             "decision_id": key,
             "proposal_hash": entry.get("proposal_hash"),
+            "patch_hash": entry.get("patch_hash"),
         }
