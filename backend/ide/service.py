@@ -5,7 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 from ide import config
-from ide import diagnostics, exec_ops, fs_ops, git_ops, probe, proc_ops, test_ops, workspace
+from ide import (
+    diagnostics,
+    exec_ops,
+    fs_ops,
+    git_ops,
+    install_ops,
+    probe,
+    proc_ops,
+    test_ops,
+    workspace,
+)
 from ide.backend_base import ExecBackend
 from ide.backend_bwrap import BwrapBackend
 from ide.backend_fake import FakeBackend
@@ -312,6 +322,55 @@ class IdeService:
         except Exception as exc:  # noqa: BLE001
             return error_result(str(exc))
 
+    # --- Install (HITL + allowlist proxy) ---
+
+    def install(
+        self,
+        slug: str,
+        manager: str,
+        packages: list[str],
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return install_ops.install(
+                backend, slug, manager, packages, timeout_s=timeout_s
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def install_execute(
+        self,
+        slug: str,
+        token: str | None = None,
+        *,
+        proposal_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Exécute une proposition d'install après acceptation HITL."""
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return install_ops.install_execute_approved(
+                backend,
+                slug,
+                token,
+                proposal_id=proposal_id,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
 
 _SERVICE: IdeService | None = None
 
@@ -328,5 +387,9 @@ def reset_ide_service_for_tests() -> None:
     _SERVICE = None
     try:
         proc_ops.reset_procs_for_tests()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        install_ops.reset_install_proposals_for_tests()
     except Exception:  # noqa: BLE001
         pass

@@ -1,0 +1,222 @@
+"""Tests ide.install — validation paquets, HITL, allowlist, execute after approve."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ide import config
+from ide import install_ops, proxy_allowlist
+from ide.backend_fake import FakeBackend
+from ide.proxy_allowlist import DEFAULT_ALLOWLIST, is_redirect_chain_allowed, is_url_allowed
+from ide.service import IdeService, reset_ide_service_for_tests
+
+
+@pytest.fixture()
+def ide_root(tmp_path, monkeypatch):
+    root = tmp_path / "sindia-ide"
+    root.mkdir()
+    monkeypatch.setenv("SINDIA_IDE_ROOT", str(root))
+    monkeypatch.setenv("IDE_ENABLED", "1")
+    monkeypatch.setenv("IDE_BACKEND", "fake")
+    monkeypatch.setenv("IDE_DISK_MB", "64")
+    monkeypatch.setenv("IDE_HOST_FREE_MIN_MB", "1")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
+    monkeypatch.setenv("IDE_REQUIRE_PACKAGE_PINS", "1")
+    monkeypatch.delenv("IDE_INSTALL_ALLOWLIST", raising=False)
+    config.reload_from_env()
+    reset_ide_service_for_tests()
+    install_ops.reset_install_proposals_for_tests()
+    yield root
+    install_ops.reset_install_proposals_for_tests()
+    reset_ide_service_for_tests()
+    config.reload_from_env()
+
+
+@pytest.fixture()
+def svc(ide_root):
+    backend = FakeBackend(root=ide_root)
+    return IdeService(backend=backend, force_enabled=True)
+
+
+# ---------------------------------------------------------------------------
+# Reject bad packages
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "manager,pkg",
+    [
+        ("pip", "git+https://github.com/x/y.git"),
+        ("pip", "https://pypi.org/packages/foo.whl"),
+        ("pip", "./localpkg"),
+        ("pip", "../escape"),
+        ("pip", "/abs/path"),
+        ("pip", "requests>=2.0"),
+        ("pip", "requests"),  # unpinned
+        ("npm", "lodash@^4.17.0"),
+        ("npm", "lodash"),
+        ("cargo", "serde@^1.0"),
+        ("apt", "curl"),  # unpinned
+        ("go", "https://proxy.golang.org/x/sys"),
+    ],
+)
+def test_reject_bad_packages(svc, manager, pkg):
+    svc.create_workspace("badpkg")
+    out = svc.install("badpkg", manager, [pkg])
+    assert out["status"] == "error"
+    err = (out.get("error") or "").lower()
+    assert any(
+        k in err
+        for k in ("refusé", "refus", "épinglé", "plage", "url", "git+", "chemin", "version")
+    )
+
+
+def test_reject_unknown_manager(svc):
+    svc.create_workspace("mgr")
+    out = svc.install("mgr", "yarn", ["lodash@1.0.0"])
+    assert out["status"] == "error"
+    assert "manager" in (out.get("error") or "").lower()
+
+
+# ---------------------------------------------------------------------------
+# needs_hitl flow
+# ---------------------------------------------------------------------------
+
+
+def test_needs_hitl_flow(svc, ide_root):
+    svc.create_workspace("hitlws")
+    out = svc.install("hitlws", "pip", ["requests==2.31.0", "httpx==0.27.0"])
+    assert out["status"] == "needs_hitl"
+    assert out.get("hitl_pending") is True
+    proposal = out.get("proposal") or {}
+    assert proposal.get("manager") == "pip"
+    pkgs = proposal.get("packages") or out.get("packages") or []
+    assert len(pkgs) == 2
+    assert pkgs[0]["name"] == "requests"
+    assert pkgs[0]["version"] == "2.31.0"
+    assert pkgs[1]["name"] == "httpx"
+    token = out.get("token") or out.get("proposal_id")
+    assert token
+    # Rien d'installé tant que HITL
+    assert not (ide_root / "ws" / "hitlws" / ".ide" / "installed.json").exists()
+
+
+def test_fake_execute_after_approve(svc, ide_root):
+    svc.create_workspace("execws")
+    pending = svc.install("execws", "npm", ["lodash@4.17.21"])
+    assert pending["status"] == "needs_hitl"
+    token = pending["token"]
+
+    done = svc.install_execute("execws", token)
+    assert done["status"] == "ok"
+    assert done.get("approved") is True
+    assert done.get("offline_stub") is True
+    installed = done.get("installed") or []
+    assert installed[0]["name"] == "lodash"
+    assert installed[0]["version"] == "4.17.21"
+
+    marker = ide_root / "ws" / "execws" / ".ide" / "installed.json"
+    assert marker.is_file()
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["manager"] == "npm"
+    assert data["offline_stub"] is True
+
+    # Double exécution refusée
+    again = svc.install_execute("execws", token)
+    assert again["status"] == "error"
+
+
+def test_install_without_hitl_runs_stub(svc, monkeypatch, ide_root):
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
+    config.reload_from_env()
+    svc.create_workspace("direct")
+    out = svc.install("direct", "pip", ["rich==13.7.0"])
+    assert out["status"] == "ok"
+    assert out.get("offline_stub") is True
+    assert (ide_root / "ws" / "direct" / ".ide" / "installed.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# Allowlist unit tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://pypi.org/simple/requests/",
+        "https://files.pythonhosted.org/packages/x/y.whl",
+        "https://registry.npmjs.org/lodash",
+        "https://crates.io/api/v1/crates/serde",
+        "https://static.crates.io/crates/serde/serde-1.0.0.crate",
+        "https://proxy.golang.org/golang.org/x/sys/@v/list",
+        "https://sum.golang.org/lookup/golang.org/x/sys",
+        "http://deb.debian.org/debian/pool/main/c/curl/",
+        "https://security.debian.org/debian-security/",
+    ],
+)
+def test_allowlist_allows_default_hosts(url):
+    assert is_url_allowed(url) is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example.com/pkg",
+        "https://127.0.0.1/pypi",
+        "https://10.0.0.5/secret",
+        "https://192.168.1.1/",
+        "https://172.16.0.1/",
+        "https://169.254.1.1/",
+        "https://host.containers.internal:5433/",
+        "https://localhost/admin",
+        "http://[::1]/",
+        "https://8.8.8.8/",  # IP littérale publique
+        "file:///etc/passwd",
+        "git+https://github.com/x/y",
+        "",
+        "not-a-url",
+    ],
+)
+def test_allowlist_denies_bad(url):
+    assert is_url_allowed(url) is False
+
+
+def test_allowlist_extra_from_env(monkeypatch):
+    monkeypatch.setenv("IDE_INSTALL_ALLOWLIST", "mirror.example.org, cdn.pkgs.test")
+    config.reload_from_env()
+    assert "mirror.example.org" in proxy_allowlist.effective_allowlist()
+    assert is_url_allowed("https://mirror.example.org/foo") is True
+    assert is_url_allowed("https://cdn.pkgs.test/bar") is True
+    # defaults still there
+    assert DEFAULT_ALLOWLIST <= proxy_allowlist.effective_allowlist()
+    monkeypatch.delenv("IDE_INSTALL_ALLOWLIST", raising=False)
+    config.reload_from_env()
+
+
+def test_redirect_chain_rejects_off_list():
+    assert is_redirect_chain_allowed(
+        [
+            "https://pypi.org/simple/x/",
+            "https://files.pythonhosted.org/packages/x.whl",
+        ]
+    )
+    assert not is_redirect_chain_allowed(
+        [
+            "https://pypi.org/simple/x/",
+            "https://evil.example.com/steal",
+        ]
+    )
+
+
+def test_parse_go_and_cargo_ok(svc):
+    svc.create_workspace("poly")
+    go = svc.install("poly", "go", ["golang.org/x/sys@v0.15.0"])
+    assert go["status"] == "needs_hitl"
+    assert go["packages"][0]["name"] == "golang.org/x/sys"
+
+    cargo = svc.install("poly", "cargo", ['serde@1.0.193'])
+    assert cargo["status"] == "needs_hitl"
+    assert cargo["packages"][0]["version"] == "1.0.193"

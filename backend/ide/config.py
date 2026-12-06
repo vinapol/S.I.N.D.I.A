@@ -35,6 +35,15 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
+def _csv_hosts(name: str) -> tuple[str, ...]:
+    raw = os.getenv(name) or ""
+    return tuple(
+        h.strip().lower().rstrip(".")
+        for h in raw.split(",")
+        if h.strip()
+    )
+
+
 # Master switch — off by default.
 IDE_ENABLED: bool = _truthy(os.getenv("IDE_ENABLED"), "0")
 
@@ -58,8 +67,14 @@ IDE_OUTPUT_MAX_BYTES: int = max(16, _int_env("IDE_OUTPUT_MAX_BYTES", 65536))
 
 IDE_IMAGE: str = (os.getenv("IDE_IMAGE") or "sindia-ide-base").strip() or "sindia-ide-base"
 
-# HITL obligatoire pour actions sensibles (delete, etc.) — enforcement later.
+# HITL obligatoire pour actions sensibles (delete, install, etc.).
 IDE_REQUIRE_HITL: bool = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
+
+# Hôtes supplémentaires pour le proxy d'install (CSV), union avec la liste par défaut.
+IDE_INSTALL_ALLOWLIST: tuple[str, ...] = _csv_hosts("IDE_INSTALL_ALLOWLIST")
+
+# Versions exactes obligatoires pour ide.install (refus des plages ^ ~ >= *).
+IDE_REQUIRE_PACKAGE_PINS: bool = _truthy(os.getenv("IDE_REQUIRE_PACKAGE_PINS"), "1")
 
 # Garde espace libre hôte (MiB) avant écriture.
 IDE_HOST_FREE_MIN_MB: int = max(64, _int_env("IDE_HOST_FREE_MIN_MB", 512))
@@ -76,7 +91,8 @@ def reload_from_env() -> None:
     global IDE_ENABLED, IDE_BACKEND, SINDIA_IDE_ROOT
     global IDE_DISK_MB, IDE_MEMORY_MB, IDE_CPUS, IDE_PIDS
     global IDE_EXEC_TIMEOUT_S, IDE_OUTPUT_MAX_BYTES, IDE_IMAGE
-    global IDE_REQUIRE_HITL, IDE_HOST_FREE_MIN_MB
+    global IDE_REQUIRE_HITL, IDE_INSTALL_ALLOWLIST, IDE_REQUIRE_PACKAGE_PINS
+    global IDE_HOST_FREE_MIN_MB
     global IDE_PROC_MAX_S, IDE_PROC_IDLE_S, IDE_PROC_MAX, IDE_PROC_LOG_BYTES
 
     IDE_ENABLED = _truthy(os.getenv("IDE_ENABLED"), "0")
@@ -93,6 +109,8 @@ def reload_from_env() -> None:
     IDE_OUTPUT_MAX_BYTES = max(16, _int_env("IDE_OUTPUT_MAX_BYTES", 65536))
     IDE_IMAGE = (os.getenv("IDE_IMAGE") or "sindia-ide-base").strip() or "sindia-ide-base"
     IDE_REQUIRE_HITL = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
+    IDE_INSTALL_ALLOWLIST = _csv_hosts("IDE_INSTALL_ALLOWLIST")
+    IDE_REQUIRE_PACKAGE_PINS = _truthy(os.getenv("IDE_REQUIRE_PACKAGE_PINS"), "1")
     IDE_HOST_FREE_MIN_MB = max(64, _int_env("IDE_HOST_FREE_MIN_MB", 512))
     IDE_PROC_MAX_S = max(1.0, _float_env("IDE_PROC_MAX_S", 3600.0))
     IDE_PROC_IDLE_S = max(1.0, _float_env("IDE_PROC_IDLE_S", 600.0))
