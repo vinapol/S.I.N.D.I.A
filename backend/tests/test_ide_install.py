@@ -12,6 +12,8 @@ from ide.backend_fake import FakeBackend
 from ide.proxy_allowlist import DEFAULT_ALLOWLIST, is_redirect_chain_allowed, is_url_allowed
 from ide.service import IdeService, reset_ide_service_for_tests
 
+UID = "test-install"
+
 
 @pytest.fixture()
 def ide_root(tmp_path, monkeypatch):
@@ -63,8 +65,8 @@ def svc(ide_root):
     ],
 )
 def test_reject_bad_packages(svc, manager, pkg):
-    svc.create_workspace("badpkg")
-    out = svc.install("badpkg", manager, [pkg])
+    svc.create_workspace("badpkg", user_id=UID)
+    out = svc.install("badpkg", manager, [pkg], user_id=UID)
     assert out["status"] == "error"
     err = (out.get("error") or "").lower()
     assert any(
@@ -74,8 +76,8 @@ def test_reject_bad_packages(svc, manager, pkg):
 
 
 def test_reject_unknown_manager(svc):
-    svc.create_workspace("mgr")
-    out = svc.install("mgr", "yarn", ["lodash@1.0.0"])
+    svc.create_workspace("mgr", user_id=UID)
+    out = svc.install("mgr", "yarn", ["lodash@1.0.0"], user_id=UID)
     assert out["status"] == "error"
     assert "manager" in (out.get("error") or "").lower()
 
@@ -86,8 +88,8 @@ def test_reject_unknown_manager(svc):
 
 
 def test_needs_hitl_flow(svc, ide_root):
-    svc.create_workspace("hitlws")
-    out = svc.install("hitlws", "pip", ["requests==2.31.0", "httpx==0.27.0"])
+    svc.create_workspace("hitlws", user_id=UID)
+    out = svc.install("hitlws", "pip", ["requests==2.31.0", "httpx==0.27.0"], user_id=UID)
     assert out["status"] == "needs_hitl"
     assert out.get("hitl_pending") is True
     proposal = out.get("proposal") or {}
@@ -97,19 +99,31 @@ def test_needs_hitl_flow(svc, ide_root):
     assert pkgs[0]["name"] == "requests"
     assert pkgs[0]["version"] == "2.31.0"
     assert pkgs[1]["name"] == "httpx"
-    token = out.get("token") or out.get("proposal_id")
-    assert token
-    # Rien d'installé tant que HITL
-    assert not (ide_root / "ws" / "hitlws" / ".ide" / "installed.json").exists()
+    assert out.get("proposal_id")
+    # Pas de jeton d'approbation dans la réponse outil
+    assert not out.get("token")
+    assert "approval_token" not in out
+    assert not (ide_root / "ws" / UID / "hitlws" / ".ide" / "installed.json").exists()
+
+
+def test_pending_execute_refused(svc, ide_root):
+    svc.create_workspace("pendws", user_id=UID)
+    pending = svc.install("pendws", "npm", ["lodash@4.17.21"], user_id=UID)
+    assert pending["status"] == "needs_hitl"
+    # Tenter d'exécuter avec proposal_id / faux token → refuse
+    bad = svc.install_execute("pendws", pending.get("proposal_id"), user_id=UID)
+    assert bad["status"] == "error"
 
 
 def test_fake_execute_after_approve(svc, ide_root):
-    svc.create_workspace("execws")
-    pending = svc.install("execws", "npm", ["lodash@4.17.21"])
+    svc.create_workspace("execws", user_id=UID)
+    pending = svc.install("execws", "npm", ["lodash@4.17.21"], user_id=UID)
     assert pending["status"] == "needs_hitl"
-    token = pending["token"]
+    approved = svc.approve_install(pending["proposal_id"], user_id=UID)
+    assert approved["status"] == "ok"
+    token = approved["approval_token"]
 
-    done = svc.install_execute("execws", token)
+    done = svc.install_execute("execws", token, user_id=UID)
     assert done["status"] == "ok"
     assert done.get("approved") is True
     assert done.get("offline_stub") is True
@@ -117,25 +131,24 @@ def test_fake_execute_after_approve(svc, ide_root):
     assert installed[0]["name"] == "lodash"
     assert installed[0]["version"] == "4.17.21"
 
-    marker = ide_root / "ws" / "execws" / ".ide" / "installed.json"
+    marker = ide_root / "ws" / UID / "execws" / ".ide" / "installed.json"
     assert marker.is_file()
     data = json.loads(marker.read_text(encoding="utf-8"))
     assert data["manager"] == "npm"
     assert data["offline_stub"] is True
 
-    # Double exécution refusée
-    again = svc.install_execute("execws", token)
+    again = svc.install_execute("execws", token, user_id=UID)
     assert again["status"] == "error"
 
 
 def test_install_without_hitl_runs_stub(svc, monkeypatch, ide_root):
     monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
     config.reload_from_env()
-    svc.create_workspace("direct")
-    out = svc.install("direct", "pip", ["rich==13.7.0"])
+    svc.create_workspace("direct", user_id=UID)
+    out = svc.install("direct", "pip", ["rich==13.7.0"], user_id=UID)
     assert out["status"] == "ok"
     assert out.get("offline_stub") is True
-    assert (ide_root / "ws" / "direct" / ".ide" / "installed.json").is_file()
+    assert (ide_root / "ws" / UID / "direct" / ".ide" / "installed.json").is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -212,11 +225,29 @@ def test_redirect_chain_rejects_off_list():
 
 
 def test_parse_go_and_cargo_ok(svc):
-    svc.create_workspace("poly")
-    go = svc.install("poly", "go", ["golang.org/x/sys@v0.15.0"])
+    svc.create_workspace("poly", user_id=UID)
+    go = svc.install("poly", "go", ["golang.org/x/sys@v0.15.0"], user_id=UID)
     assert go["status"] == "needs_hitl"
     assert go["packages"][0]["name"] == "golang.org/x/sys"
 
-    cargo = svc.install("poly", "cargo", ['serde@1.0.193'])
+    cargo = svc.install("poly", "cargo", ['serde@1.0.193'], user_id=UID)
     assert cargo["status"] == "needs_hitl"
     assert cargo["packages"][0]["version"] == "1.0.193"
+
+
+@pytest.mark.parametrize(
+    "pkg",
+    [
+        "foo@https://evil/x.tgz",
+        "foo@github:att/repo",
+        "foo@file:../../x",
+        "lodash@npm:evil-pkg@1.0.0",
+        "-toolexec=/ws/x@1.0.0",
+        "lodash@latest",
+        "lodash@1.x",
+    ],
+)
+def test_reject_npm_aliases_and_ranges(svc, pkg):
+    svc.create_workspace("alias", user_id=UID)
+    out = svc.install("alias", "npm", [pkg], user_id=UID)
+    assert out["status"] == "error"

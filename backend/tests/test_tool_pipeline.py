@@ -6,6 +6,11 @@ import pytest
 
 import self_improve.config as cfg
 import self_improve.weaknesses as weak
+from self_improve.hitl_decisions import (
+    approve_decision,
+    consume_decision,
+    reset_hitl_decisions_for_tests,
+)
 from self_improve.tool_pipeline import (
     export_patch_safe,
     mark_weakness_verified,
@@ -19,9 +24,11 @@ def _enable(monkeypatch):
     monkeypatch.setenv("IDE_ENABLED", "0")
     weak.set_backend("memory")
     weak.clear_memory()
+    reset_hitl_decisions_for_tests()
     cfg.refresh()
     yield
     weak.clear_memory()
+    reset_hitl_decisions_for_tests()
     monkeypatch.setenv("SELF_IMPROVE_ENABLED", "0")
     cfg.refresh()
 
@@ -38,19 +45,31 @@ PROPOSAL = {
 }
 
 
-def test_pipeline_requires_hitl_approval():
-    out = run_tool_pipeline("test-pipe", PROPOSAL, approved=False)
+def test_pipeline_requires_hitl_decision():
+    out = run_tool_pipeline("test-pipe", PROPOSAL)
     assert out["ok"] is False
     assert out["needs_hitl"] is True
 
 
+def test_hitl_decision_one_shot():
+    approved = approve_decision("test-pipe", PROPOSAL, human_channel=True)
+    assert approved["ok"] is True
+    token = approved["decision_id"]
+    first = consume_decision("test-pipe", token, proposal=PROPOSAL)
+    assert first["ok"] is True
+    second = consume_decision("test-pipe", token, proposal=PROPOSAL)
+    assert second["ok"] is False
+    assert second["error"] == "already_consumed"
+
+
 def test_pipeline_eval_and_export():
+    approved = approve_decision("test-pipe", PROPOSAL, human_channel=True)
     out = run_tool_pipeline(
         "test-pipe",
         PROPOSAL,
-        approved=True,
+        decision_id=approved["decision_id"],
         patch_paths=["tools/user/rank_helper.py"],
-        fake_metrics={"score": 0.9, "pass_rate": 0.9},
+        _testing={"fake_metrics": {"score": 0.9, "pass_rate": 0.9}, "allow_fake_metrics": True},
     )
     assert out["ok"] is True
     assert out["code_forge_hot_path"] is False
@@ -68,10 +87,30 @@ def test_export_uses_forbidden_check():
     assert bad["ok"] is False
     assert bad["forbidden"]
 
+    # Diff smuggling: declared safe path but patch touches auth
+    smuggle = export_patch_safe(
+        ["tools/user/ok_tool.py"],
+        user_id="test-pipe",
+        patch_text=(
+            "--- a/auth/tokens.py\n"
+            "+++ b/auth/tokens.py\n"
+            "@@ -1 +1 @@\n"
+            "-x\n"
+            "+y\n"
+        ),
+    )
+    assert smuggle["ok"] is False
+
     good = export_patch_safe(
         ["tools/user/ok_tool.py"],
         user_id="test-pipe",
-        patch_text="+def ok():\n+    return 1\n",
+        patch_text=(
+            "--- a/tools/user/ok_tool.py\n"
+            "+++ b/tools/user/ok_tool.py\n"
+            "@@ -1 +1 @@\n"
+            "+def ok():\n"
+            "+    return 1\n"
+        ),
     )
     assert good["ok"] is True
     assert good["needs_hitl"] is True

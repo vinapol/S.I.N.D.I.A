@@ -46,6 +46,18 @@ def is_enabled() -> bool:
     return _flag("SELF_IMPROVE_ENABLED", "0")
 
 
+class UserIdRequired(ValueError):
+    """user_id vide refusé — pas de seau « default » multi-utilisateur."""
+
+
+def require_user_id(user_id: str | None) -> str:
+    """Refuse uid vide ; pas de repli « default » sur les chemins multi-user."""
+    uid = (user_id or "").strip()
+    if not uid:
+        raise UserIdRequired("user_id_required")
+    return uid
+
+
 def critic_llm_enabled() -> bool:
     return _flag("SELF_IMPROVE_CRITIC_LLM", "0")
 

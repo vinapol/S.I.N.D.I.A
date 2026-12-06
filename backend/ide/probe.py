@@ -153,9 +153,15 @@ def probe_all() -> dict[str, Any]:
             selected = "disabled"
             reason = "auto: aucun backend"
     elif prefer == "fake":
-        # Réservé tests / override explicite
-        selected = "fake"
-        reason = "IDE_BACKEND=fake"
+        # Réservé pytest uniquement — refuse en production
+        import os
+
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            selected = "fake"
+            reason = "IDE_BACKEND=fake (pytest)"
+        else:
+            selected = "disabled"
+            reason = "IDE_BACKEND=fake refusé hors pytest"
     else:
         selected = "disabled"
         reason = f"IDE_BACKEND inconnu: {prefer}"

@@ -6,7 +6,12 @@ import ast
 from pathlib import Path
 from typing import Any
 
-from self_improve.config import hitl_self_model_required, is_enabled
+from self_improve.config import (
+    UserIdRequired,
+    hitl_self_model_required,
+    is_enabled,
+    require_user_id,
+)
 
 # Inventaire statique des modules / pipelines SINDIA (entité domaine self).
 STATIC_MODULES: tuple[dict[str, Any], ...] = (
@@ -26,8 +31,8 @@ STATIC_MODULES: tuple[dict[str, Any], ...] = (
     {"id": "self_improve", "label": "auto-amélioration", "package": "self_improve"},
 )
 
-# Pending HITL pour mises à jour du graphe de soi (mémoire processus).
-_pending_graph_updates: list[dict[str, Any]] = []
+# Pending HITL pour mises à jour du graphe de soi — file par user_id.
+_pending_graph_updates: dict[str, list[dict[str, Any]]] = {}
 
 
 def module_entities() -> list[dict[str, Any]]:
@@ -85,35 +90,62 @@ def scan_import_edges(*, max_files: int = 80) -> list[dict[str, str]]:
     return [{"from": a, "to": b, "rel": "imports"} for a, b in sorted(edges)]
 
 
-def self_model_graph(*, scan: bool = True) -> dict[str, Any]:
-    """Graphe statique (+ arêtes optionnelles). HITL requis pour persister."""
+def self_model_graph(*, user_id: str | None = None, scan: bool = True) -> dict[str, Any]:
+    """Graphe statique (+ arêtes optionnelles). HITL requis pour persister.
+
+    ``pending_updates`` filtrées par ``user_id`` (requis pour lire la file).
+    """
     entities = module_entities()
     edges = scan_import_edges() if scan else []
+    pending: list[dict[str, Any]] = []
+    if user_id is not None:
+        try:
+            uid = require_user_id(user_id)
+            pending = list(_pending_graph_updates.get(uid) or [])
+        except UserIdRequired:
+            pending = []
     return {
         "domain": "self",
         "entities": entities,
         "edges": edges,
         "hitl_required": hitl_self_model_required(),
-        "pending_updates": list(_pending_graph_updates),
+        "pending_updates": pending,
     }
 
 
-def propose_self_model_update(update: dict[str, Any]) -> dict[str, Any]:
-    """Stub HITL : file une mise à jour du graphe de soi en pending."""
+def propose_self_model_update(
+    update: dict[str, Any],
+    *,
+    user_id: str = "",
+) -> dict[str, Any]:
+    """Stub HITL : file une mise à jour du graphe de soi en pending (par user)."""
     if not is_enabled():
         return {"ok": True, "queued": False, "why": "self_improve_disabled"}
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "queued": False, "error": "user_id_required"}
     item = {
         "kind": "self_model_graph",
         "statut": "pending",
         "update": dict(update or {}),
+        "user_id": uid,
         "hitl_required": hitl_self_model_required(),
     }
-    _pending_graph_updates.append(item)
-    return {"ok": True, "queued": True, "pending": len(_pending_graph_updates)}
+    bucket = _pending_graph_updates.setdefault(uid, [])
+    bucket.append(item)
+    return {"ok": True, "queued": True, "pending": len(bucket)}
 
 
-def clear_pending_updates() -> None:
-    _pending_graph_updates.clear()
+def clear_pending_updates(user_id: str | None = None) -> None:
+    if user_id is None:
+        _pending_graph_updates.clear()
+        return
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return
+    _pending_graph_updates.pop(uid, None)
 
 
 def propose_causal_from_traces(
@@ -129,10 +161,14 @@ def propose_causal_from_traces(
     """
     if not is_enabled():
         return {"ok": True, "proposees": [], "why": "self_improve_disabled"}
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "proposees": [], "error": "user_id_required"}
 
     from self_improve.telemetry import list_traces
 
-    traces = list_traces(user_id, limit=400)
+    traces = list_traces(uid, limit=400)
     # events: (t, module, class)
     events: list[tuple[float, str, str]] = []
     for tr in traces:
@@ -179,11 +215,11 @@ def propose_causal_from_traces(
         }
         proposees.append(cand)
         # File HITL stub (pas d'INSERT causal_candidates — pending local)
-        _pending_graph_updates.append({
+        _pending_graph_updates.setdefault(uid, []).append({
             "kind": "self_causal_candidate",
             "statut": "pending",
             "candidate": cand,
-            "user_id": user_id,
+            "user_id": uid,
             "hitl_required": True,
         })
 

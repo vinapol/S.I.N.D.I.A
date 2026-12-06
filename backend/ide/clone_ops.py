@@ -22,6 +22,18 @@ _GIT_URL_RE = re.compile(
     r"^(?:https?://|git://|ssh://|git@)[^\s]+$",
     re.I,
 )
+_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$", re.I)
+
+
+def _validate_commit(commit: str | None) -> str | None:
+    raw = (commit or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("-"):
+        raise ValueError("commit refusant leading dash")
+    if not _COMMIT_RE.match(raw):
+        raise ValueError("commit invalide (attendu [0-9a-f]{7,40})")
+    return raw
 
 
 def clone_repo(
@@ -159,7 +171,14 @@ def _clone_from_url(
             duration_ms=_ms(t0),
         )
 
-    argv = ["git", "clone", "--depth", "1", url, "."]
+    if (url or "").startswith("-"):
+        return error_result("URL refusant leading dash", duration_ms=_ms(t0), rejected=True)
+    try:
+        safe_commit = _validate_commit(commit)
+    except ValueError as exc:
+        return error_result(str(exc), duration_ms=_ms(t0), rejected=True)
+
+    argv = ["git", "clone", "--depth", "1", "--", url, "."]
     # depth 1 puis checkout commit si fourni (fetch deepen si besoin)
     result = backend.exec(
         slug,
@@ -183,10 +202,10 @@ def _clone_from_url(
             network=True,
         )
 
-    if commit and str(commit).strip():
+    if safe_commit:
         co = backend.exec(
             slug,
-            ["git", "checkout", str(commit).strip()],
+            ["git", "checkout", "--", safe_commit],
             cwd=".",
             timeout_s=timeout_s,
         )
@@ -211,7 +230,7 @@ def _clone_from_url(
         duration_ms=_ms(t0),
         slug=slug,
         url=url,
-        commit=(commit or "").strip() or None,
+        commit=safe_commit,
         network=True,
         cloned=True,
     )
@@ -233,6 +252,12 @@ def _clone_from_bundle(
             duration_ms=_ms(t0),
             rejected=True,
         )
+    if rel.startswith("-"):
+        return error_result(
+            "bundle refusant leading dash",
+            duration_ms=_ms(t0),
+            rejected=True,
+        )
     lower = rel.lower()
     if not any(lower.endswith(s) for s in _BUNDLE_SUFFIXES):
         return error_result(
@@ -240,11 +265,15 @@ def _clone_from_bundle(
             duration_ms=_ms(t0),
             rejected=True,
         )
+    try:
+        safe_commit = _validate_commit(commit)
+    except ValueError as exc:
+        return error_result(str(exc), duration_ms=_ms(t0), rejected=True)
 
     dest = "_cloned"
     result = backend.exec(
         slug,
-        ["git", "clone", rel, dest],
+        ["git", "clone", "--", rel, dest],
         cwd=".",
         timeout_s=timeout_s,
     )
@@ -260,10 +289,10 @@ def _clone_from_bundle(
             error=result.get("error") or "git clone bundle échoué",
         )
 
-    if commit and str(commit).strip():
+    if safe_commit:
         co = backend.exec(
             slug,
-            ["git", "checkout", str(commit).strip()],
+            ["git", "checkout", "--", safe_commit],
             cwd=dest,
             timeout_s=timeout_s,
         )

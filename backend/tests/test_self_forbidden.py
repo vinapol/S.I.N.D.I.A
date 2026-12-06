@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from self_improve.forbidden import assert_patch_allowed, is_forbidden_path
+from self_improve.forbidden import (
+    assert_patch_allowed,
+    is_forbidden_path,
+    paths_from_unified_diff,
+)
 
 
 def test_auth_tokens_forbidden():
@@ -24,6 +28,25 @@ def test_trust_and_write_guard_forbidden():
     assert is_forbidden_path("self_improve/eval_harness.py")
 
 
+def test_path_traversal_and_case_forbidden():
+    assert is_forbidden_path("tools/../auth/users.py") is True
+    assert is_forbidden_path("backend/tools/../auth/users.py") is True
+    assert is_forbidden_path("AUTH/users.py") is True
+    assert is_forbidden_path("backend/AUTH/tokens.py") is True
+    out = assert_patch_allowed(["../auth/tokens.py", "tools/user/x.py"])
+    assert out["ok"] is False
+
+
+def test_self_improve_config_forbidden():
+    assert is_forbidden_path("self_improve/config.py")
+    assert is_forbidden_path("self_improve/audit.py")
+    assert is_forbidden_path("self_improve/tool_pipeline.py")
+    assert is_forbidden_path("self_improve/hitl_decisions.py")
+    assert is_forbidden_path("app/factory.py")
+    assert is_forbidden_path("tools/ide_tools.py")
+    assert is_forbidden_path("tests/test_self_forbidden.py")
+
+
 def test_safe_path_allowed():
     assert is_forbidden_path("world/prediction.py") is False
     assert is_forbidden_path("world/compare_outcome.py") is False
@@ -39,3 +62,27 @@ def test_mixed_patch_refused_entirely():
     ])
     assert out["ok"] is False
     assert any("auth" in p for p in out["forbidden"])
+
+
+def test_paths_from_unified_diff():
+    patch = """\
+diff --git a/tools/user/ok.py b/tools/user/ok.py
+--- a/tools/user/ok.py
++++ b/tools/user/ok.py
+@@ -1 +1 @@
+-old
++new
+diff --git a/auth/tokens.py b/auth/tokens.py
+--- a/auth/tokens.py
++++ b/auth/tokens.py
+@@ -1 +1 @@
+-x
++y
+rename from world/old.py
+rename to world/new.py
+"""
+    paths = paths_from_unified_diff(patch)
+    assert any("tools/user/ok.py" in p for p in paths)
+    assert any("auth/tokens.py" in p for p in paths)
+    assert any("world/old.py" in p for p in paths)
+    assert any("world/new.py" in p for p in paths)

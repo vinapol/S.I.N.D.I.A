@@ -19,6 +19,7 @@ _UNTRUSTED_KEYS = (
     "logs",
     "text",
     "output",
+    "error",
 )
 
 
@@ -83,6 +84,23 @@ def _wrap_untrusted(result: dict[str, Any]) -> dict[str, Any]:
             out["hits"] = wrapped_hits
         if "matches" in out:
             out["matches"] = wrapped_hits
+    # listes de fichiers / entries
+    for list_key in ("entries", "files", "workspaces", "argv"):
+        items = out.get(list_key)
+        if isinstance(items, list):
+            wrapped_list = []
+            for item in items:
+                if isinstance(item, str):
+                    wrapped_list.append(wrap_untrusted_data(item, source="ide"))
+                elif isinstance(item, dict):
+                    ii = dict(item)
+                    for fk in ("name", "path", "slug", "line", "text"):
+                        if isinstance(ii.get(fk), str) and ii[fk]:
+                            ii[fk] = wrap_untrusted_data(ii[fk], source="ide")
+                    wrapped_list.append(ii)
+                else:
+                    wrapped_list.append(item)
+            out[list_key] = wrapped_list
     return out
 
 
@@ -108,8 +126,7 @@ def ide_workspace_create(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().create_workspace, slug)
+    return _safe(_svc().create_workspace, slug, user_id=user_id)
 
 
 def ide_workspace_list(
@@ -117,8 +134,7 @@ def ide_workspace_list(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().list_workspaces)
+    return _safe(_svc().list_workspaces, user_id=user_id)
 
 
 def ide_workspace_delete(
@@ -128,11 +144,10 @@ def ide_workspace_delete(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
     blocked = _hitl_gate("ide_workspace_delete", extra={"slug": slug})
     if blocked:
         return blocked
-    return _safe(_svc().delete_workspace, slug, confirm=True)
+    return _safe(_svc().delete_workspace, slug, confirm=True, user_id=user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +163,7 @@ def ide_fs_list(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().list_dir, slug, path or ".")
+    return _safe(_svc().list_dir, slug, path or ".", user_id=user_id)
 
 
 def ide_fs_read(
@@ -161,8 +175,7 @@ def ide_fs_read(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    opts: dict[str, Any] = {}
+    opts: dict[str, Any] = {"user_id": user_id}
     if max_bytes is not None:
         opts["max_bytes"] = max_bytes
     return _safe(_svc().read_file, slug, path, **opts)
@@ -177,11 +190,13 @@ def ide_fs_write(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    result = _safe(_svc().write_file, slug, path, content)
+    gated = _hitl_gate("ide_fs_write", extra={"slug": slug, "path": path})
+    if gated is not None:
+        return _wrap_untrusted(gated)
+    result = _safe(_svc().write_file, slug, path, content, user_id=user_id)
     if result.get("status") == "ok":
         effect = effects.verify_write(
-            slug, path, expected_content=content
+            slug, path, expected_content=content, user_id=user_id
         )
         result = effects.attach_effect(result, effect)
     return result
@@ -196,9 +211,11 @@ def ide_fs_patch(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
+    gated = _hitl_gate("ide_fs_patch", extra={"slug": slug})
+    if gated is not None:
+        return _wrap_untrusted(gated)
     patch = unified_diff or diff or ""
-    return _safe(_svc().apply_patch, slug, patch)
+    return _safe(_svc().apply_patch, slug, patch, user_id=user_id)
 
 
 def ide_fs_search(
@@ -210,8 +227,8 @@ def ide_fs_search(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id
     opts = {k: v for k, v in kwargs.items() if k in ("max_hits", "glob")}
+    opts["user_id"] = user_id
     if path and path != ".":
         opts["path"] = path
     return _safe(_svc().search, slug, pattern, **opts)
@@ -234,7 +251,9 @@ def ide_exec(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
+    gated = _hitl_gate("ide_exec", extra={"slug": slug, "argv": list(argv or [])})
+    if gated is not None:
+        return _wrap_untrusted(gated)
     result = _safe(
         _svc().exec,
         slug,
@@ -242,6 +261,7 @@ def ide_exec(
         cwd=cwd,
         stdin=stdin,
         timeout_s=timeout_s,
+        user_id=user_id,
     )
     if "exit_code" in result:
         result = effects.attach_effect(
@@ -260,9 +280,11 @@ def ide_test(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
+    gated = _hitl_gate("ide_test", extra={"slug": slug})
+    if gated is not None:
+        return _wrap_untrusted(gated)
     result = _safe(
-        _svc().run_tests, slug, extra_args=extra_args, timeout_s=timeout_s
+        _svc().run_tests, slug, extra_args=extra_args, timeout_s=timeout_s, user_id=user_id
     )
     if "exit_code" in result:
         result = effects.attach_effect(
@@ -279,8 +301,7 @@ def ide_diagnostics(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().diagnostics, slug, timeout_s=timeout_s)
+    return _safe(_svc().diagnostics, slug, timeout_s=timeout_s, user_id=user_id)
 
 
 def ide_git(
@@ -294,11 +315,15 @@ def ide_git(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
+    op_norm = (op or "").strip().lower()
+    if op_norm in {"commit", "init"}:
+        gated = _hitl_gate("ide_git", extra={"slug": slug, "op": op_norm})
+        if gated is not None:
+            return _wrap_untrusted(gated)
     svc = _svc()
     before = None
     backend = None
-    if (op or "").strip().lower() == "commit":
+    if op_norm == "commit":
         try:
             backend = svc.get_backend()
             if backend is not None:
@@ -306,9 +331,9 @@ def ide_git(
         except Exception:  # noqa: BLE001
             before = None
     result = _safe(
-        svc.git, slug, op, args=args, message=message, timeout_s=timeout_s
+        svc.git, slug, op, args=args, message=message, timeout_s=timeout_s, user_id=user_id
     )
-    if (op or "").strip().lower() == "commit" and result.get("status") == "ok" and backend:
+    if op_norm == "commit" and result.get("status") == "ok" and backend:
         effect = effects.verify_git_head_changed(
             backend, slug, before_head=before, timeout_s=timeout_s
         )
@@ -330,8 +355,10 @@ def ide_proc_start(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    result = _safe(_svc().proc_start, slug, list(argv or []), cwd=cwd)
+    gated = _hitl_gate("ide_proc_start", extra={"slug": slug, "argv": list(argv or [])})
+    if gated is not None:
+        return _wrap_untrusted(gated)
+    result = _safe(_svc().proc_start, slug, list(argv or []), cwd=cwd, user_id=user_id)
     result = effects.attach_effect(result, effects.verify_proc_started(result))
     return result
 
@@ -344,8 +371,7 @@ def ide_proc_stop(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().proc_stop, slug, proc_id)
+    return _safe(_svc().proc_stop, slug, proc_id, user_id=user_id)
 
 
 def ide_proc_list(
@@ -355,8 +381,7 @@ def ide_proc_list(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().proc_list, slug)
+    return _safe(_svc().proc_list, slug, user_id=user_id)
 
 
 def ide_proc_logs(
@@ -368,8 +393,7 @@ def ide_proc_logs(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
-    return _safe(_svc().proc_logs, slug, proc_id, max_bytes=max_bytes)
+    return _safe(_svc().proc_logs, slug, proc_id, max_bytes=max_bytes, user_id=user_id)
 
 
 # ---------------------------------------------------------------------------
@@ -389,32 +413,33 @@ def ide_install(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
     svc = _svc()
-    # Jeton/proposal_id seuls ne suffisent pas depuis le LLM : install_ops
-    # vérifie la proposition pending. Sans HITL off, install() → needs_hitl.
+    # Depuis l'outil LLM : jamais exécuter via token (canal humain seulement).
+    # install() renvoie needs_hitl sans approval_token.
     if token or proposal_id:
-        # Ne pas exécuter depuis le surface outil LLM ; renvoyer needs_hitl
-        # sauf si IDE_REQUIRE_HITL est coupé (tests / mode avancé).
         if config.IDE_REQUIRE_HITL:
             result = _safe(
-                svc.install, slug, manager, list(packages or []), timeout_s=timeout_s
+                svc.install, slug, manager, list(packages or []),
+                timeout_s=timeout_s, user_id=user_id,
             )
             return effects.attach_effect(
                 result, effects.verify_install_proposal_or_ok(result)
             )
+        # HITL off (tests) : execute possible
         result = _safe(
             svc.install_execute,
             slug,
             token,
             proposal_id=proposal_id,
             timeout_s=timeout_s,
+            user_id=user_id,
         )
         return effects.attach_effect(
             result, effects.verify_install_proposal_or_ok(result)
         )
     result = _safe(
-        svc.install, slug, manager, list(packages or []), timeout_s=timeout_s
+        svc.install, slug, manager, list(packages or []),
+        timeout_s=timeout_s, user_id=user_id,
     )
     return effects.attach_effect(
         result, effects.verify_install_proposal_or_ok(result)
@@ -432,7 +457,6 @@ def ide_export_patch(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
     blocked = _hitl_gate(
         "ide_export_patch",
         extra={"slug": slug, "paths": list(paths or [])},
@@ -446,6 +470,7 @@ def ide_export_patch(
         staged=staged,
         timeout_s=timeout_s,
         copy_to=copy_to,
+        user_id=user_id,
     )
 
 
@@ -460,7 +485,6 @@ def ide_clone_repo(
     **kwargs: Any,
 ) -> dict[str, Any]:
     _strip_llm_bypass(kwargs)
-    del user_id, kwargs
     needs_net = bool((url or "").strip())
     blocked = _hitl_gate(
         "ide_clone_repo",
@@ -474,7 +498,6 @@ def ide_clone_repo(
     )
     if blocked:
         return blocked
-    # IDE_REQUIRE_HITL off : exécute directement
     return _safe(
         _svc().clone_repo,
         slug,
@@ -483,4 +506,5 @@ def ide_clone_repo(
         commit=commit,
         approved=True,
         timeout_s=timeout_s,
+        user_id=user_id,
     )

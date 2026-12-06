@@ -1,29 +1,38 @@
-"""CRUD workspaces IDE (delete sensible — HITL plus tard)."""
+"""CRUD workspaces IDE — isolés par user_id (delete sensible — HITL)."""
 
 from __future__ import annotations
 
 import shutil
 import time
-from pathlib import Path
 from typing import Any
 
 from ide import config
-from ide.paths import PathError, ensure_workspace_dir, ide_root, validate_slug, workspace_dir
+from ide.paths import (
+    PathError,
+    assert_workspace_owner,
+    ensure_workspace_dir,
+    ide_root,
+    resolve_user_id,
+    validate_slug,
+    workspace_dir,
+)
 from ide.quota import quota_snapshot
 from ide.types import error_result, make_result
 
 
-def create_workspace(slug: str) -> dict[str, Any]:
+def create_workspace(slug: str, user_id: str | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
+        uid = resolve_user_id(user_id)
         safe = validate_slug(slug)
-        path = ensure_workspace_dir(safe)
+        path = ensure_workspace_dir(safe, user_id=uid)
         return make_result(
             status="ok",
             duration_ms=_ms(t0),
             files_changed=[],
             quota=quota_snapshot(path),
             slug=safe,
+            user_id=uid,
             path=str(path),
         )
     except PathError as exc:
@@ -32,10 +41,11 @@ def create_workspace(slug: str) -> dict[str, Any]:
         return error_result(str(exc), duration_ms=_ms(t0))
 
 
-def list_workspaces() -> dict[str, Any]:
+def list_workspaces(user_id: str | None = None) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
-        root = ide_root() / "ws"
+        uid = resolve_user_id(user_id)
+        root = ide_root() / "ws" / uid
         items: list[dict[str, Any]] = []
         if root.is_dir():
             for child in sorted(root.iterdir()):
@@ -50,6 +60,7 @@ def list_workspaces() -> dict[str, Any]:
                     {
                         "slug": child.name,
                         "path": str(child),
+                        "user_id": uid,
                         "used_bytes": snap.get("used_bytes", 0),
                     }
                 )
@@ -57,13 +68,14 @@ def list_workspaces() -> dict[str, Any]:
             status="ok",
             duration_ms=_ms(t0),
             workspaces=items,
+            user_id=uid,
             quota={"host_free_bytes": quota_snapshot(config.SINDIA_IDE_ROOT).get("host_free_bytes")},
         )
     except Exception as exc:  # noqa: BLE001
         return error_result(str(exc), duration_ms=_ms(t0))
 
 
-def delete_workspace(slug: str, *, confirm: bool = False) -> dict[str, Any]:
+def delete_workspace(slug: str, *, confirm: bool = False, user_id: str | None = None) -> dict[str, Any]:
     """Suppression destructive. ``confirm=True`` requis ; HITL externe plus tard."""
     t0 = time.monotonic()
     try:
@@ -72,12 +84,10 @@ def delete_workspace(slug: str, *, confirm: bool = False) -> dict[str, Any]:
                 "delete nécessite confirm=True (HITL)",
                 duration_ms=_ms(t0),
             )
+        uid = resolve_user_id(user_id)
         safe = validate_slug(slug)
-        path = workspace_dir(safe)
-        if not path.exists():
-            return error_result(f"workspace absent: {safe}", duration_ms=_ms(t0))
-        # Refuse si path n'est pas strictement sous ide_root/ws
-        ws_root = (ide_root() / "ws").resolve()
+        path = assert_workspace_owner(safe, user_id=uid)
+        ws_root = (ide_root() / "ws" / uid).resolve()
         resolved = path.resolve()
         if resolved.parent != ws_root:
             return error_result("chemin workspace suspect", duration_ms=_ms(t0))
@@ -87,6 +97,7 @@ def delete_workspace(slug: str, *, confirm: bool = False) -> dict[str, Any]:
             duration_ms=_ms(t0),
             files_changed=[safe],
             slug=safe,
+            user_id=uid,
             deleted=True,
         )
     except PathError as exc:
