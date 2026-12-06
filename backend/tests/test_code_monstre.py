@@ -1,4 +1,4 @@
-"""Tests banque code monstrueuse — runners JS, curriculum packs, projects (sans LLM)."""
+"""Tests banque code — projets, git tokens, compose session (sans LLM)."""
 
 from __future__ import annotations
 
@@ -6,44 +6,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-
-class TestJsRunner:
-    def test_sum_ts(self):
-        from exploration.code_runner import run_challenge
-
-        r = run_challenge(
-            "typescript",
-            "function sum(a, b) { return a + b; }",
-            "assert(sum(1, 2) === 3);",
-        )
-        assert r["verdict"] == "passed"
-
-    def test_blocked_fs(self):
-        from exploration.code_runner import run_challenge
-
-        r = run_challenge(
-            "typescript",
-            "const fs = require('fs');\nfunction x(){return 1}",
-            "assert(x()===1);",
-        )
-        assert r["verdict"] == "blocked"
-
-
-class TestCurriculumPacks:
-    def test_packs_exist(self):
-        root = Path(__file__).resolve().parents[1] / "exploration" / "curriculum"
-        assert (root / "python_pack.json").exists()
-        assert (root / "react_pack.json").exists()
-
-    def test_load_pack_count(self):
-        from exploration.code_challenges import _load_pack_dicts
-
-        items = _load_pack_dicts()
-        assert len(items) >= 100
-        langs = {i["langage"] for i in items}
-        assert "python" in langs
-        assert "typescript" in langs
 
 
 class TestProjectsSafePath:

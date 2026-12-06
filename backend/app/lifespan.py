@@ -53,17 +53,7 @@ async def lifespan(app: FastAPI):
             print("[decide] scheduler démarré")
     except Exception as exc:
         print(f"[decide] scheduler impossible : {exc}")
-    # Outils utilisateur (tools/user) — hot-load
-    try:
-        from world.code_forge import reload_user_tools
-
-        loaded = reload_user_tools()
-        print(
-            f"[code-forge] user tools n={loaded.get('n')} "
-            f"names={loaded.get('names')} errors={loaded.get('errors')}"
-        )
-    except Exception as exc:
-        print(f"[code-forge] reload impossible : {exc}")
+    # S0 : hot-reload tools/user désactivé — demandes via tool_request + PR
     # Phase 5 puissance : règles causales manuelles (pas de CAUSAL_LEARN)
     try:
         import os as _os
