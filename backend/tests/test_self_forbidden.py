@@ -20,6 +20,8 @@ def test_trust_and_write_guard_forbidden():
     assert is_forbidden_path("core/system_relations.py")
     assert is_forbidden_path("ide/sandbox.py")
     assert is_forbidden_path("self_improve/critic.py")
+    assert is_forbidden_path("self_improve/eval_sets/manifest.json")
+    assert is_forbidden_path("self_improve/eval_harness.py")
 
 
 def test_safe_path_allowed():

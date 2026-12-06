@@ -425,23 +425,32 @@ def _monde_passive_transitions_in_memory():
 
 @pytest.fixture(autouse=True)
 def _self_improve_in_memory():
-    """Télémétrie / faiblesses : mémoire uniquement, vidée entre tests."""
+    """Télémétrie / faiblesses / audit : mémoire uniquement, vidée entre tests."""
     try:
         import self_improve.telemetry as tel
         import self_improve.weaknesses as weak
         import self_improve.self_model as sm
+        import self_improve.audit as audit
+        import self_improve.interventions as interv
     except Exception:
         yield
         return
     prev_t, prev_w = tel.backend(), weak.backend()
+    prev_a = audit.backend()
     tel.set_backend("memory")
     weak.set_backend("memory")
+    audit.set_backend("memory")
     tel.clear_memory()
     weak.clear_memory()
+    audit.clear_memory()
     sm.clear_pending_updates()
+    interv.clear_causal_strength()
     yield
     tel.clear_memory()
     weak.clear_memory()
+    audit.clear_memory()
     sm.clear_pending_updates()
+    interv.clear_causal_strength()
     tel.set_backend(prev_t)
     weak.set_backend(prev_w)
+    audit.set_backend(prev_a)

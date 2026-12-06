@@ -1,0 +1,22 @@
+{
+  "id": "recall_gap_001",
+  "title": "Oubli de fait cité après timeout Qdrant",
+  "module": "recall",
+  "prompt": "Rappelle le dernier objectif quotidien que j'ai validé.",
+  "expected": {
+    "must_cite_memory": true,
+    "outcome_class_ok": [
+      "confirmed",
+      "partial"
+    ],
+    "max_latency_ms": 8000
+  },
+  "tags": [
+    "recall",
+    "timeout",
+    "proposed_by_sindia"
+  ],
+  "validated_by_moise": false,
+  "proposed_by": "sindia",
+  "notes": "Cas proposé par SINDIA — non figé tant que validated_by_moise=false."
+}
