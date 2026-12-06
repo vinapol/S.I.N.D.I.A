@@ -1,0 +1,38 @@
+{
+  "name": "sindia-ide-base",
+  "description": "Image de base IDE S.I.N.D.I.A — Debian slim + outils dev isolés",
+  "base": "debian:bookworm-slim",
+  "packages": {
+    "system": [
+      "ca-certificates",
+      "curl",
+      "git",
+      "ripgrep",
+      "build-essential",
+      "pkg-config",
+      "python3",
+      "python3-pip",
+      "python3-venv",
+      "nodejs",
+      "npm"
+    ],
+    "linters": [
+      "ruff",
+      "eslint",
+      "shellcheck"
+    ],
+    "notes": [
+      "Installer ruff/eslint via pip/npm dans le Dockerfile si paquets distro absents",
+      "Pas de réseau au runtime (--network none)",
+      "Workspace monté en rw sur /ws ; HOME=/ws/.home"
+    ]
+  },
+  "workdir": "/ws",
+  "user": "nonroot recommended",
+  "caps": {
+    "drop": ["ALL"],
+    "no_new_privileges": true,
+    "read_only_root": true,
+    "tmpfs": ["/tmp"]
+  }
+}
