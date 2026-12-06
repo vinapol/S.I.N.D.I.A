@@ -29,6 +29,8 @@ def ide_root(tmp_path, monkeypatch):
     reset_ide_service_for_tests()
     yield root
     reset_ide_service_for_tests()
+    monkeypatch.setenv("IDE_ENABLED", "0")
+    monkeypatch.setenv("IDE_BACKEND", "none")
     config.reload_from_env()
 
 

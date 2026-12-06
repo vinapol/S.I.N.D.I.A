@@ -6,8 +6,10 @@ from typing import Any
 
 from ide import config
 from ide import (
+    clone_ops,
     diagnostics,
     exec_ops,
+    export_ops,
     fs_ops,
     git_ops,
     install_ops,
@@ -366,6 +368,64 @@ class IdeService:
                 slug,
                 token,
                 proposal_id=proposal_id,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    # --- Export patch / clone ---
+
+    def export_patch(
+        self,
+        slug: str,
+        *,
+        paths: list[str] | None = None,
+        staged: bool = False,
+        timeout_s: float | None = None,
+        copy_to: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return export_ops.export_patch(
+                backend,
+                slug,
+                paths=paths,
+                staged=staged,
+                timeout_s=timeout_s,
+                copy_to=copy_to,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def clone_repo(
+        self,
+        slug: str,
+        *,
+        url: str | None = None,
+        bundle: str | None = None,
+        commit: str | None = None,
+        approved: bool = False,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return clone_ops.clone_repo(
+                backend,
+                slug,
+                url=url,
+                bundle=bundle,
+                commit=commit,
+                approved=approved,
                 timeout_s=timeout_s,
             )
         except Exception as exc:  # noqa: BLE001

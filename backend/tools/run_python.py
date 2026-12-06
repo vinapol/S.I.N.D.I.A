@@ -181,8 +181,14 @@ def run_python(
             "code": src[:500],
         }
 
-    # Le code a passé les filtres statiques : on ne l'exécute quand même pas.
-    # timeout_s est ignoré tant qu'il n'y a pas d'isolat réel (conteneur / WASM).
+    # Chemin IDE sandbox si activé + backend dispo ; sinon refus hôte.
+    ide_out = _try_run_via_ide(src, timeout_s=timeout_s)
+    if ide_out is not None:
+        ide_out["code"] = src[:500]
+        ide_out["path"] = used_path
+        ide_out["user_id"] = uid
+        return ide_out
+
     del timeout_s
     return {
         "ok": False,
@@ -197,3 +203,84 @@ def run_python(
         "path": used_path,
         "user_id": uid,
     }
+
+
+def _try_run_via_ide(
+    src: str,
+    *,
+    timeout_s: float | None = None,
+) -> dict[str, Any] | None:
+    """Exécute le snippet dans un workspace IDE éphémère, ou None si indisponible."""
+    try:
+        from ide import config
+        from ide.service import get_ide_service
+        from memory.trust import wrap_untrusted_data
+    except Exception:
+        return None
+
+    if not config.IDE_ENABLED:
+        return None
+
+    try:
+        svc = get_ide_service()
+        if not svc.enabled or svc.get_backend() is None:
+            return None
+
+        import time
+        import uuid
+
+        slug = f"pyrun-{uuid.uuid4().hex[:12]}"
+        created = svc.create_workspace(slug)
+        if created.get("status") != "ok":
+            return {
+                "ok": False,
+                "verdict": "ide_error",
+                "error": created.get("error") or "création workspace IDE échouée",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+            }
+
+        rel = f"_snippet_{int(time.time())}.py"
+        written = svc.write_file(slug, rel, src)
+        if written.get("status") != "ok":
+            return {
+                "ok": False,
+                "verdict": "ide_error",
+                "error": written.get("error") or "écriture snippet échouée",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+                "ide_workspace": slug,
+            }
+
+        ex = svc.exec(
+            slug,
+            ["python3", rel],
+            cwd=".",
+            timeout_s=timeout_s,
+        )
+        stdout = str(ex.get("stdout") or "")
+        stderr = str(ex.get("stderr") or "")
+        exit_code = ex.get("exit_code")
+        ok = ex.get("status") == "ok" and exit_code == 0
+        return {
+            "ok": ok,
+            "verdict": "ok" if ok else "ide_exec",
+            "error": None if ok else (ex.get("error") or f"exit {exit_code}"),
+            "stdout": wrap_untrusted_data(stdout, source="ide") if stdout else "",
+            "stderr": wrap_untrusted_data(stderr, source="ide") if stderr else "",
+            "exit_code": exit_code,
+            "via": "ide",
+            "ide_workspace": slug,
+            "ide_file": rel,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "verdict": "ide_error",
+            "error": str(exc),
+            "stdout": "",
+            "stderr": "",
+            "via": "ide",
+        }
