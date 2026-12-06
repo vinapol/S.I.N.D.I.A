@@ -421,3 +421,27 @@ def _monde_passive_transitions_in_memory():
     yield
     pt.clear_memory()
     pt.set_backend(previous)
+
+
+@pytest.fixture(autouse=True)
+def _self_improve_in_memory():
+    """Télémétrie / faiblesses : mémoire uniquement, vidée entre tests."""
+    try:
+        import self_improve.telemetry as tel
+        import self_improve.weaknesses as weak
+        import self_improve.self_model as sm
+    except Exception:
+        yield
+        return
+    prev_t, prev_w = tel.backend(), weak.backend()
+    tel.set_backend("memory")
+    weak.set_backend("memory")
+    tel.clear_memory()
+    weak.clear_memory()
+    sm.clear_pending_updates()
+    yield
+    tel.clear_memory()
+    weak.clear_memory()
+    sm.clear_pending_updates()
+    tel.set_backend(prev_t)
+    weak.set_backend(prev_w)
