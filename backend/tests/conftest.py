@@ -28,6 +28,8 @@ _MARKERS = (
     "requires_ollama: le test a besoin d'Ollama (LLM ou embeddings)",
     "requires_qdrant: le test a besoin de Qdrant",
     "requires_neo4j: le test a besoin de Neo4j",
+    "sandbox: nécessite un backend IDE réel (podman/bwrap) ; "
+    "si SANDBOX_TESTS_REQUIRED=1 un skip échoue",
 )
 
 
@@ -310,10 +312,32 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
             pytest.skip(f"{mark}: service indisponible")
 
 
+def _sandbox_tests_required() -> bool:
+    return os.getenv("SANDBOX_TESTS_REQUIRED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     outcome = yield
     rep = outcome.get_result()
+    # SANDBOX_TESTS_REQUIRED=1 → skip @sandbox = échec
+    if (
+        rep.skipped
+        and item.get_closest_marker("sandbox")
+        and _sandbox_tests_required()
+    ):
+        rep.outcome = "failed"
+        rep.longrepr = (
+            str(getattr(item, "path", "") or ""),
+            0,
+            "Failed: SANDBOX_TESTS_REQUIRED=1 — skip @pytest.mark.sandbox interdit",
+        )
+        return
     if rep.passed or rep.skipped:
         return
     if rep.when not in {"setup", "call", "teardown"}:

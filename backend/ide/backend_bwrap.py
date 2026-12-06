@@ -1,0 +1,160 @@
+"""Backend bubblewrap — fallback hôte Python/Node, capacités réduites.
+
+Limitations documentées (v1) :
+- Pas d'install paquet, pas de processus longs (timeout court).
+- Isolation partielle (namespaces) ; moins forte que podman.
+- Exécution host binaries visibles via bind /usr /bin (read-only).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+from typing import Any
+
+from ide import config
+from ide.backend_base import ExecBackend
+from ide.paths import PathError, ensure_workspace_dir, resolve_in_workspace
+from ide.quota import quota_snapshot
+from ide.types import error_result, make_result
+
+
+class BwrapBackend(ExecBackend):
+    name = "bwrap"
+
+    def exec(
+        self,
+        slug: str,
+        argv: list[str],
+        *,
+        cwd: str = ".",
+        stdin: str | None = None,
+        timeout_s: float | None = None,
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        t0 = time.monotonic()
+        try:
+            if not shutil.which("bwrap"):
+                return error_result("bwrap introuvable", duration_ms=_ms(t0))
+            if not argv:
+                return error_result("argv vide", duration_ms=_ms(t0))
+            ws = ensure_workspace_dir(slug)
+            try:
+                work = resolve_in_workspace(slug, cwd or ".", must_exist=True)
+            except PathError as exc:
+                return error_result(str(exc), duration_ms=_ms(t0))
+            if not work.is_dir():
+                return error_result("cwd n'est pas un répertoire", duration_ms=_ms(t0))
+
+            # Profil réduit : unshare-all, die-with-parent, binds RO hors /ws
+            cmd = [
+                "bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind",
+                "/bin",
+                "/bin",
+                "--ro-bind",
+                "/lib",
+                "/lib",
+            ]
+            if os.path.isdir("/lib64"):
+                cmd.extend(["--ro-bind", "/lib64", "/lib64"])
+            if os.path.isdir("/sbin"):
+                cmd.extend(["--ro-bind", "/sbin", "/sbin"])
+            cmd.extend(
+                [
+                    "--bind",
+                    str(ws.resolve()),
+                    "/ws",
+                    "--chdir",
+                    "/ws" if work.resolve() == ws.resolve() else f"/ws/{work.relative_to(ws.resolve())}",
+                    "--setenv",
+                    "PATH",
+                    "/usr/local/bin:/usr/bin:/bin",
+                    "--setenv",
+                    "HOME",
+                    "/ws/.home",
+                    "--setenv",
+                    "LANG",
+                    "C.UTF-8",
+                ]
+            )
+            if env:
+                for k, v in env.items():
+                    cmd.extend(["--setenv", str(k), str(v)])
+            cmd.extend(["--", *[str(a) for a in argv]])
+
+            timeout = (
+                float(timeout_s)
+                if timeout_s is not None
+                else float(config.IDE_EXEC_TIMEOUT_S)
+            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=stdin,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                return make_result(
+                    status="error",
+                    exit_code=None,
+                    stdout=_trunc(_as_str(exc.stdout)),
+                    stderr=_trunc(_as_str(exc.stderr) or "timeout"),
+                    duration_ms=_ms(t0),
+                    quota=quota_snapshot(ws),
+                    error="timeout",
+                )
+            except OSError as exc:
+                return error_result(
+                    f"bwrap échoué: {exc}",
+                    duration_ms=_ms(t0),
+                    quota=quota_snapshot(ws),
+                )
+
+            return make_result(
+                status="ok" if proc.returncode == 0 else "error",
+                exit_code=proc.returncode,
+                stdout=_trunc(proc.stdout or ""),
+                stderr=_trunc(proc.stderr or ""),
+                duration_ms=_ms(t0),
+                quota=quota_snapshot(ws),
+                error=None if proc.returncode == 0 else f"exit {proc.returncode}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc), duration_ms=_ms(t0))
+
+
+def _ms(t0: float) -> int:
+    return int((time.monotonic() - t0) * 1000)
+
+
+def _as_str(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _trunc(text: str) -> str:
+    limit = int(config.IDE_OUTPUT_MAX_BYTES)
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= limit:
+        return text
+    return raw[:limit].decode("utf-8", errors="replace") + "\n…[truncated]"
