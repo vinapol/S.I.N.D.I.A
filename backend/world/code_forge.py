@@ -131,13 +131,26 @@ def scaffold_user_tool(
     why = (purpose or intent["purpose"] or goal or f"outil {tool}").strip()[:500]
     from world.tool_request import propose_request
 
+    context: dict[str, Any] = {
+        "goal": (goal or "")[:300],
+        "former_path": "scaffold_user_tool",
+    }
+    # Hint IDE optionnel — tool_request reste la voie primaire (S0).
+    try:
+        from ide import config as ide_config
+
+        if ide_config.IDE_ENABLED:
+            context["ide_workspace"] = f"tool-{tool}"[:64]
+    except Exception:
+        pass
+
     out = propose_request(
         user_id or DEFAULT_USER_ID,
         intent=f"Implémenter l'outil `{tool}` : {why}",
         why=why,
         name_hint=tool,
         source="code_forge",
-        context={"goal": (goal or "")[:300], "former_path": "scaffold_user_tool"},
+        context=context,
         priority=6,
         args_schema={
             "type": "object",
