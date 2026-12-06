@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ide import config
-from ide import exec_ops, fs_ops, probe, workspace
+from ide import diagnostics, exec_ops, fs_ops, git_ops, probe, proc_ops, test_ops, workspace
 from ide.backend_base import ExecBackend
 from ide.backend_bwrap import BwrapBackend
 from ide.backend_fake import FakeBackend
@@ -176,6 +176,142 @@ class IdeService:
         except Exception as exc:  # noqa: BLE001
             return error_result(str(exc))
 
+    # --- Dev tools (tests / diagnostics / git / proc) ---
+
+    def detect_test_runner(self, slug: str) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            return test_ops.detect_test_runner(slug)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def run_tests(
+        self,
+        slug: str,
+        *,
+        extra_args: list[str] | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return test_ops.run_tests(
+                backend, slug, extra_args=extra_args, timeout_s=timeout_s
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def diagnostics(
+        self,
+        slug: str,
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return diagnostics.run_diagnostics(backend, slug, timeout_s=timeout_s)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def git(
+        self,
+        slug: str,
+        op: str,
+        *,
+        args: list[str] | None = None,
+        message: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return git_ops.git_op(
+                backend,
+                slug,
+                op,
+                args=args,
+                message=message,
+                timeout_s=timeout_s,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def proc_start(
+        self,
+        slug: str,
+        argv: list[str],
+        *,
+        cwd: str = ".",
+        env: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return proc_ops.start_proc(backend, slug, argv, cwd=cwd, env=env)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def proc_stop(self, slug: str, proc_id: str) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return proc_ops.stop_proc(backend, slug, proc_id)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def proc_list(self, slug: str) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return proc_ops.list_procs(backend, slug)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
+    def proc_logs(
+        self,
+        slug: str,
+        proc_id: str,
+        *,
+        max_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        try:
+            blocked = self._guard()
+            if blocked:
+                return blocked
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return proc_ops.proc_logs(backend, slug, proc_id, max_bytes=max_bytes)
+        except Exception as exc:  # noqa: BLE001
+            return error_result(str(exc))
+
 
 _SERVICE: IdeService | None = None
 
@@ -190,3 +326,7 @@ def get_ide_service() -> IdeService:
 def reset_ide_service_for_tests() -> None:
     global _SERVICE
     _SERVICE = None
+    try:
+        proc_ops.reset_procs_for_tests()
+    except Exception:  # noqa: BLE001
+        pass

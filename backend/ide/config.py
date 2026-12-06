@@ -64,6 +64,12 @@ IDE_REQUIRE_HITL: bool = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
 # Garde espace libre hôte (MiB) avant écriture.
 IDE_HOST_FREE_MIN_MB: int = max(64, _int_env("IDE_HOST_FREE_MIN_MB", 512))
 
+# Processus longs (ide.proc_*) — lifetime / idle / max concurrent par workspace.
+IDE_PROC_MAX_S: float = max(1.0, _float_env("IDE_PROC_MAX_S", 3600.0))
+IDE_PROC_IDLE_S: float = max(1.0, _float_env("IDE_PROC_IDLE_S", 600.0))
+IDE_PROC_MAX: int = max(1, _int_env("IDE_PROC_MAX", 3))
+IDE_PROC_LOG_BYTES: int = max(1024, _int_env("IDE_PROC_LOG_BYTES", 65536))
+
 
 def reload_from_env() -> None:
     """Recharge les globals depuis l'environnement (tests)."""
@@ -71,6 +77,7 @@ def reload_from_env() -> None:
     global IDE_DISK_MB, IDE_MEMORY_MB, IDE_CPUS, IDE_PIDS
     global IDE_EXEC_TIMEOUT_S, IDE_OUTPUT_MAX_BYTES, IDE_IMAGE
     global IDE_REQUIRE_HITL, IDE_HOST_FREE_MIN_MB
+    global IDE_PROC_MAX_S, IDE_PROC_IDLE_S, IDE_PROC_MAX, IDE_PROC_LOG_BYTES
 
     IDE_ENABLED = _truthy(os.getenv("IDE_ENABLED"), "0")
     raw = (os.getenv("IDE_BACKEND") or "none").strip().lower()
@@ -87,3 +94,7 @@ def reload_from_env() -> None:
     IDE_IMAGE = (os.getenv("IDE_IMAGE") or "sindia-ide-base").strip() or "sindia-ide-base"
     IDE_REQUIRE_HITL = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
     IDE_HOST_FREE_MIN_MB = max(64, _int_env("IDE_HOST_FREE_MIN_MB", 512))
+    IDE_PROC_MAX_S = max(1.0, _float_env("IDE_PROC_MAX_S", 3600.0))
+    IDE_PROC_IDLE_S = max(1.0, _float_env("IDE_PROC_IDLE_S", 600.0))
+    IDE_PROC_MAX = max(1, _int_env("IDE_PROC_MAX", 3))
+    IDE_PROC_LOG_BYTES = max(1024, _int_env("IDE_PROC_LOG_BYTES", 65536))
