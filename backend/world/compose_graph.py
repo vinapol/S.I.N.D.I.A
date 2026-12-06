@@ -151,13 +151,55 @@ def learn_recipe(
 
 
 def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
-    """Backfill des recettes accepted → COMPOSE."""
+    """Backfill des recettes accepted → COMPOSE (lecture SQL directe)."""
     seed = seed_syntax_alphabet(user_id, langages=("python", "typescript"))
-    from exploration.compose_causal import ensure_schema, list_recipes
     from exploration.snippet_store import list_snippets
+    from db import get_connection
 
-    ensure_schema()
-    recipes = list_recipes(user_id, statut="accepted", limit=limit).get("data") or []
+    recipes: list[dict[str, Any]] = []
+    try:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id::text AS id, snippet_a::text AS snippet_a,
+                       snippet_b::text AS snippet_b, glue_code, hypothesis,
+                       langage, occurrences
+                FROM code_compose_recipes
+                WHERE user_id = %s AND statut = 'accepted'
+                ORDER BY decided_at DESC NULLS LAST, created_at DESC
+                LIMIT %s
+                """,
+                (user_id, max(1, min(limit, 500))),
+            ).fetchall()
+        finally:
+            conn.close()
+        for r in rows or []:
+            if isinstance(r, dict):
+                recipes.append(r)
+            else:
+                recipes.append(
+                    {
+                        "id": r[0],
+                        "snippet_a": r[1],
+                        "snippet_b": r[2],
+                        "glue_code": r[3],
+                        "hypothesis": r[4],
+                        "langage": r[5],
+                        "occurrences": r[6],
+                    }
+                )
+    except Exception as e:
+        return {
+            "ok": False,
+            "seed": seed,
+            "recipes": 0,
+            "synced": 0,
+            "skipped": 0,
+            "composes": len(list_compose(user_id, limit=500)),
+            "errors": [str(e)],
+        }
+
     bank = list_snippets(user_id=user_id, verdict="passed", limit=200).get("snippets") or []
     by_id = {str(s.get("id")): s for s in bank}
 
@@ -167,47 +209,16 @@ def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
     for r in recipes:
         a = by_id.get(str(r.get("snippet_a") or ""))
         b = by_id.get(str(r.get("snippet_b") or ""))
-        # glue peut être absent de list_recipes — recharger si besoin
-        glue = ""
-        hyp = r.get("hypothesis") or ""
-        lang = r.get("langage") or "python"
-        try:
-            from db import get_connection
-
-            conn = get_connection()
-            try:
-                row = conn.execute(
-                    """
-                    SELECT glue_code, hypothesis, langage, occurrences
-                    FROM code_compose_recipes WHERE id = %s::uuid AND user_id = %s
-                    """,
-                    (r.get("id"), user_id),
-                ).fetchone()
-            finally:
-                conn.close()
-            if row:
-                glue = row["glue_code"] if isinstance(row, dict) else row[0]
-                hyp = (row["hypothesis"] if isinstance(row, dict) else row[1]) or hyp
-                lang = (row["langage"] if isinstance(row, dict) else row[2]) or lang
-                occ = int(
-                    (row["occurrences"] if isinstance(row, dict) else row[3]) or 1
-                )
-            else:
-                occ = int(r.get("occurrences") or 1)
-        except Exception as e:
-            errors.append(str(e))
-            occ = int(r.get("occurrences") or 1)
-
         out = learn_recipe(
             user_id,
             ok=True,
             code_a=(a or {}).get("code") or "",
             code_b=(b or {}).get("code") or "",
-            glue=glue or "",
-            hypothesis=hyp,
-            langage=lang,
+            glue=r.get("glue_code") or "",
+            hypothesis=r.get("hypothesis") or "",
+            langage=r.get("langage") or "python",
             recipe_id=str(r.get("id") or "") or None,
-            occurrences=occ,
+            occurrences=int(r.get("occurrences") or 1),
         )
         if out.get("ok"):
             synced += 1
