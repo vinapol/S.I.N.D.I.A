@@ -65,12 +65,15 @@ def is_observation_only(atom: dict) -> bool:
 
 
 def _atom_row(atom: Atom) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "domain": atom.domain,
         "pred": atom.pred,
         "args": list(atom.args),
         "value": atom.value,
     }
+    if atom.confidence is not None:
+        out["confidence"] = atom.confidence
+    return out
 
 
 def _call_explains(

@@ -207,6 +207,25 @@ TOOLS = frozenset(
         "write_code_plan",
         "scaffold_user_tool",
         "reload_user_tools",
+        "ide_workspace_create",
+        "ide_workspace_list",
+        "ide_workspace_delete",
+        "ide_fs_list",
+        "ide_fs_read",
+        "ide_fs_write",
+        "ide_fs_patch",
+        "ide_fs_search",
+        "ide_exec",
+        "ide_test",
+        "ide_diagnostics",
+        "ide_git",
+        "ide_proc_start",
+        "ide_proc_stop",
+        "ide_proc_list",
+        "ide_proc_logs",
+        "ide_install",
+        "ide_export_patch",
+        "ide_clone_repo",
     }
 )
 
@@ -540,6 +559,78 @@ TOOL_SPECS: dict[str, dict] = {
         "alias": {"content": "goal"},
     },
     "reload_user_tools": {"req": ()},
+    # IDE — approved / hitl_bypass volontairement absents des opt (serveur only).
+    "ide_workspace_create": {
+        "req": ("user_id", "slug"),
+    },
+    "ide_workspace_list": {"req": ("user_id",)},
+    "ide_workspace_delete": {
+        "req": ("user_id", "slug"),
+    },
+    "ide_fs_list": {
+        "req": ("user_id", "slug"),
+        "opt": ("path",),
+    },
+    "ide_fs_read": {
+        "req": ("user_id", "slug", "path"),
+        "int": ("max_bytes",),
+    },
+    "ide_fs_write": {
+        "req": ("user_id", "slug", "path"),
+        "opt": ("content",),
+    },
+    "ide_fs_patch": {
+        "req": ("user_id", "slug"),
+        "opt": ("diff", "unified_diff"),
+    },
+    "ide_fs_search": {
+        "req": ("user_id", "slug", "pattern"),
+        "opt": ("path", "glob", "max_hits"),
+        "int": ("max_hits",),
+    },
+    "ide_exec": {
+        "req": ("user_id", "slug"),
+        "opt": ("argv", "cwd", "stdin", "timeout_s", "expect_exit"),
+    },
+    "ide_test": {
+        "req": ("user_id", "slug"),
+        "opt": ("extra_args", "timeout_s", "expect_exit"),
+    },
+    "ide_diagnostics": {
+        "req": ("user_id", "slug"),
+        "opt": ("timeout_s",),
+    },
+    "ide_git": {
+        "req": ("user_id", "slug"),
+        "opt": ("op", "args", "message", "timeout_s"),
+    },
+    "ide_proc_start": {
+        "req": ("user_id", "slug"),
+        "opt": ("argv", "cwd"),
+    },
+    "ide_proc_stop": {
+        "req": ("user_id", "slug", "proc_id"),
+    },
+    "ide_proc_list": {
+        "req": ("user_id", "slug"),
+    },
+    "ide_proc_logs": {
+        "req": ("user_id", "slug", "proc_id"),
+        "int": ("max_bytes",),
+    },
+    "ide_install": {
+        "req": ("user_id", "slug", "manager"),
+        "opt": ("packages", "token", "proposal_id", "timeout_s"),
+    },
+    "ide_export_patch": {
+        "req": ("user_id", "slug"),
+        "opt": ("paths", "staged", "copy_to", "timeout_s"),
+        "bool": ("staged",),
+    },
+    "ide_clone_repo": {
+        "req": ("user_id", "slug"),
+        "opt": ("url", "bundle", "commit", "timeout_s"),
+    },
     "analyze_image": {
         "req": ("user_id",),
         "opt": (

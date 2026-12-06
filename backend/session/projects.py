@@ -18,10 +18,62 @@ _SELECT_COLS = """
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._\-]+")
 
 
-def _ensure(conn: Any) -> None:
-    from exploration.code_challenges import ensure_schema
+_SCHEMA_READY = False
 
-    ensure_schema(conn)
+
+def _ensure(conn: Any) -> None:
+    """DDL idempotent pour code_projects (ex-ensure_schema de code_challenges)."""
+    global _SCHEMA_READY
+    if _SCHEMA_READY:
+        return
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS code_projects (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                stack TEXT NOT NULL DEFAULT 'fullstack'
+                    CHECK (stack IN ('python', 'react', 'fullstack')),
+                targets TEXT[] NOT NULL DEFAULT '{}',
+                test_cmd TEXT,
+                lint_cmd TEXT,
+                ignore_globs TEXT[] NOT NULL DEFAULT '{}',
+                active BOOLEAN NOT NULL DEFAULT FALSE,
+                remote_provider TEXT
+                    CHECK (remote_provider IS NULL OR remote_provider IN ('github', 'gitlab')),
+                remote_url TEXT,
+                default_branch TEXT NOT NULL DEFAULT 'main',
+                clone_path TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_code_projects_user ON code_projects (user_id)"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'code'"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects ADD COLUMN IF NOT EXISTS description TEXT"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects ALTER COLUMN root_path DROP NOT NULL"
+        )
+        conn.execute(
+            "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS project_id UUID"
+        )
+        conn.commit()
+        _SCHEMA_READY = True
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
 
 
 def _slug(name: str) -> str:
