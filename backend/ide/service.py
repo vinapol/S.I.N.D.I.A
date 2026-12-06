@@ -1,8 +1,11 @@
-"""Façade IDE — vérifie IDE_ENABLED, sélectionne le backend, n'élève jamais."""
+"""Façade IDE — vérifie IDE_ENABLED, sélectionne le backend, n'élève jamais.
+
+Tous les ops prennent ``user_id`` et isolent le workspace sous ``ws/<user_id>/<slug>``.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from ide import config
 from ide import (
@@ -22,6 +25,7 @@ from ide.backend_base import ExecBackend
 from ide.backend_bwrap import BwrapBackend
 from ide.backend_fake import FakeBackend
 from ide.backend_podman import PodmanBackend
+from ide.paths import PathError, reset_active_user_id, set_active_user_id
 from ide.types import error_result, make_result
 
 
@@ -45,7 +49,6 @@ class IdeService:
     def status(self) -> dict[str, Any]:
         try:
             probed = probe.probe_all()
-            # Pas de secrets — root path ok (local), pas de clés
             return make_result(
                 status="ok",
                 probe=probed,
@@ -76,6 +79,11 @@ class IdeService:
         elif name == "bwrap":
             self._backend = BwrapBackend()
         elif name == "fake":
+            import os
+
+            if not os.getenv("PYTEST_CURRENT_TEST") and self._forced_backend is None:
+                # Fail-closed : fake interdit hors tests (sauf injection explicite)
+                return None
             self._backend = FakeBackend()
         else:
             return None
@@ -86,78 +94,65 @@ class IdeService:
             return error_result("IDE désactivé (IDE_ENABLED=0)")
         return None
 
-    def create_workspace(self, slug: str) -> dict[str, Any]:
+    def _run_as_user(self, user_id: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        try:
+            token = set_active_user_id(user_id)
+        except PathError as exc:
+            return error_result(str(exc))
         try:
             blocked = self._guard()
             if blocked:
                 return blocked
-            return workspace.create_workspace(slug)
+            return fn()
         except Exception as exc:  # noqa: BLE001
             return error_result(str(exc))
+        finally:
+            reset_active_user_id(token)
 
-    def list_workspaces(self) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return workspace.list_workspaces()
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def create_workspace(self, slug: str, *, user_id: str = "") -> dict[str, Any]:
+        return self._run_as_user(
+            user_id, lambda: workspace.create_workspace(slug, user_id=user_id)
+        )
 
-    def delete_workspace(self, slug: str, *, confirm: bool = False) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return workspace.delete_workspace(slug, confirm=confirm)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def list_workspaces(self, *, user_id: str = "") -> dict[str, Any]:
+        return self._run_as_user(
+            user_id, lambda: workspace.list_workspaces(user_id=user_id)
+        )
 
-    def list_dir(self, slug: str, rel: str = ".") -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return fs_ops.list_dir(slug, rel)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def delete_workspace(
+        self, slug: str, *, confirm: bool = False, user_id: str = ""
+    ) -> dict[str, Any]:
+        return self._run_as_user(
+            user_id,
+            lambda: workspace.delete_workspace(slug, confirm=confirm, user_id=user_id),
+        )
 
-    def read_file(self, slug: str, rel: str, **kwargs: Any) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return fs_ops.read_file(slug, rel, **kwargs)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def list_dir(self, slug: str, rel: str = ".", *, user_id: str = "") -> dict[str, Any]:
+        return self._run_as_user(user_id, lambda: fs_ops.list_dir(slug, rel))
 
-    def write_file(self, slug: str, rel: str, content: str | bytes, **kwargs: Any) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return fs_ops.write_file(slug, rel, content, **kwargs)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def read_file(self, slug: str, rel: str, *, user_id: str = "", **kwargs: Any) -> dict[str, Any]:
+        return self._run_as_user(user_id, lambda: fs_ops.read_file(slug, rel, **kwargs))
 
-    def apply_patch(self, slug: str, unified_diff: str) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return fs_ops.apply_patch(slug, unified_diff)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def write_file(
+        self, slug: str, rel: str, content: str | bytes, *, user_id: str = "", **kwargs: Any
+    ) -> dict[str, Any]:
+        return self._run_as_user(
+            user_id, lambda: fs_ops.write_file(slug, rel, content, **kwargs)
+        )
 
-    def search(self, slug: str, pattern: str, **kwargs: Any) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+    def apply_patch(
+        self, slug: str, unified_diff: str, *, user_id: str = ""
+    ) -> dict[str, Any]:
+        return self._run_as_user(
+            user_id, lambda: fs_ops.apply_patch(slug, unified_diff)
+        )
+
+    def search(self, slug: str, pattern: str, *, user_id: str = "", **kwargs: Any) -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             return fs_ops.search(slug, pattern, backend=backend, **kwargs)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def exec(
         self,
@@ -168,11 +163,9 @@ class IdeService:
         stdin: str | None = None,
         timeout_s: float | None = None,
         env: dict[str, str] | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
@@ -185,19 +178,11 @@ class IdeService:
                 timeout_s=timeout_s,
                 env=env,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
 
-    # --- Dev tools (tests / diagnostics / git / proc) ---
+        return self._run_as_user(user_id, _do)
 
-    def detect_test_runner(self, slug: str) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
-            return test_ops.detect_test_runner(slug)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+    def detect_test_runner(self, slug: str, *, user_id: str = "") -> dict[str, Any]:
+        return self._run_as_user(user_id, lambda: test_ops.detect_test_runner(slug))
 
     def run_tests(
         self,
@@ -205,36 +190,32 @@ class IdeService:
         *,
         extra_args: list[str] | None = None,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return test_ops.run_tests(
                 backend, slug, extra_args=extra_args, timeout_s=timeout_s
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def diagnostics(
         self,
         slug: str,
         *,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return diagnostics.run_diagnostics(backend, slug, timeout_s=timeout_s)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def git(
         self,
@@ -244,11 +225,9 @@ class IdeService:
         args: list[str] | None = None,
         message: str | None = None,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
@@ -260,8 +239,8 @@ class IdeService:
                 message=message,
                 timeout_s=timeout_s,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def proc_start(
         self,
@@ -270,41 +249,33 @@ class IdeService:
         *,
         cwd: str = ".",
         env: dict[str, str] | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return proc_ops.start_proc(backend, slug, argv, cwd=cwd, env=env)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
 
-    def proc_stop(self, slug: str, proc_id: str) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        return self._run_as_user(user_id, _do)
+
+    def proc_stop(self, slug: str, proc_id: str, *, user_id: str = "") -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return proc_ops.stop_proc(backend, slug, proc_id)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
 
-    def proc_list(self, slug: str) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        return self._run_as_user(user_id, _do)
+
+    def proc_list(self, slug: str, *, user_id: str = "") -> dict[str, Any]:
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return proc_ops.list_procs(backend, slug)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def proc_logs(
         self,
@@ -312,19 +283,15 @@ class IdeService:
         proc_id: str,
         *,
         max_bytes: int | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return proc_ops.proc_logs(backend, slug, proc_id, max_bytes=max_bytes)
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
 
-    # --- Install (HITL + allowlist proxy) ---
+        return self._run_as_user(user_id, _do)
 
     def install(
         self,
@@ -333,19 +300,22 @@ class IdeService:
         packages: list[str],
         *,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
             return install_ops.install(
-                backend, slug, manager, packages, timeout_s=timeout_s
+                backend,
+                slug,
+                manager,
+                packages,
+                timeout_s=timeout_s,
+                user_id=user_id,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def install_execute(
         self,
@@ -354,12 +324,10 @@ class IdeService:
         *,
         proposal_id: str | None = None,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        """Exécute une proposition d'install après acceptation HITL."""
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        """Exécute une proposition d'install après acceptation HITL (jeton distinct)."""
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
@@ -369,11 +337,22 @@ class IdeService:
                 token,
                 proposal_id=proposal_id,
                 timeout_s=timeout_s,
+                user_id=user_id,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
 
-    # --- Export patch / clone ---
+        return self._run_as_user(user_id, _do)
+
+    def approve_install(
+        self,
+        proposal_id: str,
+        *,
+        user_id: str = "",
+    ) -> dict[str, Any]:
+        """Canal humain uniquement — émet le jeton d'approbation (jamais via outil LLM)."""
+        return self._run_as_user(
+            user_id,
+            lambda: install_ops.approve_install_proposal(proposal_id, user_id=user_id),
+        )
 
     def export_patch(
         self,
@@ -383,11 +362,9 @@ class IdeService:
         staged: bool = False,
         timeout_s: float | None = None,
         copy_to: str | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
@@ -399,8 +376,8 @@ class IdeService:
                 timeout_s=timeout_s,
                 copy_to=copy_to,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
     def clone_repo(
         self,
@@ -411,11 +388,9 @@ class IdeService:
         commit: str | None = None,
         approved: bool = False,
         timeout_s: float | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        try:
-            blocked = self._guard()
-            if blocked:
-                return blocked
+        def _do() -> dict[str, Any]:
             backend = self.get_backend()
             if backend is None:
                 return error_result("aucun backend IDE disponible")
@@ -428,8 +403,8 @@ class IdeService:
                 approved=approved,
                 timeout_s=timeout_s,
             )
-        except Exception as exc:  # noqa: BLE001
-            return error_result(str(exc))
+
+        return self._run_as_user(user_id, _do)
 
 
 _SERVICE: IdeService | None = None

@@ -2,12 +2,18 @@
 
 Tout contenu web est enveloppé via ``wrap_untrusted_data`` ; jamais de fait
 haute confiance. Plafond requêtes/pages par faiblesse + budget global.
+
+Requêtes live : uniquement depuis champs énumérés (module, error_class),
+jamais le texte libre symptôme/hypothèse. Libs validées (PEP 508-ish).
 """
 
 from __future__ import annotations
 
+import logging
+import re
 from datetime import date
 from typing import Any
+from urllib.parse import urlparse
 
 from self_improve.audit import append_audit, check_budget, consume_budget
 from self_improve.config import (
@@ -16,20 +22,84 @@ from self_improve.config import (
     max_queries_per_weakness,
 )
 
+_LOG = logging.getLogger("sindia.self_improve.research")
+
+# PEP 508-ish name: letters/digits, . _ - ; starts with alnum
+_LIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_LIB_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+
+# Modules / classes d'erreur autorisés pour construire des requêtes live.
+_MODULE_ENUM = frozenset({
+    "parse", "recall", "infer", "prediction", "decision", "executors",
+    "compare_outcome", "action_stats", "EXPLORE_WEB", "LLM", "IDE",
+    "causality", "perception", "self_improve", "unknown",
+})
+_ERROR_CLASS_ENUM = frozenset({
+    "timeout", "empty_recall", "contradicted", "low_confidence",
+    "tool_failure", "license", "ranking", "index", "unknown",
+})
+
+
+def validate_lib_name(name: str) -> bool:
+    n = (name or "").strip()
+    if not n or "/" in n or ":" in n or "\\" in n:
+        return False
+    if n.startswith("-") or n.startswith("."):
+        return False
+    return bool(_LIB_NAME_RE.match(n))
+
+
+def validate_lib_version(version: str) -> bool:
+    v = (version or "").strip()
+    if not v or any(c in v for c in "/:\\"):
+        return False
+    return bool(_LIB_VERSION_RE.match(v))
+
+
+def _safe_http_url(url: str) -> str | None:
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.netloc:
+        return None
+    return raw
+
+
+def _enum_module(faiblesse: dict[str, Any]) -> str:
+    mod = str(faiblesse.get("module") or "unknown").strip()
+    return mod if mod in _MODULE_ENUM else "unknown"
+
+
+def _enum_error_class(faiblesse: dict[str, Any]) -> str:
+    # Prefer explicit error_class; never free-text symptom for live queries
+    raw = str(faiblesse.get("error_class") or "").strip()
+    if raw in _ERROR_CLASS_ENUM:
+        return raw
+    # Map coarse from structured evidence only
+    evid = faiblesse.get("evidence")
+    if isinstance(evid, dict):
+        ec = str(evid.get("error_class") or "").strip()
+        if ec in _ERROR_CLASS_ENUM:
+            return ec
+    return "unknown"
+
 
 def generate_queries(faiblesse: dict[str, Any]) -> list[str]:
-    """Deux axes : état de l'art + matière à outils."""
-    module = str(faiblesse.get("module") or "unknown")
-    symptom = str(faiblesse.get("symptom") or "")
-    hyp = str(faiblesse.get("hypothesis") or "")
-    base = f"{module} {symptom}".strip()
+    """Requêtes depuis champs énumérés uniquement (pas de symptôme libre)."""
+    module = _enum_module(faiblesse)
+    error_class = _enum_error_class(faiblesse)
     queries = [
-        f"agent architecture best practices {module} failure {symptom}",
-        f"open source library fix {module} {hyp or symptom}",
+        f"agent architecture best practices {module} failure {error_class}",
+        f"open source library fix {module} {error_class}",
         f"RAG world model evaluation protocol {module}",
         f"python package license maintained {module} improvement",
     ]
-    # Dédup / trim
     out: list[str] = []
     seen: set[str] = set()
     for q in queries:
@@ -39,8 +109,6 @@ def generate_queries(faiblesse: dict[str, Any]) -> list[str]:
             out.append(qn)
         if len(out) >= max_queries_per_weakness():
             break
-    if not out and base:
-        out = [base[:200]]
     return out
 
 
@@ -72,9 +140,10 @@ def _call_web_explore(user_id: str, query: str, *, max_results: int = 3) -> list
         for h in hits[:max_results]:
             if not isinstance(h, dict):
                 continue
+            url = _safe_http_url(str(h.get("url") or h.get("link") or "")) or ""
             normalized.append({
                 "title": h.get("title") or h.get("name") or "",
-                "url": h.get("url") or h.get("link") or "",
+                "url": url,
                 "snippet": h.get("snippet") or h.get("description") or h.get("content") or "",
             })
         return normalized or _stub_web_results(query)
@@ -87,7 +156,7 @@ def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     wrapped: list[dict[str, Any]] = []
     for h in hits:
-        url = str(h.get("url") or "")
+        url = _safe_http_url(str(h.get("url") or "")) or ""
         raw = f"{h.get('title', '')}\n{h.get('snippet', '')}"
         wrapped.append({
             "title": h.get("title"),
@@ -95,7 +164,7 @@ def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "content_wrapped": wrap_untrusted_data(
                 raw,
                 source=f"web:{url}" if url else "web:self_research",
-                url=url,
+                url=url or None,
             ),
             "trust": "low",
             "high_trust_fact": False,
@@ -105,19 +174,23 @@ def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _extract_candidate_lib(wrapped_hits: list[dict[str, Any]]) -> dict[str, str]:
-    """Heuristique légère — stub avec lib connue si rien d'extrait."""
+    """Heuristique légère — stub avec lib connue si rien d'extrait ; validée PEP 508."""
     blob = " ".join(str(h.get("content_wrapped") or "") for h in wrapped_hits)
     if "rank-bm25" in blob.lower() or "bm25" in blob.lower():
-        return {
+        candidate = {
             "name": "rank-bm25",
             "version": "0.2.2",
             "license": "Apache-2.0",
         }
-    return {
-        "name": "rank-bm25",
-        "version": "0.2.2",
-        "license": "Apache-2.0",
-    }
+    else:
+        candidate = {
+            "name": "rank-bm25",
+            "version": "0.2.2",
+            "license": "Apache-2.0",
+        }
+    if not validate_lib_name(candidate["name"]) or not validate_lib_version(candidate["version"]):
+        raise ValueError("invalid candidate lib after extraction")
+    return candidate
 
 
 def research_weakness(
@@ -143,9 +216,8 @@ def research_weakness(
         user_id=user_id,
         faiblesse_id=str(faiblesse.get("id") or ""),
         payload={
-            "module": faiblesse.get("module"),
-            "symptom": faiblesse.get("symptom"),
-            "hypothesis": faiblesse.get("hypothesis"),
+            "module": _enum_module(faiblesse),
+            "error_class": _enum_error_class(faiblesse),
             "queries": queries,
         },
     )
@@ -160,47 +232,62 @@ def research_weakness(
         for h in raw_hits:
             if pages_used >= n_pages_cap:
                 break
+            # Sanitize URL early
+            if h.get("url"):
+                safe = _safe_http_url(str(h["url"]))
+                h = {**h, "url": safe or ""}
             all_hits.append(h)
             pages_used += 1
         if pages_used >= n_pages_cap:
             break
 
     wrapped = _wrap_hits(all_hits)
-    # Garantie : aucun fait haute confiance
-    assert all(not h.get("high_trust_fact") for h in wrapped)
+    # Garantie : aucun fait haute confiance (pas d'assert — survivre à -O)
+    if any(h.get("high_trust_fact") for h in wrapped):
+        raise RuntimeError("high_trust_fact forbidden in self-research")
+    if any(h.get("trust") != "low" for h in wrapped):
+        raise RuntimeError("research sources must be trust=low")
 
     consumed = consume_budget(web_queries=n_q)
     if not consumed.get("ok"):
         return consumed
 
-    candidate = _extract_candidate_lib(wrapped)
+    try:
+        candidate = _extract_candidate_lib(wrapped)
+    except ValueError as exc:
+        _LOG.warning("candidate lib rejected: %s", exc)
+        return {"ok": False, "error": "invalid_candidate_lib"}
+
+    def _sources_for(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out = []
+        for h in hits:
+            url = _safe_http_url(str(h.get("url") or ""))
+            if not url:
+                continue
+            out.append({"url": url, "date": h.get("date"), "trust": "low"})
+        return out
+
     approaches = [
         {
             "name": "améliorer le rappel / ranking",
             "summary": "Réviser top-k et scorers BM25/vectoriels sur le module suspect.",
-            "sources": [
-                {"url": h.get("url"), "date": h.get("date"), "trust": "low"}
-                for h in wrapped[:3]
-            ],
+            "sources": _sources_for(wrapped[:3]),
         },
         {
             "name": "ablation / seuil",
             "summary": "Tester ablation du sous-module et seuil de confiance via IDE.",
-            "sources": [
-                {"url": h.get("url"), "date": h.get("date"), "trust": "low"}
-                for h in wrapped[1:4]
-            ],
+            "sources": _sources_for(wrapped[1:4]),
         },
     ]
 
     proposal = {
         "weakness": {
             "id": faiblesse.get("id"),
-            "module": faiblesse.get("module"),
+            "module": _enum_module(faiblesse),
             "symptom": faiblesse.get("symptom"),
         },
         "cause": faiblesse.get("hypothesis")
-        or f"cause supposée liée à {faiblesse.get('module')}",
+        or f"cause supposée liée à {_enum_module(faiblesse)}",
         "approaches": approaches,
         "candidate_lib": candidate,
         "eval_protocol": {
@@ -221,9 +308,10 @@ def research_weakness(
     hitl_payload = {
         "needs_hitl": True,
         "kind": "self_research_proposal",
-        "title": f"Proposition d'amélioration — {faiblesse.get('module')}",
+        "title": f"Proposition d'amélioration — {_enum_module(faiblesse)}",
         "summary": (
-            f"Faiblesse « {faiblesse.get('symptom')} » → "
+            f"Faiblesse module={_enum_module(faiblesse)} "
+            f"error_class={_enum_error_class(faiblesse)} → "
             f"lib {candidate['name']}=={candidate['version']} "
             f"({candidate['license']}), gain attendu +{proposal['expected_gain']['delta']}"
         ),

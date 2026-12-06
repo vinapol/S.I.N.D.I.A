@@ -18,7 +18,9 @@ Phase réseau (podman réel, hors stub) :
 from __future__ import annotations
 
 import json
+import logging
 import re
+import secrets
 import time
 import uuid
 from typing import Any
@@ -27,10 +29,16 @@ from ide import config
 from ide.backend_base import ExecBackend
 from ide.types import error_result, make_result
 
+_LOG = logging.getLogger("sindia.ide.install")
+
 MANAGERS: frozenset[str] = frozenset({"pip", "npm", "cargo", "apt", "go"})
 
 # Propositions HITL en mémoire (tests / stub — pas de world_plans DB).
 _proposals: dict[str, dict[str, Any]] = {}
+# Jetons d'approbation distincts (jamais renvoyés à l'outil LLM).
+_approval_tokens: dict[str, dict[str, Any]] = {}
+
+DEFAULT_HITL_TTL_S = 3600.0
 
 # Schémas / préfixes interdits (URLs, VCS, chemins).
 _URL_SCHEME_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*)://", re.I)
@@ -38,10 +46,16 @@ _GIT_PLUS_RE = re.compile(r"^git\+", re.I)
 _LOCAL_PATH_RE = re.compile(
     r"^(?:\./|\.\./|/|~[/\\]|file:|[a-zA-Z]:[\\/])",
 )
+_EXACT_SEMVER_RE = re.compile(
+    r"^v?\d+(?:\.\d+){1,3}(?:[-+][A-Za-z0-9._-]+)?$"
+)
+_PIP_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
 
 def reset_install_proposals_for_tests() -> None:
     """Vide la file locale de propositions (tests)."""
     _proposals.clear()
+    _approval_tokens.clear()
 
 
 def install(
@@ -51,10 +65,12 @@ def install(
     packages: list[str],
     *,
     timeout_s: float | None = None,
+    user_id: str = "",
 ) -> dict[str, Any]:
     """Propose ou exécute une installation selon ``IDE_REQUIRE_HITL``.
 
-    Retourne ``needs_hitl`` + payload proposition si HITL obligatoire.
+    En mode HITL : renvoie ``proposal_id`` **sans** jeton d'approbation
+    (le jeton n'est émis que via ``approve_install_proposal`` canal humain).
     """
     t0 = time.monotonic()
     try:
@@ -80,16 +96,18 @@ def install(
 
         if config.IDE_REQUIRE_HITL:
             proposal_id = str(uuid.uuid4())
-            token = proposal_id  # jeton = id (simple, local)
+            uid = (user_id or "").strip()
             proposal = {
                 "proposal_id": proposal_id,
-                "token": token,
                 "kind": "ide_install",
                 "status": "pending",
                 "slug": slug,
+                "user_id": uid,
                 "manager": mgr,
                 "packages": display,
                 "versions": [p["version"] for p in display],
+                "created_at": time.time(),
+                "expires_at": time.time() + DEFAULT_HITL_TTL_S,
                 "network": {
                     "mode": "internal_allowlist_proxy",
                     "note": (
@@ -98,19 +116,19 @@ def install(
                         "Runtime hors install : --network none."
                     ),
                 },
-                "created_at": time.time(),
             }
             _proposals[proposal_id] = {
                 **proposal,
                 "backend_name": getattr(backend, "name", "unknown"),
             }
+            # Pas de token dans la réponse outil — seulement proposal_id
+            public = {k: v for k, v in proposal.items() if k != "backend_name"}
             return make_result(
                 status="needs_hitl",
                 exit_code=None,
                 duration_ms=_ms(t0),
-                proposal=proposal,
+                proposal=public,
                 proposal_id=proposal_id,
-                token=token,
                 manager=mgr,
                 packages=display,
                 hitl_pending=True,
@@ -127,7 +145,60 @@ def install(
             proposal_id=None,
         )
     except Exception as exc:  # noqa: BLE001
-        return error_result(str(exc), duration_ms=_ms(t0))
+        _LOG.warning("install error: %s", type(exc).__name__)
+        return error_result("install_failed", duration_ms=_ms(t0))
+
+
+def approve_install_proposal(
+    proposal_id: str,
+    *,
+    user_id: str = "",
+    ttl_s: float = DEFAULT_HITL_TTL_S,
+) -> dict[str, Any]:
+    """Canal humain : passe pending → approved et émet un jeton one-shot.
+
+    Ne doit jamais être exposé comme outil LLM.
+    """
+    t0 = time.monotonic()
+    key = (proposal_id or "").strip()
+    uid = (user_id or "").strip()
+    if not key:
+        return error_result("proposal_id requis", duration_ms=_ms(t0))
+    if not uid:
+        return error_result("user_id requis", duration_ms=_ms(t0))
+    prop = _proposals.get(key)
+    if prop is None:
+        return error_result("proposition inconnue", duration_ms=_ms(t0))
+    if prop.get("user_id") and prop.get("user_id") != uid:
+        return error_result("user_mismatch", duration_ms=_ms(t0))
+    if prop.get("status") != "pending":
+        return error_result(
+            f"proposition non approuvable (status={prop.get('status')})",
+            duration_ms=_ms(t0),
+        )
+    now = time.time()
+    if now > float(prop.get("expires_at") or 0):
+        prop["status"] = "expired"
+        return error_result("proposition expirée", duration_ms=_ms(t0))
+
+    token = secrets.token_urlsafe(32)
+    prop["status"] = "approved"
+    prop["approved_at"] = now
+    prop["user_id"] = uid
+    _approval_tokens[token] = {
+        "proposal_id": key,
+        "user_id": uid,
+        "created_at": now,
+        "expires_at": now + max(1.0, float(ttl_s)),
+        "consumed": False,
+    }
+    return make_result(
+        status="ok",
+        duration_ms=_ms(t0),
+        proposal_id=key,
+        approval_token=token,
+        approved=True,
+    )
 
 
 def install_execute_approved(
@@ -137,25 +208,41 @@ def install_execute_approved(
     *,
     proposal_id: str | None = None,
     timeout_s: float | None = None,
+    user_id: str = "",
 ) -> dict[str, Any]:
-    """Exécute une proposition après acceptation HITL.
+    """Exécute une proposition après acceptation HITL (jeton distinct, one-shot).
 
-    Stub : enregistre l'approbation + install offline-safe sur fake backend
-    (écriture d'un marqueur workspace, pas de réseau).
+    Refuse ``pending`` — il faut ``approve_install_proposal`` côté humain.
     """
     t0 = time.monotonic()
     try:
-        key = (proposal_id or token or "").strip()
-        if not key:
+        approval = (token or "").strip()
+        uid = (user_id or "").strip()
+        if not approval:
             return error_result(
-                "token ou proposal_id requis",
+                "approval_token requis",
                 duration_ms=_ms(t0),
             )
+        tok = _approval_tokens.get(approval)
+        if tok is None:
+            return error_result("approval_token inconnu", duration_ms=_ms(t0))
+        if tok.get("consumed"):
+            return error_result("approval_token déjà consommé", duration_ms=_ms(t0))
+        now = time.time()
+        if now > float(tok.get("expires_at") or 0):
+            return error_result("approval_token expiré", duration_ms=_ms(t0))
+        if uid and tok.get("user_id") and tok["user_id"] != uid:
+            return error_result("user_mismatch", duration_ms=_ms(t0))
+
+        key = str(tok.get("proposal_id") or proposal_id or "").strip()
         prop = _proposals.get(key)
         if prop is None:
+            return error_result("proposition inconnue", duration_ms=_ms(t0))
+        if prop.get("status") == "pending":
             return error_result(
-                f"proposition inconnue: {key}",
+                "pending_not_executable — approbation humaine requise",
                 duration_ms=_ms(t0),
+                proposal_id=key,
             )
         if prop.get("status") == "executed":
             return error_result(
@@ -163,23 +250,21 @@ def install_execute_approved(
                 duration_ms=_ms(t0),
                 proposal_id=key,
             )
-        if prop.get("status") not in ("pending", "approved"):
+        if prop.get("status") != "approved":
             return error_result(
                 f"proposition non exécutable (status={prop.get('status')})",
                 duration_ms=_ms(t0),
                 proposal_id=key,
             )
-
-        # Cohérence slug
+        if uid and prop.get("user_id") and prop["user_id"] != uid:
+            return error_result("user_mismatch", duration_ms=_ms(t0))
         if slug and prop.get("slug") and slug != prop["slug"]:
             return error_result(
                 f"slug mismatch: {slug!r} != {prop['slug']!r}",
                 duration_ms=_ms(t0),
             )
 
-        prop["status"] = "approved"
-        prop["approved_at"] = time.time()
-
+        tok["consumed"] = True
         packages = list(prop.get("packages") or [])
         mgr = str(prop.get("manager") or "")
         ws_slug = str(prop.get("slug") or slug)
@@ -201,7 +286,8 @@ def install_execute_approved(
         result["approved"] = True
         return result
     except Exception as exc:  # noqa: BLE001
-        return error_result(str(exc), duration_ms=_ms(t0))
+        _LOG.warning("install_execute error: %s", type(exc).__name__)
+        return error_result("install_execute_failed", duration_ms=_ms(t0))
 
 
 def validate_and_parse_packages(
@@ -255,37 +341,60 @@ def _reject_reason(raw: str) -> str | None:
     s = raw.strip()
     if not s:
         return "vide"
+    if s.startswith("-"):
+        return "option / leading dash"
     if _GIT_PLUS_RE.match(s) or "git+https" in s.lower() or "git+http" in s.lower():
         return "git+https / VCS"
     if _URL_SCHEME_RE.match(s):
         return "URL"
     if _LOCAL_PATH_RE.match(s):
         return "chemin local"
-    # Path-like mid-string (pip -e ./pkg)
     if s.startswith("-e ") or s == "-e":
         return "editable / chemin local"
     lower = s.lower()
     if "git+" in lower:
         return "git+https / VCS"
+    # Alias / URL / github / file / npm: n'importe où dans la version
+    if "github:" in lower or "gist:" in lower or "bitbucket:" in lower:
+        return "github/vcs alias"
+    if "file:" in lower:
+        return "file: alias"
+    if "npm:" in lower:
+        return "npm: alias"
+    if "://" in s:
+        return "URL"
+    if "/@" in s or s.count("@") > 1 and not s.startswith("@"):
+        # foo@https://… or foo@github:…
+        after_at = s.rsplit("@", 1)[-1]
+        if ":" in after_at or "/" in after_at and not after_at[0].isdigit():
+            if any(x in after_at.lower() for x in ("http", "git", "file", "npm:", "github")):
+                return "URL/alias version"
     return None
 
 
 def _looks_unpinned(raw: str, version: str) -> bool:
-    """Détecte ^ ~ * et opérateurs de plage dans la spec."""
-    # Version déjà extraite : si elle contient des opérateurs de plage
-    ver = version or ""
-    if any(m in ver for m in ("^", "~", "*", ">", "<")):
+    """Détecte ^ ~ * latest et opérateurs de plage ; exige pin exact."""
+    ver = (version or "").strip()
+    if not ver:
         return True
-    # Spec brute (hors sépareurs name/version)
+    if ver.lower() in ("latest", "next", "stable", "*"):
+        return True
+    if any(m in ver for m in ("^", "~", "*", ">", "<", "x", "X")):
+        return True
     lowered = raw.replace("==", "\0").replace("@", "\0").replace("=", "\0", 1)
     for marker in (">=", "<=", "!=", "~=", ">", "<"):
         if marker in lowered:
             return True
     if "^" in raw or (raw.count("~") and "~=" not in raw):
-        # cargo/npm caret / tilde
         if re.search(r"[@=]\s*[\^~]", raw) or re.search(r"[\^~]\d", raw):
             return True
-    if "*" in ver or ver.strip() == "*":
+    # Exact pin: semver-like or pip pep440-ish without ranges
+    if not (_EXACT_SEMVER_RE.match(ver) or _PIP_VERSION_RE.match(ver)):
+        return True
+    # Reject partial like "1" or "1.x"
+    if re.fullmatch(r"v?\d+", ver):
+        return True
+    if re.search(r"\d+\.[xX*]", ver):
         return True
     return False
 
@@ -429,17 +538,17 @@ def _execute_install(
 
 def _build_install_argv(manager: str, packages: list[dict[str, str]]) -> list[str]:
     specs = [p.get("raw") or f"{p['name']}@{p['version']}" for p in packages]
+    # ``--`` avant specs pour bloquer injection d'options
     if manager == "pip":
-        return ["pip", "install", "--no-deps", "--disable-pip-version-check", *specs]
+        return ["pip", "install", "--no-deps", "--disable-pip-version-check", "--", *specs]
     if manager == "npm":
-        return ["npm", "install", "--ignore-scripts", "--no-fund", "--no-audit", *specs]
+        return ["npm", "install", "--ignore-scripts", "--no-fund", "--no-audit", "--", *specs]
     if manager == "cargo":
-        # cargo add name@version …
-        return ["cargo", "add", *[f"{p['name']}@{p['version']}" for p in packages]]
+        return ["cargo", "add", "--", *[f"{p['name']}@{p['version']}" for p in packages]]
     if manager == "apt":
-        return ["apt-get", "install", "-y", "--no-install-recommends", *specs]
+        return ["apt-get", "install", "-y", "--no-install-recommends", "--", *specs]
     if manager == "go":
-        return ["go", "get", *[f"{p['name']}@{p['version']}" for p in packages]]
+        return ["go", "get", "--", *[f"{p['name']}@{p['version']}" for p in packages]]
     return ["false"]
 
 

@@ -8,7 +8,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from self_improve.config import is_enabled
+import logging
+
+from self_improve.config import UserIdRequired, is_enabled, require_user_id
+
+_LOG = logging.getLogger("sindia.self_improve.weaknesses")
 
 STATUTS = ("ouverte", "etudiee", "proposee", "corrigee", "verifiee")
 
@@ -16,7 +20,7 @@ _LOCK = threading.Lock()
 _memory: dict[str, dict[str, Any]] = {}
 _backend = "auto"
 _schema_ready = False
-
+_MEMORY_MAX = 2000
 _ENSURE_SQL = """
 CREATE TABLE IF NOT EXISTS faiblesses (
     id UUID PRIMARY KEY,
@@ -117,7 +121,10 @@ def create_faiblesse(
         return {"ok": False, "error": "self_improve_disabled"}
     if statut not in STATUTS:
         return {"ok": False, "error": f"statut invalide: {statut}"}
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "error": "user_id_required"}
     now = _now()
     fid = str(uuid.uuid4())
     evid = evidence if evidence is not None else []
@@ -140,14 +147,19 @@ def create_faiblesse(
     if _use_memory():
         with _LOCK:
             _memory[fid] = dict(row)
+            while len(_memory) > _MEMORY_MAX:
+                _memory.pop(next(iter(_memory)))
         return {"ok": True, "faiblesse": _row_public(row), "store": "memory"}
 
     try:
         conn = _pg()
     except Exception as exc:
+        _LOG.warning("postgres unavailable: %s", type(exc).__name__)
         with _LOCK:
             _memory[fid] = dict(row)
-        return {"ok": True, "faiblesse": _row_public(row), "store": "memory", "fallback": str(exc)}
+            while len(_memory) > _MEMORY_MAX:
+                _memory.pop(next(iter(_memory)))
+        return {"ok": True, "faiblesse": _row_public(row), "store": "memory", "error": "store_fallback_memory"}
 
     try:
         _ensure(conn)
@@ -175,9 +187,12 @@ def create_faiblesse(
             conn.rollback()
         except Exception:
             pass
+        _LOG.warning("insert faiblesse failed: %s", type(exc).__name__)
         with _LOCK:
             _memory[fid] = dict(row)
-        return {"ok": True, "faiblesse": _row_public(row), "store": "memory", "fallback": str(exc)}
+            while len(_memory) > _MEMORY_MAX:
+                _memory.pop(next(iter(_memory)))
+        return {"ok": True, "faiblesse": _row_public(row), "store": "memory", "error": "store_fallback_memory"}
     finally:
         try:
             conn.close()
@@ -199,7 +214,10 @@ def update_faiblesse(
     patch = {k: v for k, v in fields.items() if k in allowed}
     if "statut" in patch and patch["statut"] not in STATUTS:
         return {"ok": False, "error": f"statut invalide: {patch['statut']}"}
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "error": "user_id_required"}
     fid = str(faiblesse_id)
 
     with _LOCK:
@@ -257,7 +275,8 @@ def update_faiblesse(
             conn.rollback()
         except Exception:
             pass
-        return {"ok": False, "error": str(exc)}
+        _LOG.warning("update faiblesse failed: %s", type(exc).__name__)
+        return {"ok": False, "error": "update_failed"}
     finally:
         conn.close()
 
@@ -268,10 +287,14 @@ def list_faiblesses(
     statut: str | None = None,
     limit: int = 100,
 ) -> dict[str, Any]:
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "items": [], "error": "user_id_required"}
     lim = max(1, min(500, int(limit)))
 
-    if _use_memory() or _memory:
+    # Préférer Postgres quand dispo — ne pas ignorer la DB si mémoire non vide
+    if _backend == "memory" or _use_memory():
         with _LOCK:
             rows = [r for r in _memory.values() if r.get("user_id") == uid]
         if statut:
@@ -282,7 +305,17 @@ def list_faiblesses(
     try:
         conn = _pg()
     except Exception as exc:
-        return {"ok": True, "items": [], "store": "none", "fallback": str(exc)}
+        _LOG.warning("list_faiblesses db unavailable: %s", type(exc).__name__)
+        with _LOCK:
+            rows = [r for r in _memory.values() if r.get("user_id") == uid]
+        if statut:
+            rows = [r for r in rows if r.get("statut") == statut]
+        return {
+            "ok": True,
+            "items": [_row_public(r) for r in rows[:lim]],
+            "store": "memory",
+            "error": "store_fallback_memory",
+        }
 
     try:
         _ensure(conn)
@@ -312,7 +345,8 @@ def list_faiblesses(
             ).fetchall()
         return {"ok": True, "items": [_row_public(dict(r)) for r in (rows or [])], "store": "postgres"}
     except Exception as exc:
-        return {"ok": True, "items": [], "store": "none", "fallback": str(exc)}
+        _LOG.warning("list_faiblesses query failed: %s", type(exc).__name__)
+        return {"ok": True, "items": [], "store": "none", "error": "db_query_failed"}
     finally:
         conn.close()
 

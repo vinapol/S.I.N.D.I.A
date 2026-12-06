@@ -61,9 +61,22 @@ def test_registry_has_ide_tools():
         assert name in registry.TOOL_META
 
 
-def test_wrappers_never_raise_and_wrap_untrusted(svc, ide_root):
+def test_wrappers_never_raise_and_wrap_untrusted(svc, ide_root, monkeypatch):
     created = ide_tools.ide_workspace_create("moise", slug="agent1")
     assert created["status"] == "ok"
+
+    # Avec IDE_REQUIRE_HITL=1 : write/exec passent par le gate (pas de bypass LLM).
+    blocked = ide_tools.ide_fs_write(
+        "moise", slug="agent1", path="note.txt", content="hello-ide"
+    )
+    assert blocked["status"] == "needs_hitl"
+
+    blocked_ex = ide_tools.ide_exec("moise", slug="agent1", argv=["echo", "pong"])
+    assert blocked_ex["status"] == "needs_hitl"
+
+    # Sans HITL : écriture + lecture encapsulée + exec.
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
+    config.reload_from_env()
 
     written = ide_tools.ide_fs_write(
         "moise", slug="agent1", path="note.txt", content="hello-ide"
@@ -156,24 +169,25 @@ def test_clone_refuses_host_directory(svc, tmp_path, ide_root):
     host_dir = tmp_path / "local_repo"
     host_dir.mkdir()
     (host_dir / "README").write_text("x", encoding="utf-8")
-    svc.create_workspace("cl")
+    svc.create_workspace("cl", user_id="moise")
     out = svc.clone_repo(
         "cl",
         url=str(host_dir),
         approved=True,
+        user_id="moise",
     )
     assert out["status"] == "error"
     assert "refus" in (out.get("error") or "").lower() or out.get("rejected")
 
 
 def test_effects_verify_write(svc, ide_root):
-    svc.create_workspace("eff")
+    svc.create_workspace("eff", user_id="moise")
     body = "effet-ok"
-    svc.write_file("eff", "a.txt", body)
+    svc.write_file("eff", "a.txt", body, user_id="moise")
     want = hashlib.sha256(body.encode()).hexdigest()
-    v = effects.verify_write("eff", "a.txt", expected_sha256=want)
+    v = effects.verify_write("eff", "a.txt", expected_sha256=want, user_id="moise")
     assert v["verified"] is True
-    bad = effects.verify_write("eff", "a.txt", expected_sha256="0" * 64)
+    bad = effects.verify_write("eff", "a.txt", expected_sha256="0" * 64, user_id="moise")
     assert bad["verified"] is False
 
 
@@ -184,9 +198,23 @@ def test_effects_verify_exec():
     assert bad["verified"] is False
 
 
-def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
-    """Chemin réel _try_run_via_ide avec service monkeypatché."""
+def test_run_python_ide_requires_hitl(svc, ide_root, monkeypatch):
     monkeypatch.setenv("IDE_ENABLED", "1")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
+    config.reload_from_env()
+    import ide.service as ide_service_mod
+
+    monkeypatch.setattr(ide_service_mod, "get_ide_service", lambda: svc)
+    out = run_python_mod.run_python("moise", code="print('ide-hello')")
+    assert out.get("via") == "ide"
+    assert out.get("needs_hitl") is True or out.get("verdict") == "needs_hitl"
+    assert out.get("ok") is False
+
+
+def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
+    """Chemin réel _try_run_via_ide avec service monkeypatché (HITL off)."""
+    monkeypatch.setenv("IDE_ENABLED", "1")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
     config.reload_from_env()
     import ide.service as ide_service_mod
 
@@ -197,6 +225,11 @@ def test_run_python_ide_path_real(svc, ide_root, monkeypatch):
     assert out.get("ok") is True
     assert "ide-hello" in (out.get("stdout") or "")
     assert "donnees_non_fiables" in (out.get("stdout") or "")
+    # Workspace pyrun éphémère nettoyé
+    ws_root = ide_root / "ws" / "moise"
+    if ws_root.is_dir():
+        leftovers = [p for p in ws_root.iterdir() if p.name.startswith("pyrun-")]
+        assert leftovers == []
 
 
 def test_wrap_marker_matches_trust_helper():
@@ -210,6 +243,6 @@ def test_approved_delete_via_service(svc, ide_root):
     ide_tools.ide_workspace_create("moise", slug="todel")
     blocked = ide_tools.ide_workspace_delete("moise", slug="todel")
     assert blocked["status"] == "needs_hitl"
-    out = svc.delete_workspace("todel", confirm=True)
+    out = svc.delete_workspace("todel", confirm=True, user_id="moise")
     assert out["status"] == "ok"
     assert out.get("deleted") is True

@@ -624,7 +624,9 @@ def apply_planning_priority(
             "preference": pri.get("preference"),
         }
         if pri.get("has_data"):
-            factor = float(pri.get("score") or 0.0)
+            # Plancher anti-disparition : injection indirecte ne doit pas
+            # faire tomber une action à ~0 de façon durable.
+            factor = max(0.25, float(pri.get("score") or 0.0))
             m["priority_factor"] = factor
             m["score"] = round(float(m.get("score") or 0.0) * factor, 4)
             if m.get("eu") is not None:

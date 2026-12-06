@@ -36,6 +36,7 @@ class _Proc:
     exit_code: int | None = None
     stopped: bool = False
     stop_reason: str | None = None
+    container_name: str | None = None
     _reader: threading.Thread | None = field(default=None, repr=False)
 
 
@@ -90,8 +91,17 @@ def start_proc(
             if env:
                 run_env.update({str(k): str(v) for k, v in env.items()})
 
+            proc_id = uuid.uuid4().hex[:12]
+            container_name = f"sindia-proc-{proc_id}"
             if getattr(backend, "name", "") == "podman":
-                popen = _spawn_podman(backend, slug, argv, cwd=cwd or ".", env=run_env)
+                popen = _spawn_podman(
+                    backend,
+                    slug,
+                    argv,
+                    cwd=cwd or ".",
+                    env=run_env,
+                    container_name=container_name,
+                )
             else:
                 # fake : exécution locale dans le workspace (simulation sandbox)
                 popen = subprocess.Popen(
@@ -104,7 +114,6 @@ def start_proc(
                     bufsize=0,  # unbuffered — logs temps réel
                 )
 
-            proc_id = uuid.uuid4().hex[:12]
             now = time.monotonic()
             entry = _Proc(
                 proc_id=proc_id,
@@ -116,6 +125,7 @@ def start_proc(
                 popen=popen,
                 log=deque(),
                 log_bytes=0,
+                container_name=container_name if getattr(backend, "name", "") == "podman" else None,
             )
             entry._reader = threading.Thread(
                 target=_read_logs,
@@ -244,13 +254,19 @@ def _spawn_podman(
     *,
     cwd: str,
     env: dict[str, str],
+    container_name: str | None = None,
 ) -> subprocess.Popen[bytes]:
-    """Démarre un conteneur podman long-lived (streaming stdout)."""
+    """Démarre un conteneur podman long-lived (streaming stdout).
+
+    Utilise ``--name sindia-proc-<id>`` + ``--init`` pour pouvoir
+    ``podman stop/rm -f`` au stop (évite orphelins SIGTERM-ignorants).
+    """
     from ide.backend_podman import PodmanBackend
     from ide.paths import ensure_workspace_dir
 
     ws = ensure_workspace_dir(slug)
     image = getattr(backend, "image", None) or config.IDE_IMAGE
+    name = container_name or f"sindia-proc-{uuid.uuid4().hex[:12]}"
     if isinstance(backend, PodmanBackend):
         base = backend._base_run_args(str(ws))  # noqa: SLF001 — réutilise le profil durci
         # Retire --rm pour pouvoir stopper proprement ; on gère le cycle de vie
@@ -271,6 +287,14 @@ def _spawn_podman(
             "-e",
             "HOME=/ws/.home",
         ]
+    # --name + --init avant l'image
+    if "--name" not in base:
+        # insert after 'run'
+        if "run" in base:
+            idx = base.index("run") + 1
+            base[idx:idx] = ["--name", name, "--init"]
+        else:
+            base.extend(["--name", name, "--init"])
 
     # cwd relatif → -w /ws/<cwd>
     workdir = "/ws" if cwd in (".", "", None) else f"/ws/{cwd.lstrip('./')}"
@@ -339,6 +363,26 @@ def _is_alive(entry: _Proc) -> bool:
 def _terminate(entry: _Proc, *, reason: str) -> None:
     entry.stopped = True
     entry.stop_reason = reason
+    # Podman nommé : stop/rm -f (PID 1 ignore souvent SIGTERM client)
+    if entry.container_name:
+        try:
+            subprocess.run(
+                ["podman", "stop", "-t", "2", entry.container_name],
+                capture_output=True,
+                timeout=10.0,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            subprocess.run(
+                ["podman", "rm", "-f", entry.container_name],
+                capture_output=True,
+                timeout=10.0,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     popen = entry.popen
     if popen is None:
         return
@@ -358,6 +402,16 @@ def _terminate(entry: _Proc, *, reason: str) -> None:
 
 
 def _force_kill(entry: _Proc) -> None:
+    if entry.container_name:
+        try:
+            subprocess.run(
+                ["podman", "rm", "-f", entry.container_name],
+                capture_output=True,
+                timeout=10.0,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     popen = entry.popen
     if popen is None:
         return

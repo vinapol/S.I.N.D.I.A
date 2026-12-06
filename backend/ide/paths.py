@@ -1,7 +1,11 @@
-"""Chemins workspace IDE — slug validé, résolution anti-symlink-escape."""
+"""Chemins workspace IDE — isolés par user_id : ``ws/<user_id>/<slug>``.
+
+Anti-symlink-escape ; ``user_id`` requis (ContextVar ou argument explicite).
+"""
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 import stat
@@ -10,6 +14,11 @@ from pathlib import Path
 from ide import config
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+_USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+_active_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "ide_active_user_id", default=None
+)
 
 
 class PathError(ValueError):
@@ -25,23 +34,77 @@ def validate_slug(slug: str) -> str:
     return raw
 
 
+def validate_user_id(user_id: str) -> str:
+    raw = (user_id or "").strip()
+    if not raw or not _USER_RE.match(raw):
+        raise PathError("user_id invalide ou manquant")
+    return raw
+
+
+def set_active_user_id(user_id: str) -> contextvars.Token:
+    uid = validate_user_id(user_id)
+    return _active_user_id.set(uid)
+
+
+def reset_active_user_id(token: contextvars.Token) -> None:
+    _active_user_id.reset(token)
+
+
+def get_active_user_id() -> str | None:
+    return _active_user_id.get()
+
+
+def resolve_user_id(user_id: str | None = None) -> str:
+    uid = (user_id or "").strip() or (_active_user_id.get() or "")
+    return validate_user_id(uid)
+
+
 def ide_root() -> Path:
     root = Path(config.SINDIA_IDE_ROOT)
     root.mkdir(parents=True, exist_ok=True)
     return root
 
 
-def workspace_dir(slug: str) -> Path:
-    """Retourne `SINDIA_IDE_ROOT/ws/<slug>` (créé si absent non obligatoire)."""
+def workspace_dir(slug: str, user_id: str | None = None) -> Path:
+    """Retourne ``SINDIA_IDE_ROOT/ws/<user_id>/<slug>``."""
+    uid = resolve_user_id(user_id)
     safe = validate_slug(slug)
-    return ide_root() / "ws" / safe
+    return ide_root() / "ws" / uid / safe
 
 
-def ensure_workspace_dir(slug: str) -> Path:
-    path = workspace_dir(slug)
+def ensure_workspace_dir(slug: str, user_id: str | None = None) -> Path:
+    path = workspace_dir(slug, user_id=user_id)
     path.mkdir(parents=True, exist_ok=True)
     home = path / ".home"
     home.mkdir(parents=True, exist_ok=True)
+    # Marqueur propriétaire (défense en profondeur)
+    owner = path / ".ide_owner"
+    if not owner.exists():
+        owner.write_text(resolve_user_id(user_id), encoding="utf-8")
+    else:
+        recorded = owner.read_text(encoding="utf-8").strip()
+        if recorded != resolve_user_id(user_id):
+            raise PathError("workspace owner mismatch")
+    return path
+
+
+def assert_workspace_owner(slug: str, user_id: str | None = None) -> Path:
+    """Vérifie que le workspace appartient à user_id."""
+    uid = resolve_user_id(user_id)
+    path = workspace_dir(slug, user_id=uid)
+    if not path.exists():
+        raise PathError(f"workspace absent: {slug}")
+    owner = path / ".ide_owner"
+    if owner.is_file():
+        recorded = owner.read_text(encoding="utf-8").strip()
+        if recorded != uid:
+            raise PathError("workspace owner mismatch")
+    # Path must be under ws/<uid>/
+    ws_root = (ide_root() / "ws" / uid).resolve()
+    try:
+        path.resolve().relative_to(ws_root)
+    except ValueError as exc:
+        raise PathError("workspace hors périmètre user") from exc
     return path
 
 
@@ -58,25 +121,22 @@ def resolve_in_workspace(
     rel: str,
     *,
     must_exist: bool = False,
+    user_id: str | None = None,
 ) -> Path:
     """Résout un chemin relatif sous le workspace sans suivre les symlinks sortants.
 
     Utilise ``os.open(..., O_NOFOLLOW)`` sur chaque composant existant.
     """
-    ws = workspace_dir(slug)
+    ws = workspace_dir(slug, user_id=user_id)
     if not ws.exists():
         raise PathError(f"workspace absent: {slug}")
     ws_real = ws.resolve()
 
     raw = (rel or "").strip() or "."
-    # Refuse absolute / drive paths
     candidate = Path(raw)
     if candidate.is_absolute():
         raise PathError("chemin absolu refusé")
     parts = [p for p in candidate.parts if p not in ("", ".")]
-    if any(p == ".." for p in parts):
-        # On laisse la boucle vérifier ; ``..`` hors ws = erreur
-        pass
 
     current = ws_real
     for part in parts:
@@ -93,22 +153,18 @@ def resolve_in_workspace(
             try:
                 fd = os.open(str(next_path), flags)
             except OSError as exc:
-                # Sur Linux, ouvrir un symlink avec O_NOFOLLOW → ELOOP
                 if getattr(exc, "errno", None) in (
                     getattr(__import__("errno"), "ELOOP", 40),
                     getattr(__import__("errno"), "EPERM", 1),
                 ):
                     raise PathError(f"symlink refusé: {part}") from exc
-                # Fichier inexistant entre-temps / permission
                 raise PathError(f"ouverture refusée: {part}: {exc}") from exc
             try:
                 st = os.fstat(fd)
                 if stat.S_ISLNK(st.st_mode):
                     raise PathError(f"symlink refusé: {part}")
-                # Si c'est un fichier régulier au milieu du chemin → erreur
                 if not stat.S_ISDIR(st.st_mode) and part != parts[-1]:
                     raise PathError(f"composant non-répertoire: {part}")
-                # Vérifie que l'inode ouvert reste sous ws (via /proc si possible)
                 try:
                     opened = Path(f"/proc/self/fd/{fd}").resolve()
                     if not (
@@ -120,7 +176,6 @@ def resolve_in_workspace(
                 except PathError:
                     raise
                 except OSError:
-                    # Fallback : resolve du next_path (peut suivre — re-check)
                     resolved = next_path.resolve()
                     if not (
                         resolved == ws_real or _is_under(resolved, ws_real)
@@ -130,20 +185,16 @@ def resolve_in_workspace(
             finally:
                 os.close(fd)
         else:
-            # Composant inexistant — création (write) : concat sous le parent déjà validé
             if must_exist:
                 raise PathError(f"chemin introuvable: {part}")
             if not (current == ws_real or _is_under(current, ws_real)):
                 raise PathError("parent hors workspace")
             current = current / part
-            # Garde : le Path construit ne doit pas s'échapper (pas de resolve ici —
-            # les composants manquants n'existent pas encore).
             try:
                 current.relative_to(ws_real)
             except ValueError as exc:
                 raise PathError("chemin hors workspace") from exc
 
-    # Check final
     if current.exists() or current.is_symlink():
         if current.is_symlink():
             raise PathError("cible symlink refusée")
@@ -152,15 +203,14 @@ def resolve_in_workspace(
             raise PathError("chemin hors workspace")
         return final
 
-    # Nouveau fichier : parent doit être sous ws
     parent = current.parent
     if not (parent == ws_real or _is_under(parent, ws_real)):
         raise PathError("parent hors workspace")
     return current
 
 
-def safe_relpath(slug: str, abs_path: Path) -> str:
-    ws = workspace_dir(slug).resolve()
+def safe_relpath(slug: str, abs_path: Path, user_id: str | None = None) -> str:
+    ws = workspace_dir(slug, user_id=user_id).resolve()
     try:
         return str(abs_path.resolve().relative_to(ws))
     except ValueError as exc:

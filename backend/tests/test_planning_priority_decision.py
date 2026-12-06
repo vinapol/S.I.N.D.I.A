@@ -86,6 +86,24 @@ def test_no_stats_leaves_relative_order():
     assert ranked[0]["planning_priority"]["has_data"] is False
 
 
+def test_planning_priority_floor():
+    # Beaucoup de refus → score bas mais plancher 0.25
+    for _ in range(20):
+        st.record_decision(UID, "creer_note", accepted=False, now=T0)
+    moves = [
+        {
+            "id": "x",
+            "score": 1.0,
+            "eu": 100.0,
+            "goal": "créer une note floor : x",
+            "action": "ensure_world_plan",
+        }
+    ]
+    ranked = apply_planning_priority(UID, moves, now=T0)
+    assert ranked[0]["priority_factor"] >= 0.25
+    assert ranked[0]["score"] >= 0.25
+
+
 def test_collect_legal_moves_attaches_priority(monkeypatch):
     import world.decision as dec
 

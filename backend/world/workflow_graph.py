@@ -396,9 +396,11 @@ def _execute_action(
         if not fn:
             return {"ok": False, "error": f"outil natif absent: {name}"}
         args = dict(action.get("args") or {})
+        args.pop("user_id", None)
         if ctx.get("query") and not args.get("query"):
             args["query"] = ctx["query"]
-        call_args = prepare_args(name, {"user_id": user_id, **args})
+        # Identité session en dernier — args plan/LLM ne remplacent pas user_id.
+        call_args = prepare_args(name, {**args, "user_id": user_id})
         return fn(**call_args)
 
     if atype == "mcp_call":

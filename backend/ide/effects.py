@@ -21,9 +21,15 @@ def verify_write(
     *,
     expected_sha256: str | None = None,
     expected_content: str | bytes | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Re-lit le fichier et compare le hash."""
+    from ide.paths import PathError, reset_active_user_id, set_active_user_id
+
+    token = None
     try:
+        if user_id:
+            token = set_active_user_id(user_id)
         want = expected_sha256
         if want is None and expected_content is not None:
             want = content_sha256(expected_content)
@@ -51,8 +57,13 @@ def verify_write(
             actual_sha256=got,
             error=None if ok else "hash mismatch après écriture",
         )
+    except PathError as exc:
+        return error_result(str(exc), verified=False)
     except Exception as exc:  # noqa: BLE001
         return error_result(str(exc), verified=False)
+    finally:
+        if token is not None:
+            reset_active_user_id(token)
 
 
 def verify_exec(result: dict[str, Any], *, expect_exit: int = 0) -> dict[str, Any]:

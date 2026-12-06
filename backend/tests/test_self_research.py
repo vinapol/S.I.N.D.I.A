@@ -28,7 +28,11 @@ FAIBLESSE = {
 def test_generate_queries_capped():
     qs = generate_queries(FAIBLESSE)
     assert 1 <= len(qs) <= cfg.max_queries_per_weakness()
-    assert any("recall" in q.lower() or "qdrant" in q.lower() or "failure" in q.lower() for q in qs)
+    assert any("recall" in q.lower() or "failure" in q.lower() for q in qs)
+    # Pas de fuite du symptôme libre dans les requêtes
+    blob = " ".join(qs).lower()
+    assert "oublis après timeout" not in blob
+    assert "top-k trop bas" not in blob
 
 
 def test_research_proposal_hitl_and_untrusted():

@@ -2,12 +2,18 @@
 
 Les jeux sous ``eval_sets/`` sont protégés (forbidden). Le runner compare
 les scores à la baseline du manifeste. Mutation des fichiers d'éval refusée.
+
+Intégrité : seuls les cas listés dans le manifeste avec sha256 obligatoire
+sont chargés ; fichiers hors manifeste refusés ; ``include_unvalidated=False``
+par défaut ; hash du manifeste épinglé (constante / env).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +21,15 @@ from self_improve.audit import append_audit, check_budget, consume_budget
 from self_improve.config import is_enabled
 from self_improve.forbidden import assert_patch_allowed
 
+_LOG = logging.getLogger("sindia.self_improve.eval_harness")
+
 EVAL_SETS_DIR = Path(__file__).resolve().parent / "eval_sets"
+
+# Hash SHA-256 du fichier manifest.json tel que figé dans le dépôt.
+# Surcharge possible via SELF_EVAL_MANIFEST_SHA256 (CI / rotation contrôlée).
+_PINNED_MANIFEST_SHA256 = (
+    "6a5f0672bfc807349d43a138de675081600deee413e374c139faedfdd4511aa7"
+)
 
 
 def eval_sets_root() -> Path:
@@ -26,18 +40,39 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _expected_manifest_sha256() -> str:
+    return (os.getenv("SELF_EVAL_MANIFEST_SHA256") or _PINNED_MANIFEST_SHA256).strip()
+
+
 def load_manifest() -> dict[str, Any]:
     path = EVAL_SETS_DIR / "manifest.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    expected = _expected_manifest_sha256()
+    got = _sha256_text(text)
+    if expected and got != expected:
+        raise ValueError(
+            f"eval manifest hash mismatch: expected {expected[:16]}… got {got[:16]}…"
+        )
+    data = json.loads(text)
     return data
 
 
 def verify_manifest_hashes() -> dict[str, Any]:
-    """Vérifie les SHA-256 des fichiers listés dans le manifeste."""
-    manifest = load_manifest()
+    """Vérifie les SHA-256 des fichiers listés dans le manifeste (sha256 obligatoire)."""
+    try:
+        manifest = load_manifest()
+    except Exception as exc:
+        return {
+            "ok": False,
+            "mismatches": [{"file": "manifest.json", "error": "pin_mismatch"}],
+            "error": "manifest_pin_mismatch",
+            "detail": str(exc),
+        }
+
     mismatches: list[dict[str, str]] = []
     file_hashes: list[str] = []
-    for rel, meta in (manifest.get("files") or {}).items():
+    files = manifest.get("files") or {}
+    for rel, meta in files.items():
         path = EVAL_SETS_DIR / rel
         if not path.is_file():
             mismatches.append({"file": rel, "error": "missing"})
@@ -46,8 +81,21 @@ def verify_manifest_hashes() -> dict[str, Any]:
         got = _sha256_text(text)
         file_hashes.append(got)
         expected = (meta or {}).get("sha256")
-        if expected and got != expected:
+        if not expected:
+            mismatches.append({"file": rel, "error": "sha256_required"})
+            continue
+        if got != expected:
             mismatches.append({"file": rel, "expected": expected, "got": got})
+
+    # Refuse orphan case files not listed in manifest
+    cases_dir = EVAL_SETS_DIR / "cases"
+    if cases_dir.is_dir():
+        listed = {rel for rel in files if rel.startswith("cases/")}
+        for path in sorted(cases_dir.glob("*.json")):
+            rel = path.relative_to(EVAL_SETS_DIR).as_posix()
+            if rel not in listed:
+                mismatches.append({"file": rel, "error": "not_in_manifest"})
+
     joined = "".join(sorted(file_hashes))
     content_hash = _sha256_text(joined) if file_hashes else ""
     expected_ch = manifest.get("content_hash")
@@ -61,16 +109,41 @@ def verify_manifest_hashes() -> dict[str, Any]:
     }
 
 
-def load_cases(*, only_validated: bool = False) -> list[dict[str, Any]]:
-    """Charge les cas JSON. Les non validés restent exclus de la baseline."""
+def load_cases(
+    *,
+    only_validated: bool = False,
+    include_unvalidated: bool = False,
+) -> list[dict[str, Any]]:
+    """Charge uniquement les cas listés dans le manifeste (sha256 vérifié).
+
+    Refuse tout fichier hors manifeste. ``include_unvalidated=False`` par défaut.
+    """
+    verify = verify_manifest_hashes()
+    if not verify.get("ok"):
+        raise ValueError(f"eval set integrity failed: {verify.get('mismatches')}")
+
+    manifest = verify["manifest"]
+    files = manifest.get("files") or {}
     cases: list[dict[str, Any]] = []
-    cases_dir = EVAL_SETS_DIR / "cases"
-    if not cases_dir.is_dir():
-        return cases
-    for path in sorted(cases_dir.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["_path"] = str(path.relative_to(EVAL_SETS_DIR).as_posix())
-        if only_validated and not data.get("validated_by_moise"):
+
+    for rel, meta in sorted(files.items()):
+        if not rel.startswith("cases/") or not rel.endswith(".json"):
+            continue
+        path = EVAL_SETS_DIR / rel
+        if not path.is_file():
+            raise FileNotFoundError(f"case listed but missing: {rel}")
+        text = path.read_text(encoding="utf-8")
+        expected = (meta or {}).get("sha256")
+        if not expected:
+            raise ValueError(f"sha256 required for {rel}")
+        if _sha256_text(text) != expected:
+            raise ValueError(f"sha256 mismatch for {rel}")
+        data = json.loads(text)
+        data["_path"] = rel
+        validated = bool(data.get("validated_by_moise") or (meta or {}).get("validated_by_moise"))
+        if only_validated and not validated:
+            continue
+        if not include_unvalidated and not validated:
             continue
         cases.append(data)
     return cases
@@ -82,23 +155,20 @@ def refuse_eval_set_mutation(paths: list[str]) -> dict[str, Any]:
 
 
 def _ide_enabled() -> bool:
-    import os
-
     raw = (os.getenv("IDE_ENABLED") or "0").strip().lower()
     if raw in ("", "0", "false", "no", "off"):
         return False
     try:
         from ide import config as ide_config
 
-        return bool(getattr(ide_config, "IDE_ENABLED", True))
+        return bool(getattr(ide_config, "IDE_ENABLED", False))
     except Exception:
-        return True
+        return False  # fail-closed
 
 
 def _fake_score_case(case: dict[str, Any]) -> dict[str, Any]:
     """Scoring déterministe pour tests / dry-run (pas d'IDE)."""
     validated = bool(case.get("validated_by_moise"))
-    # Cas non validés : score neutre, exclus de la baseline comparative.
     base = 0.75 if validated else 0.5
     expected = case.get("expected") or {}
     bonus = 0.05 if expected.get("must_wrap_untrusted") else 0.0
@@ -113,16 +183,22 @@ def _fake_score_case(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _testing_context() -> bool:
+    return bool(os.getenv("PYTEST_CURRENT_TEST"))
+
+
 def run_eval(
-    user_id: str = "default",
+    user_id: str = "",
     *,
-    include_unvalidated: bool = True,
+    include_unvalidated: bool = False,
     fake_metrics: dict[str, float] | None = None,
     consume: bool = True,
+    _testing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Exécute l'éval : IDE si activé, sinon dry-run / fake scoring.
 
     Compare au ``baseline_metrics`` du manifeste. Ne mute jamais eval_sets.
+    ``fake_metrics`` uniquement sous pytest / ``_testing``.
     """
     if not is_enabled():
         return {"ok": False, "error": "self_improve_disabled"}
@@ -136,34 +212,40 @@ def run_eval(
         return {
             "ok": False,
             "error": "eval_set_hash_mismatch",
-            "verify": verify,
+            "verify": {
+                "ok": False,
+                "mismatches": verify.get("mismatches"),
+                "content_hash": verify.get("content_hash"),
+            },
         }
+
+    # fake_metrics : uniquement sous pytest (pas de flag client).
+    allow_fake = False
+    if fake_metrics is not None:
+        allow_fake = _testing_context()
+        if not allow_fake:
+            _LOG.warning("fake_metrics refused outside tests")
+            return {"ok": False, "error": "fake_metrics_forbidden"}
 
     manifest = verify["manifest"]
     baseline = dict(manifest.get("baseline_metrics") or {})
-    cases = load_cases(only_validated=False)
-    if not include_unvalidated:
-        cases = [c for c in cases if c.get("validated_by_moise")]
+    try:
+        cases = load_cases(include_unvalidated=include_unvalidated)
+    except Exception as exc:
+        _LOG.warning("load_cases failed: %s", exc)
+        return {"ok": False, "error": "eval_cases_load_failed"}
 
     ide_on = _ide_enabled()
     mode = "ide" if ide_on else "dry_run"
     results: list[dict[str, Any]] = []
 
-    if ide_on:
-        # Stub IDE : exécution réelle déléguée plus tard ; scoring fake stable.
-        for case in cases:
-            r = _fake_score_case(case)
-            r["dry_run"] = False
-            r["mode"] = "ide"
-            results.append(r)
-    else:
-        for case in cases:
-            r = _fake_score_case(case)
-            r["mode"] = "dry_run"
-            results.append(r)
+    for case in cases:
+        r = _fake_score_case(case)
+        r["dry_run"] = not ide_on
+        r["mode"] = mode
+        results.append(r)
 
-    if fake_metrics:
-        # Permet aux tests de forcer un score agrégé.
+    if fake_metrics and allow_fake:
         agg_score = float(fake_metrics.get("score", 0.0))
         pass_rate = float(fake_metrics.get("pass_rate", agg_score))
     else:
@@ -204,7 +286,7 @@ def run_eval(
     }
     append_audit(
         "experiment" if mode == "ide" else "result",
-        user_id=user_id,
+        user_id=user_id or "unknown",
         payload={"kind": "eval_harness", "mode": mode, "metrics": metrics},
     )
     return report

@@ -13,14 +13,17 @@ from typing import Any, Iterator
 from self_improve.config import (
     SELF_TRACES_DEFAULT_CONFIDENCE,
     SELF_TRACES_TTL_DAYS,
+    UserIdRequired,
     is_enabled,
     refresh,
+    require_user_id,
 )
 
 _LOCK = threading.Lock()
 _memory: list[dict[str, Any]] = []
 _backend = "auto"  # auto | memory
 _schema_ready = False
+_MEMORY_MAX = 2000
 
 _ENSURE_SQL = """
 CREATE TABLE IF NOT EXISTS self_traces (
@@ -42,21 +45,41 @@ CREATE INDEX IF NOT EXISTS self_traces_ttl_idx
     ON self_traces (ttl_at);
 """
 
-# Clés jamais persistées (contenu conversationnel brut).
-_FORBIDDEN_SUMMARY_KEYS = frozenset({
-    "text",
-    "content",
-    "message",
-    "messages",
-    "body",
-    "prompt",
-    "raw",
-    "conversation",
-    "utterance",
-    "reply",
-    "user_text",
-    "assistant_text",
+# Liste blanche de clés scalaires autorisées dans summary (récursive).
+_ALLOWED_SUMMARY_KEYS = frozenset({
+    "action",
+    "surprise_bits",
+    "n_confirmed",
+    "n_contradicted",
+    "side_effects",
+    "basis",
+    "n",
+    "count",
+    "error_type",
+    "module",
+    "step",
+    "outcome_class",
+    "latency_ms",
+    "score",
+    "delta",
+    "ok",
+    "status",
+    "kind",
+    "ratio",
+    "threshold",
+    "chars",
+    "_truncated",
 })
+_ALLOWED_SUMMARY_SCALAR = (bool, int, float, type(None))
+
+
+def _memory_append(row: dict[str, Any]) -> None:
+    """Ajoute en mémoire avec plafond (évince le plus ancien)."""
+    with _LOCK:
+        _memory.append(dict(row))
+        overflow = len(_memory) - _MEMORY_MAX
+        if overflow > 0:
+            del _memory[:overflow]
 
 
 def set_backend(mode: str) -> None:
@@ -101,26 +124,41 @@ def _ensure_schema(conn) -> None:
     _schema_ready = True
 
 
-def _sanitize_summary(summary: dict[str, Any] | None) -> dict[str, Any]:
-    """Ne garde que des synthèses structurées — jamais le texte brut."""
+def _sanitize_summary(summary: dict[str, Any] | None, *, depth: int = 0) -> dict[str, Any]:
+    """Liste blanche de clés/types scalaires, récursion — jamais de texte libre."""
+    if depth > 4 or not isinstance(summary, dict):
+        return {}
     out: dict[str, Any] = {}
     for key, val in (summary or {}).items():
         k = str(key)
-        if k.casefold() in _FORBIDDEN_SUMMARY_KEYS:
+        if k.casefold() not in _ALLOWED_SUMMARY_KEYS and k not in _ALLOWED_SUMMARY_KEYS:
             continue
-        if isinstance(val, str) and len(val) > 240:
-            out[k] = val[:237] + "…"
-        elif isinstance(val, (dict, list)):
-            try:
-                blob = json.dumps(val, ensure_ascii=False)
-            except TypeError:
+        if isinstance(val, _ALLOWED_SUMMARY_SCALAR):
+            if isinstance(val, float) and (val != val):  # NaN
                 continue
-            if len(blob) > 800:
-                out[k] = {"_truncated": True, "chars": len(blob)}
-            else:
-                out[k] = val
-        else:
             out[k] = val
+        elif isinstance(val, str):
+            # Chaînes courtes uniquement pour clés enum-like (action, status, …)
+            if len(val) > 64:
+                continue
+            out[k] = val
+        elif isinstance(val, dict):
+            nested = _sanitize_summary(val, depth=depth + 1)
+            if nested:
+                out[k] = nested
+        elif isinstance(val, list):
+            cleaned: list[Any] = []
+            for item in val[:20]:
+                if isinstance(item, _ALLOWED_SUMMARY_SCALAR):
+                    cleaned.append(item)
+                elif isinstance(item, str) and len(item) <= 64:
+                    cleaned.append(item)
+                elif isinstance(item, dict):
+                    nested = _sanitize_summary(item, depth=depth + 1)
+                    if nested:
+                        cleaned.append(nested)
+            if cleaned:
+                out[k] = cleaned
     return out
 
 
@@ -173,7 +211,10 @@ def record_trace(
     if not is_enabled():
         return {"ok": True, "recorded": False, "why": "self_improve_disabled"}
 
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return {"ok": False, "recorded": False, "error": "user_id_required"}
     now = observed_at or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -208,22 +249,24 @@ def record_trace(
     }
 
     if _use_memory():
-        with _LOCK:
-            _memory.append(dict(row))
+        _memory_append(row)
         return {"ok": True, "recorded": True, "store": "memory", "id": row["id"], "atom": row["atom"]}
 
     try:
         conn = _pg()
     except Exception as exc:
-        with _LOCK:
-            _memory.append(dict(row))
+        import logging
+        logging.getLogger("sindia.self_improve.telemetry").warning(
+            "postgres unavailable, memory fallback: %s", type(exc).__name__
+        )
+        _memory_append(row)
         return {
             "ok": True,
             "recorded": True,
             "store": "memory",
             "id": row["id"],
             "atom": row["atom"],
-            "fallback": str(exc),
+            "error": "store_fallback_memory",
         }
 
     try:
@@ -259,15 +302,18 @@ def record_trace(
             conn.rollback()
         except Exception:
             pass
-        with _LOCK:
-            _memory.append(dict(row))
+        import logging
+        logging.getLogger("sindia.self_improve.telemetry").warning(
+            "insert failed, memory fallback: %s", type(exc).__name__
+        )
+        _memory_append(row)
         return {
             "ok": True,
             "recorded": True,
             "store": "memory",
             "id": row["id"],
             "atom": row["atom"],
-            "fallback": str(exc),
+            "error": "store_fallback_memory",
         }
     finally:
         try:
@@ -282,9 +328,13 @@ def list_traces(
     limit: int = 100,
     module: str | None = None,
 ) -> list[dict[str, Any]]:
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = require_user_id(user_id)
+    except UserIdRequired:
+        return []
     lim = max(1, min(500, int(limit)))
-    if _use_memory() or _backend == "memory":
+    # Préférer Postgres quand disponible — ne pas court-circuiter si mémoire non vide
+    if _backend == "memory" or _use_memory():
         with _LOCK:
             rows = [r for r in _memory if r.get("user_id") == uid]
         if module:
