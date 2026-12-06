@@ -2,7 +2,6 @@
 
 Tourne dans le lifespan de FastAPI aux côtés du perception_scheduler.
 Niveau 1 : cartographie structurelle (si active).
-Niveau 2 : challenges code (si level2_active + LEVEL2_ENABLED).
 """
 
 from __future__ import annotations
@@ -58,17 +57,6 @@ async def exploration_loop() -> None:
                     await asyncio.to_thread(engine.step_web)
                 elif engine.is_active():
                     await asyncio.to_thread(engine.step)
-            if engine.is_level2_active():
-                # subprocess isolé : un crash natif du LLM/runner ne tue pas l'API
-                await asyncio.to_thread(engine.step_challenge_isolated)
-            # Causalité d'assemblage A⊕B⇒C (snippets passed → recettes)
-            try:
-                from exploration import compose_causal as _compose
-
-                if _compose.is_active():
-                    await asyncio.to_thread(_compose.step_isolated)
-            except Exception:
-                pass
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -165,16 +165,43 @@ def plan_composition(message: str) -> list[dict[str, str]]:
 
 
 def _boost_from_compose_recipes(user_id: str, query: str) -> list[str]:
-    """Ids de snippets déjà liés par une recette A⊕B acceptée (causalité prouvée).
+    """Ids de snippets liés par une recette A⊕B acceptée (lecture SQL).
 
     Score = similarité hypothèse + poids graphe COMPOSE (A ∪ B ⇒ C).
     """
     try:
-        from exploration.compose_causal import list_recipes
+        from db import get_connection
         from core.relations_store import list_compose
         from world.code_syntax import extract_tags
 
-        recipes = list_recipes(user_id, statut="accepted", limit=30).get("data") or []
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id::text AS id, snippet_a::text AS snippet_a,
+                       snippet_b::text AS snippet_b, hypothesis
+                FROM code_compose_recipes
+                WHERE user_id = %s AND statut = 'accepted'
+                ORDER BY decided_at DESC NULLS LAST, created_at DESC
+                LIMIT 30
+                """,
+                (user_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        recipes = []
+        for r in rows or []:
+            if isinstance(r, dict):
+                recipes.append(r)
+            else:
+                recipes.append(
+                    {
+                        "id": r[0],
+                        "snippet_a": r[1],
+                        "snippet_b": r[2],
+                        "hypothesis": r[3],
+                    }
+                )
         if not recipes:
             return []
         q = (query or "").casefold()
@@ -185,7 +212,6 @@ def _boost_from_compose_recipes(user_id: str, query: str) -> list[str]:
                 rid = c.get("recipe_id")
                 if rid:
                     poids_by_recipe[str(rid)] = float(c.get("poids") or 1.0)
-                # aussi match tags query ↔ left/right/result
                 hit = sum(
                     1
                     for t in (c.get("left_el"), c.get("right_el"), c.get("result"))
