@@ -65,6 +65,17 @@ jobs:
             tests/test_vision_stream.py \
             tests/test_vision_closed_loop.py \
             -q
+      - name: Optional bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap || true
+        continue-on-error: true
+      - name: IDE unit tests (fake backend)
+        env:
+          # Poser à 1 (repo variable / secret CI) pour exiger les tests @sandbox.
+          SANDBOX_TESTS_REQUIRED: ${{ vars.SANDBOX_TESTS_REQUIRED || '0' }}
+        run: |
+          PYTHONPATH=. python -m pytest tests/test_ide_core.py -q --tb=short
 
   desktop:
     runs-on: ubuntu-latest
