@@ -24,7 +24,6 @@ PID_FILE="${BACKEND_WATCH_PID:-/tmp/sindia-backend-watch.pid}"
 _load_env() {
   # shellcheck disable=SC1091
   set -a && . ./.env && set +a
-  export LEVEL2_ENABLED="${LEVEL2_ENABLED:-1}"
   # Forcer 1 worker même si l'env demande plus (libs natives).
   WORKERS="${UVICORN_WORKERS:-1}"
   if [[ "$WORKERS" != "1" ]]; then

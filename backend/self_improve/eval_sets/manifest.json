@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "sindia-self-eval-v0",
+  "description": "Jeux d'éval figés — seuls les cas validated_by_moise=true entrent en baseline.",
+  "owner": "Moïse",
+  "change_policy": "ONLY Moïse via PR; SINDIA may propose cases with validated_by_moise=false",
+  "baseline_metrics": {
+    "score": 0.72,
+    "pass_rate": 0.7,
+    "latency_p50_ms": 1200,
+    "n_cases_baseline": 0
+  },
+  "files": {
+    "cases/case_recall_gap.json": {
+      "sha256": "4398d298655771db0c050277ff47d8a366dee4b059520c6594e4f62a77feb95f",
+      "validated_by_moise": false
+    },
+    "cases/case_web_trust.json": {
+      "sha256": "9080e35471f9bf452d2ebe7be60ca3f86221dfa58c52c1eedf858363254174e0",
+      "validated_by_moise": false
+    }
+  },
+  "content_hash": "c7633ff160fa003308b5e4542999e17abd63380aedfb4acc6ff6554cf5de76f8"
+}

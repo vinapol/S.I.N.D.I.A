@@ -65,12 +65,15 @@ def is_observation_only(atom: dict) -> bool:
 
 
 def _atom_row(atom: Atom) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "domain": atom.domain,
         "pred": atom.pred,
         "args": list(atom.args),
         "value": atom.value,
     }
+    if atom.confidence is not None:
+        out["confidence"] = atom.confidence
+    return out
 
 
 def _call_explains(
@@ -338,6 +341,8 @@ def compare(
     model_only: bool = False,
     passive: Any = None,
     dt_s: float | None = None,
+    user_id: str | None = None,
+    action: str | None = None,
 ) -> dict[str, Any]:
     checks = list(checks or [])
     n_drift = _mark_drift_explained(
@@ -350,7 +355,7 @@ def compare(
     )
     n_side = len(side or [])
     verdicts = [str(c.get("verdict") or "") for c in checks]
-    return {
+    out = {
         "class": klass,
         "label": _LABELS[klass],
         "surprise_bits": surprise_bits(
@@ -370,3 +375,19 @@ def compare(
         "basis": (prediction or {}).get("basis"),
         "predicted": prediction is not None,
     }
+    # S1 — télémétrie (no-op si SELF_IMPROVE_ENABLED=0)
+    if user_id:
+        try:
+            from self_improve.telemetry import record_compare_outcome
+
+            latency_ms = None if dt_s is None else float(dt_s) * 1000.0
+            record_compare_outcome(
+                user_id,
+                out,
+                module="compare_outcome",
+                action=action,
+                latency_ms=latency_ms,
+            )
+        except Exception:
+            pass
+    return out

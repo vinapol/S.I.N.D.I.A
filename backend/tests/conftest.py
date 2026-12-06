@@ -28,6 +28,8 @@ _MARKERS = (
     "requires_ollama: le test a besoin d'Ollama (LLM ou embeddings)",
     "requires_qdrant: le test a besoin de Qdrant",
     "requires_neo4j: le test a besoin de Neo4j",
+    "sandbox: nécessite un backend IDE réel (podman/bwrap) ; "
+    "si SANDBOX_TESTS_REQUIRED=1 un skip échoue",
 )
 
 
@@ -310,10 +312,32 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
             pytest.skip(f"{mark}: service indisponible")
 
 
+def _sandbox_tests_required() -> bool:
+    return os.getenv("SANDBOX_TESTS_REQUIRED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     outcome = yield
     rep = outcome.get_result()
+    # SANDBOX_TESTS_REQUIRED=1 → skip @sandbox = échec
+    if (
+        rep.skipped
+        and item.get_closest_marker("sandbox")
+        and _sandbox_tests_required()
+    ):
+        rep.outcome = "failed"
+        rep.longrepr = (
+            str(getattr(item, "path", "") or ""),
+            0,
+            "Failed: SANDBOX_TESTS_REQUIRED=1 — skip @pytest.mark.sandbox interdit",
+        )
+        return
     if rep.passed or rep.skipped:
         return
     if rep.when not in {"setup", "call", "teardown"}:
@@ -397,3 +421,36 @@ def _monde_passive_transitions_in_memory():
     yield
     pt.clear_memory()
     pt.set_backend(previous)
+
+
+@pytest.fixture(autouse=True)
+def _self_improve_in_memory():
+    """Télémétrie / faiblesses / audit : mémoire uniquement, vidée entre tests."""
+    try:
+        import self_improve.telemetry as tel
+        import self_improve.weaknesses as weak
+        import self_improve.self_model as sm
+        import self_improve.audit as audit
+        import self_improve.interventions as interv
+    except Exception:
+        yield
+        return
+    prev_t, prev_w = tel.backend(), weak.backend()
+    prev_a = audit.backend()
+    tel.set_backend("memory")
+    weak.set_backend("memory")
+    audit.set_backend("memory")
+    tel.clear_memory()
+    weak.clear_memory()
+    audit.clear_memory()
+    sm.clear_pending_updates()
+    interv.clear_causal_strength()
+    yield
+    tel.clear_memory()
+    weak.clear_memory()
+    audit.clear_memory()
+    sm.clear_pending_updates()
+    interv.clear_causal_strength()
+    tel.set_backend(prev_t)
+    weak.set_backend(prev_w)
+    audit.set_backend(prev_a)

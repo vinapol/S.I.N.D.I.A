@@ -564,12 +564,81 @@ def collect_legal_moves(user_id: str | None = None) -> list[dict[str, Any]]:
     except Exception:
         pass
 
-    # Classer par E[U] puis score
-    moves.sort(
-        key=lambda m: (float(m.get("eu") or 0), float(m.get("score") or 0)),
+    # Priorité d'expérience (Wilson/β) puis classement E[U] / score
+    return apply_planning_priority(uid, moves)
+
+
+def resolve_action_type(move: dict[str, Any]) -> str | None:
+    """Nom d'action ``action_stats`` pour un coup légal, si on peut le déduire."""
+    explicit = move.get("action_type")
+    if explicit:
+        return str(explicit).strip() or None
+    goal = str(move.get("goal") or "").strip()
+    if goal:
+        try:
+            from world.plan import detect_scenario
+            from world.plan_actions import action_for_goal
+
+            action = action_for_goal(goal, detect_scenario(goal))
+            if action is not None:
+                return action.name
+        except Exception:
+            pass
+    kind = str(move.get("kind") or "")
+    if kind == "mail_utile":
+        return "classer_mails"
+    return None
+
+
+def apply_planning_priority(
+    user_id: str,
+    moves: list[dict[str, Any]],
+    *,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Multiplie score / E[U] par ``planning_priority`` quand des stats existent.
+
+    Sans données d'expérience, le classement E[U] reste intact (facteur neutre).
+    Avec des échecs / refus, le score Wilson×β baisse et le coup est dépriorisé.
+    """
+    from world.action_stats import planning_priority
+
+    adjusted: list[dict[str, Any]] = []
+    for move in moves:
+        m = dict(move)
+        action_type = resolve_action_type(m)
+        if not action_type:
+            adjusted.append(m)
+            continue
+        try:
+            pri = planning_priority(user_id, action_type, now=now)
+        except Exception:
+            adjusted.append(m)
+            continue
+        m["action_type"] = action_type
+        m["planning_priority"] = {
+            "score": pri.get("score"),
+            "has_data": pri.get("has_data"),
+            "model": pri.get("model"),
+            "execution": pri.get("execution"),
+            "preference": pri.get("preference"),
+        }
+        if pri.get("has_data"):
+            factor = float(pri.get("score") or 0.0)
+            m["priority_factor"] = factor
+            m["score"] = round(float(m.get("score") or 0.0) * factor, 4)
+            if m.get("eu") is not None:
+                try:
+                    m["eu"] = round(float(m["eu"]) * factor, 4)
+                except (TypeError, ValueError):
+                    pass
+        adjusted.append(m)
+
+    adjusted.sort(
+        key=lambda row: (float(row.get("eu") or 0), float(row.get("score") or 0)),
         reverse=True,
     )
-    return moves
+    return adjusted
 
 
 def rank_moves(
