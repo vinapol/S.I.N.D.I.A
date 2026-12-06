@@ -289,7 +289,7 @@ def _list_rows(user_id: str, statut: str) -> list[dict[str, Any]]:
 
 
 def atom_to_dict(atom: Atom) -> dict[str, Any]:
-    return {
+    out = {
         "domain": atom.domain,
         "pred": atom.pred,
         "args": list(atom.args),
@@ -297,9 +297,19 @@ def atom_to_dict(atom: Atom) -> dict[str, Any]:
         "cmp": atom.cmp,
         "high": atom.high,
     }
+    if atom.confidence is not None:
+        out["confidence"] = atom.confidence
+    return out
 
 
 def atom_from_dict(raw: dict[str, Any]) -> Atom:
+    conf = raw.get("confidence")
+    try:
+        confidence = None if conf is None or conf == "" else float(conf)
+    except (TypeError, ValueError):
+        confidence = None
+    if confidence is not None:
+        confidence = max(0.0, min(1.0, confidence))
     return Atom(
         str(raw.get("domain") or "symbolic"),
         str(raw.get("pred") or ""),
@@ -307,6 +317,7 @@ def atom_from_dict(raw: dict[str, Any]) -> Atom:
         None if raw.get("value") is None else str(raw.get("value")),
         None if not raw.get("cmp") else str(raw.get("cmp")),
         None if raw.get("high") is None else str(raw.get("high")),
+        confidence=confidence,
     )
 
 
