@@ -1674,6 +1674,8 @@ def execute_and_verify(
         run=run,
         passive=passive,
         dt_s=dt_s,
+        user_id=str(entry.get("user_id") or "") or None,
+        action=name or None,
     )
     # Après marquage drift_explained (ok=None), comme unverifiable pour le status.
     status = _status_of(checks, model_only=False)

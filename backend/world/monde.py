@@ -17,7 +17,7 @@ ne sont pas remplacés ici.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from core.compare import canon_op, holds_number
@@ -41,6 +41,11 @@ class Atom:
     ``value is None`` : pas de charge. ``cmp`` est une précondition numérique
     (``eq`` ``ne`` ``gt`` ``ge`` ``lt`` ``le`` ``range``). ``range`` lit
     ``value`` comme borne basse et ``high`` comme borne haute, inclusives.
+
+    ``confidence`` (0–1) est optionnelle : ``None`` = non spécifiée
+    (télémétrie / trust plus tard). Elle n'entre pas dans l'égalité ni
+    ``key()`` : deux atomes qui ne diffèrent que par la confiance restent
+    le même fait pour ``holds`` / dédoublonnage.
     """
 
     domain: str
@@ -49,6 +54,7 @@ class Atom:
     value: str | None = None
     cmp: str | None = None
     high: str | None = None
+    confidence: float | None = field(default=None, compare=False)
 
     def key(self) -> tuple:
         return (self.domain, self.pred, self.args, self.value, self.cmp, self.high)
@@ -62,6 +68,19 @@ def _canon_value(value: Any) -> str | None:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def _canon_confidence(raw: Any) -> float | None:
+    """Confiance ∈ [0, 1], ou ``None`` si absente / invalide."""
+    if raw is None or raw == "":
+        return None
+    try:
+        conf = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if conf != conf:  # NaN
+        return None
+    return max(0.0, min(1.0, conf))
 
 
 def register_domain(name: str, projector: Projector) -> None:
@@ -133,10 +152,17 @@ def project_digital(state: dict | None) -> list[Atom]:
         if not isinstance(slot, dict):
             continue
         value = slot.get("value")
-        if value is None and not slot.get("confidence"):
+        slot_conf = _canon_confidence(slot.get("confidence"))
+        if value is None and not slot_conf:
             continue
         atoms.append(
-            Atom("digital", "slot", (str(sid),), _canon_value(value))
+            Atom(
+                "digital",
+                "slot",
+                (str(sid),),
+                _canon_value(value),
+                confidence=slot_conf,
+            )
         )
     return atoms
 
@@ -161,7 +187,15 @@ def project_physical(
         if not pred:
             continue
         args = tuple(str(a) for a in (row.get("args") or ()))
-        atoms.append(Atom("physical", pred, args, _canon_value(row.get("value"))))
+        atoms.append(
+            Atom(
+                "physical",
+                pred,
+                args,
+                _canon_value(row.get("value")),
+                confidence=_canon_confidence(row.get("confidence")),
+            )
+        )
     return atoms
 
 

@@ -338,7 +338,7 @@ def _code_steps(goal: str) -> list[dict]:
             },
             {
                 "kind": "scaffold_tool",
-                "label": f"Scaffolder l'outil `tools/user/{tool}.py`",
+                "label": f"Demander l'outil `{tool}` (HITL tool_request, pas de hot-reload)",
                 "action": {
                     "type": "scaffold_tool",
                     "name": tool,
@@ -373,11 +373,6 @@ def _code_steps(goal: str) -> list[dict]:
             "kind": "explore_sujet",
             "label": f"Recentrer l'errance sur le sujet « {sujet} »",
             "action": {"type": "explore_sujets", "sujets": [sujet]},
-        },
-        {
-            "kind": "challenge",
-            "label": f"Lancer 1 challenge / snippet sur « {sujet} »",
-            "action": {"type": "challenge_step", "sujet": sujet},
         },
     ][:MAX_STEPS]
 
@@ -589,6 +584,17 @@ def propose_plan(
         pass
 
     proposal = _queue_plan_action(user_id, goal, scenario, monde)
+    # Priorité d'expérience (Wilson/β) pour l'action déduite du but, si connue.
+    priority_meta: dict[str, Any] | None = None
+    try:
+        from world.action_stats import planning_priority
+        from world.plan_actions import action_for_goal
+
+        queued_action = action_for_goal(goal, scenario)
+        if queued_action is not None:
+            priority_meta = planning_priority(user_id, queued_action.name)
+    except Exception:
+        priority_meta = None
     steps, sim = build_steps(user_id, goal, scenario)
     # Contrefactuel DigitalState (zéro WRITE) → champ simulation (pas d'étape en plus :
     # budget MAX_STEPS déjà serré).
@@ -672,21 +678,24 @@ def propose_plan(
                 pass
 
     if plan_id is None and proposal:
+        data_via = {
+            "id": proposal["id"],
+            "user_id": user_id,
+            "goal": goal,
+            "scenario": scenario,
+            "steps": steps,
+            "simulation": sim,
+            "statut": "pending",
+            "created_at": proposal.get("created_at"),
+        }
+        if priority_meta is not None:
+            data_via["planning_priority"] = priority_meta
         return {
             "ok": True,
             "via": "action",
             "proposal": proposal,
             "plan_error": plan_error,
-            "data": {
-                "id": proposal["id"],
-                "user_id": user_id,
-                "goal": goal,
-                "scenario": scenario,
-                "steps": steps,
-                "simulation": sim,
-                "statut": "pending",
-                "created_at": proposal.get("created_at"),
-            },
+            "data": data_via,
         }
     if plan_id is None:
         return {"ok": False, "error": plan_error or "plan non enregistré"}
@@ -703,6 +712,14 @@ def propose_plan(
     }
     if prior_hint_txt:
         data["prior_hint"] = prior_hint_txt
+    if priority_meta is not None:
+        data["planning_priority"] = priority_meta
+        if priority_meta.get("has_data") and priority_meta.get("reasons"):
+            bits = "; ".join(priority_meta["reasons"][:2])
+            data["prior_hint"] = (
+                (data.get("prior_hint") + "\n" if data.get("prior_hint") else "")
+                + f"Priorité action : {bits}"
+            )
     out: dict[str, Any] = {
         "ok": True,
         "via": "action" if proposal else "regex",
@@ -887,14 +904,13 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                     user_id,
                     name=str(action.get("name") or ""),
                     purpose=str(action.get("purpose") or ""),
-                    code=str(action.get("code") or ""),
                     goal=str(action.get("goal") or ""),
                 )
             except Exception as exc:
                 out = {"ok": False, "error": str(exc)}
             results.append({"type": atype, **(out if isinstance(out, dict) else {"ok": False})})
             if out.get("ok"):
-                hints.append(f"Outil scaffoldé : {out.get('tool')}")
+                hints.append(f"Demande d'outil déposée : {out.get('tool')}")
             continue
 
         if atype == "codeur_suivi_list":
@@ -1039,26 +1055,6 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                         "ok": True,
                         "soft": True,
                         "detail": out if isinstance(out, dict) else {},
-                    }
-                )
-            except Exception as exc:
-                results.append(
-                    {"type": atype, "ok": True, "soft": True, "error": str(exc)}
-                )
-            continue
-
-        if atype == "challenge_step":
-            try:
-                from exploration.engine import step_challenge
-
-                out = step_challenge(user_id)
-                results.append(
-                    {
-                        "type": atype,
-                        "ok": True,
-                        "soft": True,
-                        "detail_ok": bool(out.get("ok")) if isinstance(out, dict) else False,
-                        "error": out.get("error") if isinstance(out, dict) else None,
                     }
                 )
             except Exception as exc:

@@ -48,7 +48,7 @@ MACHINE_ACTIONS = frozenset(
 
 
 def atom_dict(atom: Atom) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "domain": atom.domain,
         "pred": atom.pred,
         "args": list(atom.args),
@@ -56,6 +56,9 @@ def atom_dict(atom: Atom) -> dict[str, Any]:
         "cmp": atom.cmp,
         "high": atom.high,
     }
+    if atom.confidence is not None:
+        out["confidence"] = atom.confidence
+    return out
 
 
 def atom_ref(atom: Atom | dict) -> tuple[str, str, tuple[str, ...]]:
@@ -280,7 +283,22 @@ def predict(
         info = _passive_lookup(passive, ref, cur, float(horizon), now)
         _apply_passive_conf(row, info)
 
-    return {
+    # Séquence des effets directs (socle chaînes causales S2) — min des conf.
+    sequence_meta: dict[str, Any] | None = None
+    if expected_add:
+        try:
+            from world.sequences import combine_confidences
+
+            joint = combine_confidences(row.get("conf") for row in expected_add)
+            sequence_meta = {
+                "length": len(expected_add),
+                "joint_confidence": joint,
+                "combine": "min",
+            }
+        except Exception:
+            sequence_meta = None
+
+    out: dict[str, Any] = {
         "version": VERSION,
         "action": action.name,
         "made_at": _iso(now),
@@ -300,6 +318,9 @@ def predict(
         "before": _before(monde, before_atoms),
         "notes": notes,
     }
+    if sequence_meta is not None:
+        out["sequence"] = sequence_meta
+    return out
 
 
 def expected_refs(prediction: dict | None) -> set[tuple]:

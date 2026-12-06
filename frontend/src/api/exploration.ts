@@ -47,39 +47,6 @@ export type ExplorationStatus = {
   links_added?: number;
 };
 
-export type ChallengesStatus = {
-  ok: boolean;
-  level2_enabled: boolean;
-  active: boolean;
-  sujets?: string[];
-  challenges: {
-    total: number;
-    pending: number;
-    done: number;
-    passed?: number;
-    max_difficulte?: number;
-  };
-  daily?: { count: number; max: number };
-  lifetime_max?: number;
-  snippets: {
-    ok: boolean;
-    passed: number;
-    failed: number;
-    skipped: number;
-    error?: string;
-  };
-  recent_history: Array<{
-    challenge_id: string;
-    sujet: string;
-    verdict: string;
-    tentatives: number;
-    time: string;
-    langage?: string;
-  }>;
-  reason?: string;
-  skipped?: boolean;
-};
-
 export type CodeSnippet = {
   id: string;
   langage: string;
@@ -155,36 +122,6 @@ export async function addExplorationLinks(
 
 export async function stepExplorationWeb(): Promise<unknown> {
   const res = await fetch("/exploration/step-web", { method: "POST" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function getChallengesStatus(): Promise<ChallengesStatus> {
-  const res = await fetch("/exploration/challenges");
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function startChallenges(): Promise<ChallengesStatus> {
-  const res = await fetch("/exploration/challenges/start", { method: "POST" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function stopChallenges(): Promise<ChallengesStatus> {
-  const res = await fetch("/exploration/challenges/stop", { method: "POST" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function stepChallenge(): Promise<unknown> {
-  const res = await fetch("/exploration/challenges/step", { method: "POST" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
-}
-
-export async function resetChallenges(): Promise<ChallengesStatus> {
-  const res = await fetch("/exploration/challenges/reset", { method: "POST" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
