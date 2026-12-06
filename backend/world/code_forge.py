@@ -1,12 +1,12 @@
-"""Plans de code + scaffolding d'outils utilisateur.
+"""Plans de code + demandes d'outils (HITL, sans hot-reload).
 
-HITL via world_plans : écrire un plan markdown, puis (optionnel) générer
-un outil Python sous ``tools/user/`` et le hot-loader dans le registry.
+S0 : plus d'écriture runtime sous ``tools/user/`` ni de mutation du
+registry. Les demandes passent par ``world.tool_request`` — Sindia
+formalise, Cursor fournit via PR.
 """
 
 from __future__ import annotations
 
-import ast
 import os
 import re
 from datetime import datetime, timezone
@@ -15,7 +15,6 @@ from typing import Any
 
 from core.identity import DEFAULT_USER_ID
 
-_USER_TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools" / "user"
 _PLANS_DIR = Path(
     os.getenv("CODE_FORGE_PLANS_DIR")
     or (Path(__file__).resolve().parent.parent / "data" / "code_plans")
@@ -56,7 +55,6 @@ def extract_tool_intent(message: str) -> dict[str, str]:
         name = name or _slug_tool_name(m2.group(1))
         purpose = m2.group(2).strip()
     if not name:
-        # plan de code → nom dérivé
         m3 = re.search(
             r"(?i)plan\s+de\s+code\s+(?:pour|sur|:)\s*(.+)$",
             msg,
@@ -74,7 +72,7 @@ def write_code_plan(
     purpose: str = "",
     **_extra,
 ) -> dict[str, Any]:
-    """Écrit un plan markdown sous data/code_plans/."""
+    """Écrit un plan markdown sous data/code_plans/ (sans hot-load)."""
     del _extra
     uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     intent = extract_tool_intent(goal or purpose or name)
@@ -90,9 +88,9 @@ def write_code_plan(
         f"- Objectif : {why or goal}\n\n"
         f"## Étapes\n\n"
         f"1. Spécifier l'API du tool (`{tool}(user_id, ... ) -> dict`)\n"
-        f"2. Écrire `tools/user/{tool}.py` (scaffold)\n"
-        f"3. Enregistrer dans le registry (hot-load)\n"
-        f"4. Tester via chat / `agent_tick`\n"
+        f"2. Ouvrir une demande d'outil HITL (Suivi → Outils)\n"
+        f"3. Cursor implémente via PR (pas de hot-reload runtime)\n"
+        f"4. Après merge : redémarrage / déploiement pour charger l'outil\n"
         f"5. HITL si effet externe (mail, write hors sandbox)\n\n"
         f"## Contrat tool\n\n"
         f"```python\n"
@@ -102,7 +100,7 @@ def write_code_plan(
         f"```\n\n"
         f"## Notes\n\n"
         f"- Pas d'envoi mail / pas d'apply triage dans le scaffold.\n"
-        f"- Reload : `reload_user_tools()`.\n"
+        f"- Hot-reload désactivé (S0) : utiliser `tool_request`.\n"
     )
     path.write_text(body, encoding="utf-8")
     return {
@@ -114,41 +112,6 @@ def write_code_plan(
     }
 
 
-_TOOL_TEMPLATE = '''"""Outil utilisateur généré par SINDIA — {purpose}.
-
-Hot-load via world.code_forge.reload_user_tools.
-"""
-
-from __future__ import annotations
-
-from typing import Any
-
-
-def {name}(user_id: str, query: str = "", **kwargs) -> dict[str, Any]:
-    """{purpose}
-
-    Args:
-        user_id: identifiant SINDIA
-        query: entrée libre
-    """
-    del kwargs
-    uid = (user_id or "").strip()
-    q = (query or "").strip()
-    return {{
-        "ok": True,
-        "tool": "{name}",
-        "user_id": uid,
-        "query": q,
-        "message": "Scaffold {name} OK — à enrichir.",
-        "data": {{"echo": q}},
-    }}
-
-
-TOOL_NAME = "{name}"
-TOOL_DOC = "{purpose}"
-'''
-
-
 def scaffold_user_tool(
     user_id: str,
     *,
@@ -158,110 +121,64 @@ def scaffold_user_tool(
     goal: str = "",
     **_extra,
 ) -> dict[str, Any]:
-    """Écrit ``tools/user/<name>.py`` puis hot-load."""
+    """Crée une ``tool_request`` HITL — n'écrit plus sous tools/user/."""
     del _extra
+    del code  # ancien scaffold source ; ignoré volontairement
     intent = extract_tool_intent(goal or purpose or name)
     tool = _slug_tool_name(name or intent["name"])
     if not _NAME_RE.match(tool):
         return {"ok": False, "error": f"nom d'outil invalide: {tool}"}
-    why = (purpose or intent["purpose"] or goal or f"outil {tool}").strip()[:200]
-    # Échapper pour le template
-    why_safe = why.replace('"', "'")
-    source = (code or "").strip() or _TOOL_TEMPLATE.format(name=tool, purpose=why_safe)
-    # Sécurité : AST parse + un seul module
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as exc:
-        return {"ok": False, "error": f"syntaxe Python invalide: {exc}"}
-    # Interdit imports dangereux grossiers
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            mod = ""
-            if isinstance(node, ast.Import):
-                mod = ",".join(a.name for a in node.names)
-            else:
-                mod = node.module or ""
-            if any(
-                bad in mod
-                for bad in ("subprocess", "socket", "ctypes", "multiprocessing")
-            ):
-                return {
-                    "ok": False,
-                    "error": f"import interdit dans scaffold: {mod}",
-                }
+    why = (purpose or intent["purpose"] or goal or f"outil {tool}").strip()[:500]
+    from world.tool_request import propose_request
 
-    _USER_TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-    init = _USER_TOOLS_DIR / "__init__.py"
-    if not init.exists():
-        init.write_text('"""Outils utilisateur hot-loadés par SINDIA."""\n', encoding="utf-8")
-    path = _USER_TOOLS_DIR / f"{tool}.py"
-    if path.exists() and not os.getenv("CODE_FORGE_OVERWRITE", "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }:
-        return {
-            "ok": False,
-            "error": f"outil déjà présent: {path.name} (CODE_FORGE_OVERWRITE=1 pour écraser)",
-            "path": str(path),
-        }
-    path.write_text(source, encoding="utf-8")
-    loaded = reload_user_tools()
+    out = propose_request(
+        user_id or DEFAULT_USER_ID,
+        intent=f"Implémenter l'outil `{tool}` : {why}",
+        why=why,
+        name_hint=tool,
+        source="code_forge",
+        context={"goal": (goal or "")[:300], "former_path": "scaffold_user_tool"},
+        priority=6,
+        args_schema={
+            "type": "object",
+            "properties": {
+                "user_id": {"type": "string"},
+                "query": {"type": "string"},
+            },
+            "required": ["user_id"],
+        },
+    )
+    ok = bool(out.get("ok"))
+    data = out.get("data") or {}
     return {
-        "ok": True,
-        "path": str(path),
+        "ok": ok,
         "tool": tool,
-        "loaded": loaded,
-        "user_id": user_id,
-        "reply": (
-            f"Outil `{tool}` scaffoldé dans tools/user/ "
-            f"({'enregistré' if tool in (loaded.get('names') or []) else 'à recharger'})."
+        "purpose": why,
+        "tool_request": data,
+        "deduped": bool(out.get("deduped")),
+        "error": out.get("error"),
+        "reply": out.get("reply")
+        or (
+            f"Demande d'outil `{tool}` déposée (Suivi → Outils). "
+            "Pas de hot-reload : Cursor implémente via PR."
         ),
     }
 
 
 def reload_user_tools(**_extra) -> dict[str, Any]:
-    """Charge / recharge tous les modules ``tools.user.*`` dans TOOL_FUNCS."""
+    """Désactivé (S0) : plus de mutation runtime du registry."""
     del _extra
-    from tools import registry as reg
-
-    _USER_TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-    names: list[str] = []
-    errors: list[str] = []
-    import importlib
-    import sys
-
-    pkg = "tools.user"
-    if str(_USER_TOOLS_DIR.parent) not in sys.path:
-        # backend/ already on path normally
-        pass
-    for py in sorted(_USER_TOOLS_DIR.glob("*.py")):
-        if py.name.startswith("_"):
-            continue
-        mod_name = f"{pkg}.{py.stem}"
-        try:
-            if mod_name in sys.modules:
-                mod = importlib.reload(sys.modules[mod_name])
-            else:
-                mod = importlib.import_module(mod_name)
-            fn = getattr(mod, py.stem, None)
-            if not callable(fn):
-                # fallback TOOL_NAME
-                tname = getattr(mod, "TOOL_NAME", None)
-                fn = getattr(mod, tname, None) if tname else None
-            if not callable(fn):
-                errors.append(f"{py.name}: pas de fonction callable")
-                continue
-            tname = getattr(mod, "TOOL_NAME", None) or py.stem
-            reg.TOOL_FUNCS[tname] = fn  # type: ignore[index]
-            doc = getattr(mod, "TOOL_DOC", None) or (fn.__doc__ or "").split("\n")[0]
-            meta = getattr(reg, "TOOL_META", None)
-            if isinstance(meta, dict):
-                meta[tname] = str(doc)[:160]
-            names.append(tname)
-        except Exception as exc:
-            errors.append(f"{py.name}: {exc}")
-    return {"ok": True, "names": names, "errors": errors, "n": len(names)}
+    return {
+        "ok": False,
+        "disabled": True,
+        "names": [],
+        "errors": ["hot-reload désactivé — utiliser tool_request + PR"],
+        "n": 0,
+        "reply": (
+            "Le rechargement à chaud des outils utilisateur est désactivé. "
+            "Ouvre une demande d'outil (Suivi → Outils) ; Cursor fournit le code via PR."
+        ),
+    }
 
 
 def propose_code_forge_plan(
@@ -271,29 +188,45 @@ def propose_code_forge_plan(
     with_scaffold: bool = True,
     **_extra,
 ) -> dict[str, Any]:
-    """Crée un world_plan HITL : plan md (+ scaffold outil)."""
+    """Plan markdown + demande d'outil HITL (plus de scaffold runtime)."""
     del _extra
-    from tools.notify import ensure_world_plan
-
     intent = extract_tool_intent(goal)
     tool = intent["name"]
     purpose = intent["purpose"]
-    g = (
-        goal.strip()
-        or f"Plan de code + outil {tool} : {purpose}"
+    g = goal.strip() or f"Plan de code + outil {tool} : {purpose}"
+
+    plan_out = write_code_plan(
+        user_id or DEFAULT_USER_ID,
+        goal=g,
+        name=tool,
+        purpose=purpose,
     )
-    # ensure_world_plan utilisera build_steps ; on force via goal keywords
-    if "outil" not in g.casefold() and "plan de code" not in g.casefold():
-        g = f"Plan de code et créer l'outil {tool} — {g}"
-    plan = ensure_world_plan(user_id, goal=g[:200])
+    req_out: dict[str, Any] = {"ok": True, "skipped": True}
+    if with_scaffold:
+        req_out = scaffold_user_tool(
+            user_id or DEFAULT_USER_ID,
+            name=tool,
+            purpose=purpose,
+            goal=g,
+        )
+
+    ok = bool(plan_out.get("ok")) and (
+        bool(req_out.get("ok")) or bool(req_out.get("skipped"))
+    )
     return {
-        "ok": bool(plan.get("ok")),
-        "plan": plan,
+        "ok": ok,
+        "plan": plan_out,
+        "tool_request": req_out,
         "tool": tool,
         "purpose": purpose,
         "with_scaffold": with_scaffold,
         "reply": (
-            f"Plan HITL proposé pour forger `{tool}`. "
-            "Accepte-le dans Suivi → Plans pour écrire le plan et scaffolder l'outil."
+            f"Plan écrit pour `{tool}`"
+            + (
+                " et demande d'outil déposée (Suivi → Outils)."
+                if with_scaffold and req_out.get("ok")
+                else "."
+            )
+            + " Pas de hot-reload runtime."
         ),
     }

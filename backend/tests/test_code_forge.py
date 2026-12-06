@@ -1,4 +1,4 @@
-"""Plans de code + scaffolding outils utilisateur."""
+"""Plans de code + demandes d'outils (sans hot-reload)."""
 
 from __future__ import annotations
 
@@ -25,11 +25,8 @@ def test_code_steps_forge():
     assert "scaffold_tool" in types
 
 
-def test_write_and_scaffold(tmp_path, monkeypatch):
+def test_write_and_scaffold_creates_tool_request(tmp_path, monkeypatch):
     monkeypatch.setattr(cf, "_PLANS_DIR", tmp_path / "plans")
-    user_dir = tmp_path / "user"
-    monkeypatch.setattr(cf, "_USER_TOOLS_DIR", user_dir)
-    monkeypatch.setenv("CODE_FORGE_OVERWRITE", "1")
 
     plan = cf.write_code_plan(
         "moise",
@@ -39,34 +36,59 @@ def test_write_and_scaffold(tmp_path, monkeypatch):
     )
     assert plan["ok"] is True
     assert list((tmp_path / "plans").glob("*.md"))
+    body = next((tmp_path / "plans").glob("*.md")).read_text(encoding="utf-8")
+    assert "hot-reload" in body.casefold() or "tool_request" in body.casefold()
 
-    # Évite importlib réel : stub reload après écriture fichier
-    monkeypatch.setattr(
-        cf,
-        "reload_user_tools",
-        lambda **k: {"ok": True, "names": ["hello_echo"], "errors": [], "n": 1},
-    )
+    captured: dict = {}
+
+    def fake_propose(user_id, **kwargs):
+        captured["user_id"] = user_id
+        captured.update(kwargs)
+        return {
+            "ok": True,
+            "data": {"name_slug": "hello_echo", "statut": "pending"},
+            "reply": "Demande en file",
+        }
+
+    monkeypatch.setattr("world.tool_request.propose_request", fake_propose)
     out = cf.scaffold_user_tool(
         "moise",
         name="hello_echo",
         purpose="echo query",
     )
     assert out["ok"] is True
-    assert (user_dir / "hello_echo.py").is_file()
-    src = (user_dir / "hello_echo.py").read_text(encoding="utf-8")
-    assert "def hello_echo" in src
-    assert "subprocess" not in src
+    assert out["tool"] == "hello_echo"
+    assert captured.get("name_hint") == "hello_echo"
+    assert captured.get("source") == "code_forge"
+    # Pas d'écriture sous tools/user/
+    user_dir = tmp_path / "user"
+    assert not (user_dir / "hello_echo.py").exists()
 
 
-def test_scaffold_rejects_dangerous_import(tmp_path, monkeypatch):
-    monkeypatch.setattr(cf, "_USER_TOOLS_DIR", tmp_path / "user")
-    monkeypatch.setenv("CODE_FORGE_OVERWRITE", "1")
-    bad = (
-        "import subprocess\n"
-        "def evil(user_id: str, **k):\n"
-        "    return {'ok': True}\n"
-        "TOOL_NAME = 'evil'\n"
-    )
-    out = cf.scaffold_user_tool("moise", name="evil", code=bad)
+def test_reload_user_tools_disabled():
+    out = cf.reload_user_tools()
     assert out["ok"] is False
-    assert "interdit" in (out.get("error") or "")
+    assert out.get("disabled") is True
+    assert out.get("n") == 0
+
+
+def test_propose_code_forge_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr(cf, "_PLANS_DIR", tmp_path / "plans")
+
+    def fake_propose(user_id, **kwargs):
+        return {
+            "ok": True,
+            "data": {"name_slug": kwargs.get("name_hint"), "statut": "pending"},
+            "reply": "ok",
+        }
+
+    monkeypatch.setattr("world.tool_request.propose_request", fake_propose)
+    out = cf.propose_code_forge_plan(
+        "moise",
+        goal="crée un outil ping_status qui renvoie pong",
+        with_scaffold=True,
+    )
+    assert out["ok"] is True
+    assert out["tool"]
+    assert out["plan"]["ok"] is True
+    assert out["tool_request"]["ok"] is True
