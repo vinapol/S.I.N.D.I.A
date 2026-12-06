@@ -41,8 +41,7 @@ _DEFAULT_AUTO_ACTIONS = (
     "mcp_prospect_list,"
     "open_panel,"
     "noop,"
-    "explore_sujets,"
-    "challenge_step"
+    "explore_sujets"
 )
 AUTO_ACTIONS_RAW = (os.getenv("AGENT_AUTO_ACTIONS") or _DEFAULT_AUTO_ACTIONS).strip()
 
