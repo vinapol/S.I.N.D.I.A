@@ -11,6 +11,7 @@ export * from "./causalite";
 export * from "./exploration";
 export * from "./world";
 export * from "./plans";
+export * from "./selfImprove";
 export * from "./files";
 export * from "./llmRuntime";
 export * from "./codeChat";
