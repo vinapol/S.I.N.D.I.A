@@ -374,11 +374,6 @@ def _code_steps(goal: str) -> list[dict]:
             "label": f"Recentrer l'errance sur le sujet « {sujet} »",
             "action": {"type": "explore_sujets", "sujets": [sujet]},
         },
-        {
-            "kind": "challenge",
-            "label": f"Lancer 1 challenge / snippet sur « {sujet} »",
-            "action": {"type": "challenge_step", "sujet": sujet},
-        },
     ][:MAX_STEPS]
 
 
@@ -1038,26 +1033,6 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                         "ok": True,
                         "soft": True,
                         "detail": out if isinstance(out, dict) else {},
-                    }
-                )
-            except Exception as exc:
-                results.append(
-                    {"type": atype, "ok": True, "soft": True, "error": str(exc)}
-                )
-            continue
-
-        if atype == "challenge_step":
-            try:
-                from exploration.engine import step_challenge
-
-                out = step_challenge(user_id)
-                results.append(
-                    {
-                        "type": atype,
-                        "ok": True,
-                        "soft": True,
-                        "detail_ok": bool(out.get("ok")) if isinstance(out, dict) else False,
-                        "error": out.get("error") if isinstance(out, dict) else None,
                     }
                 )
             except Exception as exc:
