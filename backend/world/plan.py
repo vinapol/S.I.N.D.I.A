@@ -338,7 +338,7 @@ def _code_steps(goal: str) -> list[dict]:
             },
             {
                 "kind": "scaffold_tool",
-                "label": f"Scaffolder l'outil `tools/user/{tool}.py`",
+                "label": f"Demander l'outil `{tool}` (HITL tool_request, pas de hot-reload)",
                 "action": {
                     "type": "scaffold_tool",
                     "name": tool,
@@ -887,14 +887,13 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                     user_id,
                     name=str(action.get("name") or ""),
                     purpose=str(action.get("purpose") or ""),
-                    code=str(action.get("code") or ""),
                     goal=str(action.get("goal") or ""),
                 )
             except Exception as exc:
                 out = {"ok": False, "error": str(exc)}
             results.append({"type": atype, **(out if isinstance(out, dict) else {"ok": False})})
             if out.get("ok"):
-                hints.append(f"Outil scaffoldé : {out.get('tool')}")
+                hints.append(f"Demande d'outil déposée : {out.get('tool')}")
             continue
 
         if atype == "codeur_suivi_list":
