@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ide.backend_base import ExecBackend
-from ide.paths import PathError, workspace_dir
+from ide.paths import PathError, read_regular_bytes, workspace_dir
 from ide.types import error_result, make_result
 
 # (outil, argv de lint, marqueurs workspace optionnels)
@@ -40,7 +40,7 @@ def run_diagnostics(
         skipped: list[str] = []
 
         for name, argv, markers in _LINTERS:
-            if not _project_may_need(ws, name, markers):
+            if not _project_may_need(slug, ws, name, markers):
                 skipped.append(name)
                 continue
             if not _tool_available(backend, slug, name):
@@ -71,19 +71,19 @@ def run_diagnostics(
         return error_result(str(exc), duration_ms=_ms(t0))
 
 
-def _project_may_need(ws: Path, name: str, markers: list[str]) -> bool:
+def _project_may_need(slug: str, ws: Path, name: str, markers: list[str]) -> bool:
     """Heuristique : ne lance un linter que si le projet semble pertinent."""
     if name == "ruff":
         return any((ws / m).exists() for m in markers) or any(ws.glob("*.py")) or (ws / "tests").is_dir()
     if name == "pyright":
-        return (ws / "pyrightconfig.json").is_file() or _pyproject_has(ws, "pyright")
+        return (ws / "pyrightconfig.json").is_file() or _pyproject_has(slug, "pyright")
     if name == "tsc":
         return (ws / "tsconfig.json").is_file()
     if name == "eslint":
         return any(
             (ws / m).exists()
             for m in (".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", "eslint.config.js", "eslint.config.mjs")
-        ) or ((ws / "package.json").is_file() and _pkg_has_dep(ws, "eslint"))
+        ) or ((ws / "package.json").is_file() and _pkg_has_dep(slug, "eslint"))
     if name == "cargo":
         return (ws / "Cargo.toml").is_file()
     if name == "go":
@@ -91,25 +91,28 @@ def _project_may_need(ws: Path, name: str, markers: list[str]) -> bool:
     return any((ws / m).exists() for m in markers)
 
 
-def _pyproject_has(ws: Path, needle: str) -> bool:
-    path = ws / "pyproject.toml"
-    if not path.is_file():
-        return False
+def _read_ws_text(slug: str, rel: str) -> str | None:
     try:
-        return needle in path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
+        data, _ = read_regular_bytes(slug, rel, max_bytes=256_000)
+        return data.decode("utf-8", errors="replace")
+    except (PathError, OSError):
+        return None
 
 
-def _pkg_has_dep(ws: Path, name: str) -> bool:
+def _pyproject_has(slug: str, needle: str) -> bool:
+    text = _read_ws_text(slug, "pyproject.toml")
+    return bool(text and needle in text)
+
+
+def _pkg_has_dep(slug: str, name: str) -> bool:
     import json
 
-    pkg = ws / "package.json"
-    if not pkg.is_file():
+    text = _read_ws_text(slug, "package.json")
+    if not text:
         return False
     try:
-        data = json.loads(pkg.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return False
     for key in ("dependencies", "devDependencies"):
         deps = data.get(key) if isinstance(data, dict) else None

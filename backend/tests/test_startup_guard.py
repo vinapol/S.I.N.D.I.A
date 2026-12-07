@@ -61,6 +61,17 @@ def test_auth_disabled_on_lan_refused(monkeypatch):
         check_startup_security(host="0.0.0.0")
 
 
+def test_bind_addr_env_triggers_lan_guard(monkeypatch):
+    """SINDIA_BIND_ADDR hors loopback est évalué même sans SINDIA_HOST."""
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setenv("SINDIA_BIND_ADDR", "0.0.0.0")
+    monkeypatch.delenv("SINDIA_HOST", raising=False)
+    monkeypatch.delenv("BACKEND_HOST", raising=False)
+    monkeypatch.delenv("SINDIA_ALLOW_INSECURE", raising=False)
+    with pytest.raises(RuntimeError, match="AUTH_ENABLED=0"):
+        check_startup_security()
+
+
 def test_auth_disabled_on_lan_allowed_with_flag(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "0")
     monkeypatch.setenv("SINDIA_ALLOW_INSECURE", "1")
