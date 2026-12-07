@@ -23,6 +23,7 @@ _LOCK = threading.RLock()
 _REAPER_STARTED = False
 _REAPER_LOCK = threading.Lock()
 _REAPER_INTERVAL_S = 2.0
+_ORPHANS_CLEANED = False
 
 
 @dataclass
@@ -432,10 +433,50 @@ def _sweep(slug: str) -> None:
                 _terminate(entry, reason="idle_timeout")
 
 
+def cleanup_orphan_ide_containers() -> list[str]:
+    """Au démarrage : ``podman ps -a --filter name=^sindia-ide-`` puis ``rm -f``."""
+    removed: list[str] = []
+    try:
+        proc = subprocess.run(
+            [
+                "podman",
+                "ps",
+                "-a",
+                "--filter",
+                "name=^sindia-ide-",
+                "--format",
+                "{{.Names}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return removed
+    if proc.returncode != 0:
+        return removed
+    from ide.backend_podman import podman_rm_force
+
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if not name or not name.startswith("sindia-ide-"):
+            continue
+        podman_rm_force(name)
+        removed.append(name)
+    return removed
+
+
 def _ensure_reaper() -> None:
     """Thread de fond : TTL / inactivité sans dépendre de list/logs."""
-    global _REAPER_STARTED
+    global _REAPER_STARTED, _ORPHANS_CLEANED
     with _REAPER_LOCK:
+        if not _ORPHANS_CLEANED:
+            try:
+                cleanup_orphan_ide_containers()
+            except Exception:  # noqa: BLE001
+                pass
+            _ORPHANS_CLEANED = True
         if _REAPER_STARTED:
             return
         thread = threading.Thread(

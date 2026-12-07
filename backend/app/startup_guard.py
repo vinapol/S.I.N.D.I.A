@@ -45,8 +45,17 @@ def is_loopback_host(host: str | None) -> bool:
 
 
 def bind_host_from_env() -> str:
-    """Hôte d'écoute annoncé par le Makefile (SINDIA_HOST) ou vide (= loopback)."""
-    return (os.getenv("SINDIA_HOST") or os.getenv("BACKEND_HOST") or "").strip()
+    """Hôte d'écoute / bind annoncé (Compose ou Makefile).
+
+    Évalue aussi ``SINDIA_BIND_ADDR`` (ports Docker) : un bind ``0.0.0.0``
+    hors loopback doit refuser les secrets faibles même si ``SINDIA_HOST``
+    est vide.
+    """
+    for key in ("SINDIA_BIND_ADDR", "SINDIA_HOST", "BACKEND_HOST"):
+        val = (os.getenv(key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _password_from_database_url(url: str | None) -> str | None:

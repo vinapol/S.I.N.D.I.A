@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ide.backend_base import ExecBackend
-from ide.paths import PathError, workspace_dir
+from ide.paths import PathError, read_regular_bytes, workspace_dir
 from ide.types import error_result, make_result
 
 
@@ -23,7 +23,7 @@ def detect_test_runner(slug: str) -> dict[str, Any]:
         if not ws.is_dir():
             return error_result(f"workspace absent: {slug}", duration_ms=_ms(t0))
 
-        runner = _detect(ws)
+        runner = _detect(slug, ws)
         if runner is None:
             return make_result(
                 status="ok",
@@ -78,10 +78,10 @@ def run_tests(
         return error_result(str(exc), duration_ms=_ms(t0))
 
 
-def _detect(ws: Path) -> tuple[str, list[str]] | None:
-    if _has_pytest(ws):
+def _detect(slug: str, ws: Path) -> tuple[str, list[str]] | None:
+    if _has_pytest(slug, ws):
         return "pytest", ["python3", "-m", "pytest", "-q"]
-    if _has_npm_test(ws):
+    if _has_npm_test(slug, ws):
         return "npm", ["npm", "test", "--"]
     if (ws / "Cargo.toml").is_file():
         return "cargo", ["cargo", "test"]
@@ -90,45 +90,47 @@ def _detect(ws: Path) -> tuple[str, list[str]] | None:
     return None
 
 
-def _has_pytest(ws: Path) -> bool:
+def _read_ws_text(slug: str, rel: str) -> str | None:
+    try:
+        data, _ = read_regular_bytes(slug, rel, max_bytes=256_000)
+        return data.decode("utf-8", errors="replace")
+    except (PathError, OSError):
+        return None
+
+
+def _has_pytest(slug: str, ws: Path) -> bool:
     if (ws / "pytest.ini").is_file():
         return True
     if (ws / "conftest.py").is_file():
         return True
-    setup_cfg = ws / "setup.cfg"
-    if setup_cfg.is_file():
-        try:
-            text = setup_cfg.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
+    if (ws / "setup.cfg").is_file():
+        text = _read_ws_text(slug, "setup.cfg") or ""
         if "[tool:pytest]" in text or "[pytest]" in text:
             return True
-    pyproject = ws / "pyproject.toml"
-    if pyproject.is_file():
-        try:
-            text = pyproject.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
+    if (ws / "pyproject.toml").is_file():
+        text = _read_ws_text(slug, "pyproject.toml") or ""
         if "[tool.pytest" in text:
             return True
     tests_dir = ws / "tests"
     if tests_dir.is_dir():
         try:
             for child in tests_dir.rglob("test_*.py"):
-                if child.is_file():
+                if child.is_file() and not child.is_symlink():
                     return True
         except OSError:
             pass
     return False
 
 
-def _has_npm_test(ws: Path) -> bool:
-    pkg = ws / "package.json"
-    if not pkg.is_file():
+def _has_npm_test(slug: str, ws: Path) -> bool:
+    if not (ws / "package.json").is_file():
+        return False
+    text = _read_ws_text(slug, "package.json")
+    if not text:
         return False
     try:
-        data = json.loads(pkg.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(text)
+    except json.JSONDecodeError:
         return False
     scripts = data.get("scripts") if isinstance(data, dict) else None
     if not isinstance(scripts, dict):

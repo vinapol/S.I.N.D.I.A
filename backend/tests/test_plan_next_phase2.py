@@ -89,20 +89,23 @@ def test_pdf_invoice_plans_memory(monkeypatch):
     assert "ACME" in out[0]["args"]["content"]
 
 
-def test_auto_safe_includes_read_page_and_ocr():
-    assert "read_page" in AUTO_SAFE_TOOLS
-    assert "ocr_pdf" in AUTO_SAFE_TOOLS
+def test_auto_safe_is_local_only():
+    assert "recall_memory" in AUTO_SAFE_TOOLS
+    assert "agenda_list" in AUTO_SAFE_TOOLS
+    assert "system_stats" in AUTO_SAFE_TOOLS
+    assert "read_page" not in AUTO_SAFE_TOOLS
+    assert "ocr_pdf" not in AUTO_SAFE_TOOLS
+    assert "web_search" not in AUTO_SAFE_TOOLS
     assert "create_memory" not in AUTO_SAFE_TOOLS
 
 
-def test_auto_args_read_page_and_ocr():
-    a = auto_args_for("read_page", "lis https://example.com/doc")
-    assert a and a["url"].startswith("https://")
-    assert a["max_chars"] == 4000
-    assert auto_args_for("read_page", "pas d'url ici") is None
-    b = auto_args_for("ocr_pdf", "ocr sur ~/scan/facture.pdf")
-    assert b and b["path"].endswith(".pdf")
-    assert auto_args_for("ocr_pdf", "ocr sans chemin") is None
+def test_auto_args_local_only():
+    # Hors liste locale : plus d'auto-args (pas d'heuristique web/pdf).
+    assert auto_args_for("read_page", "lis https://example.com/doc") is None
+    assert auto_args_for("ocr_pdf", "ocr sur ~/scan/facture.pdf") is None
+    assert auto_args_for("web_search", "oiseaux") is None
+    a = auto_args_for("recall_memory", "les oiseaux")
+    assert a == {"query": "les oiseaux"}
 
 
 def test_fast_path_read_page_url():
