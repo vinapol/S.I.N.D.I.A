@@ -320,6 +320,53 @@ def update_faiblesse(
         conn.close()
 
 
+# Limites connues (écriture code — Q2) quand le registre est vide / désactivé.
+KNOWN_STATIC_LIMITS: tuple[str, ...] = (
+    "modèle local 3B : raisonnement et rédaction limités",
+    "pas d'IDE depuis le chat",
+    "OCR faible sur documents / images",
+    "plans limités à 2 étapes",
+)
+
+_CHAT_ACTIVE_STATUTS = frozenset({"ouverte", "etudiee", "proposee"})
+
+
+def format_weaknesses_chat_reply(user_id: str, *, limit: int = 8) -> str:
+    """Gabarit chat pour SELF_WEAKNESSES — jamais « aucune faiblesse »."""
+    enabled = is_enabled()
+    items: list[dict[str, Any]] = []
+    if enabled:
+        listed = list_faiblesses(user_id, limit=max(1, min(100, int(limit) * 3)))
+        raw = listed.get("items") or []
+        items = [it for it in raw if it.get("statut") in _CHAT_ACTIVE_STATUTS][
+            : max(1, min(20, int(limit)))
+        ]
+
+    lines: list[str] = []
+    if items:
+        lines.append(f"Voici {len(items)} faiblesse(s) actives du registre :")
+        for it in items:
+            mod = it.get("module") or "?"
+            sym = it.get("symptom") or "?"
+            freq = it.get("frequency")
+            freq_s = f", freq={freq}" if freq is not None else ""
+            lines.append(f"• [{mod}] {sym}{freq_s}")
+        lines.append("Détails et preuves : écran Auto-amélioration.")
+        return "\n".join(lines)
+
+    # Registre vide ou auto-amélioration désactivée — pas de déni.
+    lines.append(
+        "Mon registre de faiblesses est vide "
+        "(auto-amélioration désactivée ou aucun cycle lancé). "
+        "Ça ne veut pas dire que je n'en ai pas."
+    )
+    lines.append("Limites connues (hors registre) :")
+    for lim in KNOWN_STATIC_LIMITS:
+        lines.append(f"• {lim}")
+    lines.append("Pour le détail et les preuves : ouvre l'écran Auto-amélioration.")
+    return "\n".join(lines)
+
+
 def list_faiblesses(
     user_id: str,
     *,

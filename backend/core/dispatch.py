@@ -927,6 +927,17 @@ def dispatch(
             **({} if res.get("ok") else {"error": res.get("error")}),
         }
 
+    # Lucidité — registre des faiblesses (uid session uniquement)
+    if intent == "SELF_WEAKNESSES":
+        from self_improve.weaknesses import format_weaknesses_chat_reply
+
+        reply = format_weaknesses_chat_reply(str(user_id))
+        return {
+            "ok": True,
+            "reply": reply,
+            "deterministic": True,
+        }
+
     # Objectifs du jour + plans HITL pending (lecture seule)
     if intent == "DAY_STATUS":
         from world.day_status import format_day_status

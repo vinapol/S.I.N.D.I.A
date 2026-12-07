@@ -35,48 +35,23 @@ _NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
 _SIM_PREFIX = re.compile(
     r"(?i)^\s*(?:et\s+si\b|si\b|simule(?:r)?\b|simulation\b|hypoth[eè]se\b)"
 )
+# Ne pas découper « entre 80 et 90 % » sur le « et » de plage.
+_RANGE_ET = re.compile(r"(?i)\bentre\s+\d+(?:[.,]\d+)?\s+et\s+\d+(?:[.,]\d+)?")
+_SEG_SPLIT = re.compile(r"(?i)\s*(?:,|;|\bet\b)\s*")
+
+_DEFAULT_VALEURS = {
+    "cpu_pct": 95.0,
+    "ram_pct": 90.0,
+    "swap_pct": 90.0,
+    "disk_pct": 95.0,
+    "load5": 4.0,
+    "latence_ms": 500.0,
+    "messages_10m": 20.0,
+    "candidates_pending": 50.0,
+}
 
 
-def parse_hypothesis(text: str) -> dict[str, Any]:
-    """Extrait une hypothèse structurée depuis une phrase FR.
-
-    Retour : {metrique, valeur, op, raw} ou {error}.
-    """
-    raw = (text or "").strip()
-    if not raw:
-        return {"error": "hypothèse vide"}
-
-    metrique: str | None = None
-    for pat, name in _METRIC_ALIASES:
-        if pat.search(raw):
-            metrique = name
-            break
-
-    nums = _NUM.findall(raw)
-    valeur: float | None = None
-    if nums:
-        valeur = float(nums[-1].replace(",", "."))
-
-    # Booléens synthétiques
-    if metrique in {"nuit", "weekend"} and valeur is None:
-        valeur = 1.0
-
-    if metrique is None:
-        return {"error": f"métrique non reconnue dans : {raw[:80]}"}
-    if valeur is None:
-        # défauts raisonnables pour « et si le cpu… » sans chiffre
-        defaults = {
-            "cpu_pct": 95.0,
-            "ram_pct": 90.0,
-            "swap_pct": 90.0,
-            "disk_pct": 95.0,
-            "load5": 4.0,
-            "latence_ms": 500.0,
-            "messages_10m": 20.0,
-            "candidates_pending": 50.0,
-        }
-        valeur = defaults.get(metrique, 1.0)
-
+def _op_from_text(raw: str) -> str:
     op = ">"
     if re.search(r"(?i)(sous|moins\s+de|inf[eé]rieur|<|≤)", raw):
         op = "<"
@@ -84,13 +59,99 @@ def parse_hypothesis(text: str) -> dict[str, Any]:
         r"(?i)(d[eé]passe|sup[eé]rieur|>)", raw
     ):
         op = "=="
+    return op
+
+
+def _valeur_proche(segment: str, metric_span: tuple[int, int]) -> float | None:
+    """Nombre le plus proche (en caractères) de la métrique dans le segment."""
+    best: tuple[float, float] | None = None  # (distance, valeur)
+    mid = (metric_span[0] + metric_span[1]) / 2.0
+    for m in _NUM.finditer(segment):
+        val = float(m.group(1).replace(",", "."))
+        dist = abs(((m.start() + m.end()) / 2.0) - mid)
+        if best is None or dist < best[0]:
+            best = (dist, val)
+    return None if best is None else best[1]
+
+
+def _parse_segment(segment: str) -> dict[str, Any] | None:
+    """Une métrique + nombre associé, ou None si pas de métrique."""
+    raw = (segment or "").strip()
+    if not raw:
+        return None
+    metrique: str | None = None
+    span: tuple[int, int] | None = None
+    for pat, name in _METRIC_ALIASES:
+        m = pat.search(raw)
+        if m:
+            metrique = name
+            span = (m.start(), m.end())
+            break
+    if metrique is None or span is None:
+        return None
+
+    valeur = _valeur_proche(raw, span)
+    if metrique in {"nuit", "weekend"} and valeur is None:
+        valeur = 1.0
+    if valeur is None:
+        valeur = _DEFAULT_VALEURS.get(metrique, 1.0)
 
     return {
         "metrique": metrique,
-        "valeur": valeur,
-        "op": op,
+        "valeur": float(valeur),
+        "op": _op_from_text(raw),
         "raw": raw,
     }
+
+
+def parse_hypotheses(text: str) -> list[dict[str, Any]]:
+    """Extrait une ou plusieurs hypothèses (métrique + valeur) depuis une phrase FR.
+
+    Découpe sur ``et`` / ``,`` / ``;`` en préservant les plages « entre X et Y ».
+    Chaque segment reçoit sa métrique et le nombre le plus proche dans ce segment.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return []
+
+    # Masque temporaire du « et » de plage pour ne pas scinder le segment.
+    masked = _RANGE_ET.sub(lambda m: m.group(0).replace(" et ", " __ET__ "), raw)
+    parts = [p.replace(" __ET__ ", " et ").strip() for p in _SEG_SPLIT.split(masked)]
+    parts = [p for p in parts if p]
+
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for part in parts:
+        hyp = _parse_segment(part)
+        if hyp is None:
+            continue
+        key = str(hyp["metrique"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(hyp)
+
+    # Filet : phrase non découpée (une seule métrique sur le texte entier).
+    if not out:
+        hyp = _parse_segment(raw)
+        if hyp is not None:
+            out.append(hyp)
+    return out
+
+
+def parse_hypothesis(text: str) -> dict[str, Any]:
+    """Extrait une hypothèse structurée depuis une phrase FR.
+
+    Compatibilité : renvoie la **première** hypothèse de ``parse_hypotheses``.
+    Retour : {metrique, valeur, op, raw} ou {error}.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return {"error": "hypothèse vide"}
+    hyps = parse_hypotheses(raw)
+    if not hyps:
+        return {"error": f"métrique non reconnue dans : {raw[:80]}"}
+    return hyps[0]
 
 
 def _latest_measures(user_id: str) -> dict[str, dict]:
@@ -164,55 +225,91 @@ def simulate(
     user_id: str = DEFAULT_USER_ID,
     *,
     hypothesis: dict[str, Any] | None = None,
+    hypotheses: list[dict[str, Any]] | None = None,
     text: str | None = None,
     horizon_s: int | None = None,
 ) -> dict[str, Any]:
-    """Projette les conséquences d'une hypothèse — zéro écriture DB."""
-    if hypothesis is None:
-        hypothesis = parse_hypothesis(text or "")
-    if hypothesis.get("error"):
-        return {"ok": False, "error": hypothesis["error"], "persisted": False}
+    """Projette les conséquences d'une ou plusieurs hypothèses — zéro écriture DB."""
+    hyps: list[dict[str, Any]]
+    if hypotheses is not None:
+        hyps = [h for h in hypotheses if isinstance(h, dict) and not h.get("error")]
+    elif hypothesis is not None:
+        if hypothesis.get("error"):
+            return {"ok": False, "error": hypothesis["error"], "persisted": False}
+        hyps = [hypothesis]
+    else:
+        hyps = parse_hypotheses(text or "")
+
+    if not hyps:
+        err = parse_hypothesis(text or "")
+        return {
+            "ok": False,
+            "error": err.get("error") or "hypothèse vide",
+            "persisted": False,
+        }
 
     horizon = int(horizon_s if horizon_s is not None else DEFAULT_HORIZON_S)
     now = datetime.now(timezone.utc)
-    metrique = str(hypothesis["metrique"])
-    valeur = float(hypothesis["valeur"])
+    primary = hyps[0]
+    metrique = str(primary["metrique"])
+    valeur = float(primary["valeur"])
 
     baseline = _latest_measures(user_id)
-    avant = baseline.get(metrique)
-    # Copie d'état : override la métrique hypothétique
+    # Copie d'état : override toutes les métriques hypothétiques
     etat = dict(baseline)
-    etat[metrique] = {
-        "metrique": metrique,
-        "valeur": valeur,
-        "unite": (avant or {}).get("unite") or "",
-        "anomalie": True,
-        "capteur": "simulation",
-    }
-
-    anomalies = [
-        {
-            "metrique": metrique,
-            "valeur": valeur,
-            "unite": etat[metrique]["unite"],
-            "seuil": hypothesis.get("seuil"),
+    anomalies: list[dict] = []
+    hyp_views: list[dict[str, Any]] = []
+    for h in hyps:
+        m = str(h["metrique"])
+        v = float(h["valeur"])
+        avant_m = baseline.get(m)
+        etat[m] = {
+            "metrique": m,
+            "valeur": v,
+            "unite": (avant_m or {}).get("unite") or "",
+            "anomalie": True,
+            "capteur": "simulation",
         }
-    ]
+        anomalies.append(
+            {
+                "metrique": m,
+                "valeur": v,
+                "unite": etat[m]["unite"],
+                "seuil": h.get("seuil"),
+            }
+        )
+        hyp_views.append(
+            {
+                "metrique": m,
+                "valeur": v,
+                "op": h.get("op"),
+                "raw": h.get("raw"),
+                "baseline": avant_m,
+            }
+        )
+
+    avant = baseline.get(metrique)
 
     # Pour periodes>1 : on simule N mesures toutes en anomalie
     regles = _load_regles(user_id)
     timeline: list[dict] = []
     confiances: list[float] = []
 
+    if len(hyp_views) == 1:
+        label_h = (
+            f"Hypothèse : {metrique} = {valeur}"
+            + (f" (était {avant['valeur']})" if avant else "")
+        )
+    else:
+        bits = " ; ".join(f"{h['metrique']} = {h['valeur']}" for h in hyp_views)
+        label_h = f"Hypothèses : {bits}"
+
     timeline.append(
         {
             "t": 0,
             "at": now.isoformat(),
             "kind": "hypothese",
-            "label": (
-                f"Hypothèse : {metrique} = {valeur}"
-                + (f" (était {avant['valeur']})" if avant else "")
-            ),
+            "label": label_h,
             "metrique": metrique,
             "valeur": valeur,
             "confiance": 1.0,
@@ -280,19 +377,21 @@ def simulate(
     conf_agg = (
         round(sum(confiances) / len(confiances), 3) if confiances else None
     )
-    hints = _graph_hints(user_id, metrique)
+    hints: list[str] = []
+    for h in hyp_views:
+        for tip in _graph_hints(user_id, str(h["metrique"])):
+            if tip not in hints:
+                hints.append(tip)
+        if len(hints) >= 8:
+            break
+    hints = hints[:8]
 
     return {
         "ok": True,
         "persisted": False,
         "user_id": user_id,
-        "hypothesis": {
-            "metrique": metrique,
-            "valeur": valeur,
-            "op": hypothesis.get("op"),
-            "raw": hypothesis.get("raw"),
-            "baseline": avant,
-        },
+        "hypothesis": hyp_views[0],
+        "hypotheses": hyp_views,
         "horizon_s": horizon,
         "timeline": timeline,
         "declenchements": len(
@@ -446,10 +545,16 @@ def format_simulation_reply(result: dict) -> str:
     if not result.get("ok"):
         return f"Simulation impossible : {result.get('error') or 'erreur'}."
 
-    hyp = result.get("hypothesis") or {}
+    hyps = result.get("hypotheses") or []
+    hyp = result.get("hypothesis") or (hyps[0] if hyps else {})
+    if len(hyps) > 1:
+        bits = " ; ".join(f"{h.get('metrique')} = {h.get('valeur')}" for h in hyps)
+        hyp_line = f"Hypothèses : {bits}."
+    else:
+        hyp_line = f"Hypothèse : {hyp.get('metrique')} = {hyp.get('valeur')}."
     lines = [
         "Simulation (aucune écriture en mémoire).",
-        f"Hypothèse : {hyp.get('metrique')} = {hyp.get('valeur')}.",
+        hyp_line,
     ]
     base = hyp.get("baseline")
     if base:

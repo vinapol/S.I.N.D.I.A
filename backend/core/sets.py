@@ -35,6 +35,7 @@ INTENTS = frozenset(
         "CODE_FORGE",
         "PLANIFY",
         "DAY_STATUS",
+        "SELF_WEAKNESSES",
         "DRAFT_MAIL",
         "CONFIRM_MAIL",
         "MAIL_FOLLOW",
@@ -325,6 +326,7 @@ ROUTE = {
     "CODE_FORGE": "propose_code_forge_plan",
     "PLANIFY": None,
     "DAY_STATUS": None,  # traité dans dispatch (world.day_status)
+    "SELF_WEAKNESSES": None,  # traité dans dispatch (self_improve.weaknesses)
     "DRAFT_MAIL": None,
     "CONFIRM_MAIL": None,
     "MAIL_FOLLOW": None,

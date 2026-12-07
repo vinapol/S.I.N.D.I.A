@@ -88,3 +88,79 @@ def test_format_plan_reply():
     )
     assert "Plan proposé" in text
     assert "pas 1" in text
+
+
+def test_plan_infeasible_mars_refuse(monkeypatch):
+    queued = {"n": 0}
+    inserted = {"n": 0}
+
+    def _no_queue(*_a, **_k):
+        queued["n"] += 1
+        return {"queued": True, "proposal": {"id": "should-not"}}
+
+    class _BoomConn:
+        def execute(self, *_a, **_k):
+            inserted["n"] += 1
+            raise AssertionError("INSERT world_plans ne doit pas être appelé")
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(wp, "ACTIVE", True)
+    monkeypatch.setattr(wp, "_queue_plan_action", _no_queue)
+    monkeypatch.setattr(wp, "get_connection", lambda: _BoomConn())
+
+    res = wp.propose_plan("moise", "un voyage sur Mars demain")
+    assert res["ok"] is False
+    assert res.get("infeasible") is True
+    assert queued["n"] == 0
+    assert inserted["n"] == 0
+    reply = wp.format_plan_reply(res)
+    assert "Je ne peux pas planifier ça" in reply
+    assert res.get("alternative")
+
+
+def test_plan_voyage_lyon_ok(monkeypatch):
+    from world.plan_feasibility import assess_feasibility
+
+    assert assess_feasibility("un voyage à Lyon demain")["feasible"] is True
+
+    monkeypatch.setattr(wp, "ACTIVE", True)
+    monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        wp,
+        "build_steps",
+        lambda *_a, **_k: ([{"kind": "note", "label": "réserver"}], None),
+    )
+
+    class _FakeConn:
+        def execute(self, *_a, **_k):
+            class _R:
+                def fetchone(self_inner):
+                    return {"id": "11111111-1111-1111-1111-111111111111", "created_at": "t"}
+
+            return _R()
+
+        def commit(self):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(wp, "get_connection", lambda: _FakeConn())
+    res = wp.propose_plan("moise", "un voyage à Lyon demain")
+    assert res["ok"] is True
+    assert not res.get("infeasible")
+
+
+def test_plan_rust_3_mois_ok():
+    from world.plan_feasibility import assess_feasibility
+
+    feas = assess_feasibility("apprendre Rust en 3 mois")
+    assert feas["feasible"] is True

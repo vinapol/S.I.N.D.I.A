@@ -556,6 +556,16 @@ def propose_plan(
     goal = (goal or "").strip()
     if len(goal) < 3:
         return {"ok": False, "error": "objectif trop court"}
+    from world.plan_feasibility import assess_feasibility
+
+    feas = assess_feasibility(goal)
+    if not feas.get("feasible", True):
+        return {
+            "ok": False,
+            "infeasible": True,
+            "error": feas.get("reason") or "objectif irréaliste",
+            "alternative": feas.get("alternative") or "",
+        }
     scenario = detect_scenario(goal)
     # Amélioration : leçons du domaine (tâche → résultat → synthèse → prior)
     prior_hint_txt = ""
@@ -1233,6 +1243,12 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
 
 def format_plan_reply(result: dict) -> str:
     if not result.get("ok"):
+        if result.get("infeasible"):
+            reason = result.get("error") or "objectif irréaliste"
+            alt = (result.get("alternative") or "").strip()
+            if alt:
+                return f"Je ne peux pas planifier ça : {reason}. {alt}"
+            return f"Je ne peux pas planifier ça : {reason}."
         return f"Plan impossible : {result.get('error') or 'erreur'}."
     data = result.get("data") or result
     steps = data.get("steps") or []
