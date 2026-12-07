@@ -45,3 +45,20 @@ def test_product_and_relation():
     assert ("r", "a1", "b1") in r["pairs"]
     assert ("a×b", "a1", "b1") in r["pairs"]
     assert ("a1", "a") in r["instances"]
+
+
+def test_chain_a1_a6_closure():
+    """Chaîne a1⊆…⊆a6 + x∈a1 ⇒ x∈a6 (batterie 4.1)."""
+    r = infer_all(
+        subsets={
+            ("a1", "a2"),
+            ("a2", "a3"),
+            ("a3", "a4"),
+            ("a4", "a5"),
+            ("a5", "a6"),
+        },
+        instances={("x", "a1")},
+    )
+    assert ("x", "a6") in r["instances"]
+    for i in range(1, 7):
+        assert ("x", f"a{i}") in r["instances"]

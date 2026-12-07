@@ -152,3 +152,14 @@ def test_fast_path_questions_non_reconnues_partent_au_llm():
     # formes ambiguës ou non ancrées : aucun pattern retenu
     for msg in ("ça va ?", "tu es sûr ?", "pourquoi 42 ?"):
         assert fast_path(msg) is None, msg
+
+
+def test_question_verbe_lexique():
+    """« Est-ce que Pingu vole ? » → DEDUCE ; verbe hors lexique → pas DEDUCE."""
+    i, p = fast_path("Est-ce que Pingu vole ?")
+    assert i == "DEDUCE"
+    assert p["element"].casefold() == "pingu"
+    assert p["set_name"] == "vole"
+
+    hit = fast_path("Est-ce que Paul vient ?")
+    assert hit is None or hit[0] != "DEDUCE"

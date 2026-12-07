@@ -130,3 +130,23 @@ def test_pourquoi_route_journal_causal():
     # un « pourquoi » sans mention du bot reste ce qu'il était
     i, _ = correct_intent("pourquoi les pingouins ont-ils des ailes ?", "CHITCHAT", {})
     assert i == "CHITCHAT"
+
+
+def test_deduce_sans_arguments_vers_chitchat():
+    """DEDUCE sans element/set_name (énigme LLM) → CHITCHAT."""
+    i, p = correct_intent(
+        "si tous les A sont B et tous les B sont C, que conclure ?",
+        "DEDUCE",
+        {},
+    )
+    assert i == "CHITCHAT"
+    assert not (p.get("element") or "")
+    assert not (p.get("set_name") or "")
+
+    i2, p2 = correct_intent(
+        "est-ce que le canari est un oiseau ?",
+        "DEDUCE",
+        {"element": "canari", "set_name": "oiseau"},
+    )
+    assert i2 == "DEDUCE"
+    assert p2["element"] and p2["set_name"]

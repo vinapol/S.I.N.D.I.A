@@ -244,3 +244,78 @@ def test_template_journal_causal():
     assert _template_reply("journal_causal", {"data": {}}).startswith(
         "Journal causal vide"
     )
+
+
+def test_deduce_template_no_llm(monkeypatch):
+    """Les 4 branches deduce_membership sont déterministes — jamais de LLM."""
+
+    def boom(*a, **k):
+        raise AssertionError("client LLM appelé pour deduce_membership")
+
+    monkeypatch.setattr(n, "client_for", lambda role: (boom, "x"))
+
+    oui = n.narrate(
+        "",
+        task="deduce_membership",
+        result={
+            "ok": True,
+            "element": "titi",
+            "set_name": "vole",
+            "belongs": True,
+            "negated": False,
+            "via_rules": True,
+            "blocked_by_exception": [],
+            "proof": {
+                "steps": [
+                    {"kind": "rule", "detail": "règle oiseau→vole et titi ∈ oiseau"}
+                ]
+            },
+        },
+    )
+    assert oui.startswith("Oui") and "titi" in oui and "vole" in oui
+    assert "règle oiseau→vole" in oui
+
+    neg = n.narrate(
+        "",
+        task="deduce_membership",
+        result={
+            "ok": True,
+            "element": "pierre",
+            "set_name": "mortel",
+            "belongs": False,
+            "negated": True,
+            "blocked_by_exception": [],
+            "proof": {},
+        },
+    )
+    assert neg.startswith("Non") and "négation" in neg
+
+    exc = n.narrate(
+        "",
+        task="deduce_membership",
+        result={
+            "ok": True,
+            "element": "pingu",
+            "set_name": "vole",
+            "belongs": False,
+            "negated": False,
+            "blocked_by_exception": [("oiseau", "vole", "pingouin")],
+            "proof": {},
+        },
+    )
+    assert exc.startswith("Non") and "pingouin" in exc and "exception" in exc
+
+    indet = n.narrate(
+        "",
+        task="deduce_membership",
+        result={
+            "ok": True,
+            "element": "zorro",
+            "set_name": "vole",
+            "belongs": False,
+            "negated": False,
+            "blocked_by_exception": [],
+            "proof": {},
+        },
+    )
+    assert "Je ne peux pas déduire" in indet

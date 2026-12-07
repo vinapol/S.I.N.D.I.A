@@ -108,3 +108,34 @@ def test_backfill_dry_run():
     assert out.get("ok")
     assert out.get("dry_run") is True
     assert "pending" in out
+
+
+def test_single_letter_instance_written(monkeypatch):
+    """« X est un a1. » produit un lien instance x∈a1, pas un fallback symbol."""
+    written: list[dict] = []
+
+    def fake_write(user_id, cand, **kw):  # noqa: ARG001
+        written.append(dict(cand))
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        "memory.fact_graph_links.write_candidate_to_graph", fake_write
+    )
+    monkeypatch.setattr("memory.fact_graph_links.upsert_link", lambda *a, **k: True)
+    monkeypatch.setattr("memory.fact_graph_links.ensure_table", lambda conn: None)
+
+    out = commit_graph_for_fact(
+        object(),
+        user_id="u_test",
+        fact_id="f_single",
+        content="X est un a1.",
+        write_graph=True,
+    )
+    assert out.get("ok"), out
+    assert any(
+        c.get("kind") == "instance"
+        and c.get("gauche") == "x"
+        and c.get("droite") == "a1"
+        for c in written
+    ), written
+    assert all(c.get("kind") != "symbol" for c in out.get("written") or [])

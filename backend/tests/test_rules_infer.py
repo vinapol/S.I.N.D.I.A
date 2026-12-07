@@ -110,3 +110,36 @@ def test_assert_rule_and_deduce_via_rules():
     # en base le fait de base n'est pas « via_rules »
     d = deduce_membership(uid, "toucan", "oiseau")
     assert d["belongs"] is True and d["via_rules"] is False
+
+
+def test_deduce_reports_exception_block(monkeypatch):
+    """Pingu bloqué par exception ; Titi via_rules — sans DB."""
+    graph = {
+        "subsets": set(),
+        "instances": {
+            ("pingu", "oiseau"),
+            ("pingu", "pingouin"),
+            ("titi", "oiseau"),
+        },
+        "set_ops": set(),
+        "decls": set(),
+        "pairs": set(),
+        "rules": {("oiseau", "vole", "pingouin")},
+        "negatives": set(),
+    }
+    monkeypatch.setattr(
+        "tools.inference_tools.get_graph", lambda _uid: graph
+    )
+    monkeypatch.setattr(
+        "causality.graph_causal.explain_membership",
+        lambda *a, **k: {"ok": True, "steps": [{"kind": "rule", "detail": "règle oiseau→vole"}]},
+    )
+
+    d_p = deduce_membership("u", "pingu", "vole")
+    assert d_p["ok"] and d_p["belongs"] is False
+    assert d_p.get("blocked_by_exception")
+    assert ("oiseau", "vole", "pingouin") in d_p["blocked_by_exception"]
+
+    d_t = deduce_membership("u", "titi", "vole")
+    assert d_t["ok"] and d_t["belongs"] is True and d_t["via_rules"] is True
+    assert not d_t.get("blocked_by_exception")

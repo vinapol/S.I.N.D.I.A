@@ -309,6 +309,10 @@ _QUESTION_SUBSET_RE = re.compile(
 _QUESTION_DEDUCE_RE = re.compile(
     r"(?i)^\s*(?:est[- ]ce\s+que\s+)?(.+?)\s+est\s+(?:un|une|des)\s+(.+?)\?\s*$"
 )
+# « Est-ce que Pingu vole ? » → DEDUCE via lexique fermé de verbes (conflicts)
+_QUESTION_VERBE_RE = re.compile(
+    r"(?i)^\s*est[- ]ce\s+que\s+(.+?)\s+(\S+?)\s*\?\s*$"
+)
 # Linguistique : ces mots en tête de question → pas une déduction symbolique
 _INTERROGATIVES = ("quel", "quoi", "qui", "comment", "combien", "où", "pourquoi", "quand")
 # Accélérateur : formulations directes + polies (« tu peux me chercher… »)
@@ -1027,6 +1031,16 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         out["query"] = None
 
     out = _force_set_symbols(msg, intent, out)
+
+    # DEDUCE sans arguments exploitables → CHITCHAT (énigme / parseur LLM)
+    if intent == "DEDUCE" and (
+        not (out.get("element") or "").strip()
+        or not (out.get("set_name") or "").strip()
+    ):
+        intent = "CHITCHAT"
+        for k in ("element", "set_name", "child", "parent"):
+            out[k] = None
+
     return intent, out
 
 
@@ -2424,6 +2438,17 @@ def fast_path(message: str) -> tuple[str, dict] | None:
             set_name = _strip_deduce_noise(m.group(2))
             if element and set_name:
                 return "DEDUCE", _nulled(element=element, set_name=set_name)
+        # « Est-ce que Pingu vole ? » — uniquement verbes du lexique fermé
+        m = _QUESTION_VERBE_RE.match(msg.strip())
+        if m and not m.group(1).lower().startswith(_INTERROGATIVES):
+            from memory.conflicts import _VERB_PLURIEL
+
+            verbe_raw = (m.group(2) or "").strip()
+            set_name = _sing_verbe(verbe_raw)
+            if set_name in frozenset(_VERB_PLURIEL.values()):
+                element = _strip_deduce_noise(m.group(1))
+                if element and set_name:
+                    return "DEDUCE", _nulled(element=element, set_name=set_name)
 
     # Opérations d'ensembles / relations / paires (symbolique déterministe)
     m = _SET_OP_EQ_RE.match(msg.strip())
