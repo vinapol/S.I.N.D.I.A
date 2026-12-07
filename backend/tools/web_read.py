@@ -11,18 +11,31 @@ extrait les chaînes lisibles (ex. GitHub Pages).
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import random
 import re
+import socket
 from io import BytesIO
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from lxml import html as lhtml
 
 log = logging.getLogger("sindia.web_read")
+
+_BLOCKED_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "metadata",
+        "host.containers.internal",
+        "host.docker.internal",
+    }
+)
 
 # Navigateur courant, sans jeton « SINDIA/1.0 » (certains sites répondent 403).
 _DEFAULT_UA = (
@@ -284,6 +297,74 @@ def _transient_status(code: int) -> bool:
     return code == 429 or code >= 500
 
 
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Refuse loopback, privé, link-local, metadata et plages non routables."""
+    if (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+    ):
+        return True
+    # CGNAT (RFC 6598) — pas toujours couvert par is_private selon la version.
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network(
+        "100.64.0.0/10"
+    ):
+        return True
+    return False
+
+
+def _validate_url_target(url: str, *, resolve_dns: bool = True) -> str | None:
+    """None si l'URL est acceptable, sinon message d'erreur générique."""
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return "URL invalide (http/https requis)"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "hôte manquant"
+    if host in _BLOCKED_HOSTNAMES or host.endswith(".localhost"):
+        return "hôte non autorisé"
+    # IP littérale
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _is_blocked_ip(literal):
+            return "hôte non autorisé"
+        return None
+    if not resolve_dns:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return "hôte introuvable"
+    if not infos:
+        return "hôte introuvable"
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if _is_blocked_ip(ip):
+            return "hôte non autorisé"
+    return None
+
+
+def _ssrf_request_hook(resolve_dns: bool):
+    def _hook(request: httpx.Request) -> None:
+        err = _validate_url_target(str(request.url), resolve_dns=resolve_dns)
+        if err:
+            raise httpx.RequestError(err, request=request)
+
+    return _hook
+
+
 def _fetch(client: httpx.Client, url: str) -> httpx.Response:
     """GET avec nouvelles tentatives sur 429 / 5xx et erreurs réseau."""
     retries = _read_retries()
@@ -407,6 +488,11 @@ def read_page(
         return {"ok": False, "error": "URL invalide (http/https requis)", "url": url}
     if _BINARY_RE.search(url):
         return {"ok": False, "error": "document binaire non lu", "url": url}
+    # Transport mock (tests) : pas de DNS réel ; toujours refuser IP/host privés.
+    resolve_dns = transport is None
+    blocked = _validate_url_target(url, resolve_dns=resolve_dns)
+    if blocked:
+        return {"ok": False, "error": blocked, "url": url}
     cap = max_chars or _MAX_TEXT
 
     try:
@@ -415,6 +501,7 @@ def read_page(
             follow_redirects=True,
             timeout=15.0,
             headers={"User-Agent": _user_agent()},
+            event_hooks={"request": [_ssrf_request_hook(resolve_dns)]},
         ) as client:
             resp = _fetch(client, url)
             ctype = resp.headers.get("content-type", "")

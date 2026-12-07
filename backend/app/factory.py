@@ -12,6 +12,7 @@ from auth.middleware import AuthMiddleware
 def create_app() -> FastAPI:
     # Garde sécurité (identifiants d'exemple / bind hors loopback) — avant routes.
     from app.startup_guard import check_startup_security
+    from auth.config import ENABLE_API_DOCS
 
     check_startup_security()
 
@@ -23,6 +24,9 @@ def create_app() -> FastAPI:
         ),
         version="0.0.1",
         lifespan=lifespan,
+        docs_url="/docs" if ENABLE_API_DOCS else None,
+        redoc_url="/redoc" if ENABLE_API_DOCS else None,
+        openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
     )
     install_cors(app)
     app.add_middleware(AuthMiddleware)

@@ -66,6 +66,15 @@ def reset_bound_user(token: Token[str | None]) -> None:
     _BOUND_UID.reset(token)
 
 
+def bound_user_id() -> str | None:
+    """Identité posée par AuthMiddleware (ContextVar), ou None hors requête."""
+    uid = _BOUND_UID.get()
+    if uid is None:
+        return None
+    text = str(uid).strip()
+    return text or None
+
+
 def _state_user_id(request: Request) -> str | None:
     raw = request.scope.get("state")
     if isinstance(raw, dict):

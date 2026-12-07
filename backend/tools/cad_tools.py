@@ -44,7 +44,7 @@ def _write_meta(meta: dict[str, Any]) -> None:
     path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _save_mesh(mesh: Any, name: str, source: str) -> dict[str, Any]:
+def _save_mesh(mesh: Any, name: str, source: str, user_id: str = "") -> dict[str, Any]:
     mid = str(uuid.uuid4())
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in name.strip()) or "piece"
     stl_path = _meshes_dir() / f"{mid}.stl"
@@ -57,6 +57,9 @@ def _save_mesh(mesh: Any, name: str, source: str) -> dict[str, Any]:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "bytes": stl_path.stat().st_size,
     }
+    uid = (user_id or "").strip()
+    if uid:
+        meta["user_id"] = uid
     _write_meta(meta)
     return meta
 
@@ -72,6 +75,28 @@ def _contained_file(root: Path, candidate: Path) -> Path | None:
     if resolved.is_symlink():
         return None
     return resolved
+
+
+def _owner_ok(meta: dict[str, Any] | None, user_id: str) -> bool:
+    """True si la ressource appartient à l'appelant (legacy sans owner = OK)."""
+    uid = (user_id or "").strip()
+    if not uid or not meta:
+        return True
+    owner = str(meta.get("user_id") or "").strip()
+    if not owner:
+        return True
+    return owner == uid
+
+
+def _read_mesh_meta(root: Path, mid: str) -> dict[str, Any] | None:
+    path = _contained_file(root, root / f"{mid}.json")
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def cad_delete_mesh(
@@ -93,6 +118,12 @@ def cad_delete_mesh(
     if mid:
         if not _MESH_ID_RE.fullmatch(mid) or "/" in mid or "\\" in mid or ".." in mid:
             return {"ok": False, "error": "id de pièce invalide"}
+        meta = _read_mesh_meta(root, mid)
+        if meta is None:
+            parts = Path(os.path.expanduser("~")) / ".sindia" / "parts"
+            meta = _read_mesh_meta(parts, mid)
+        if not _owner_ok(meta, user_id):
+            return {"ok": False, "error": "accès refusé", "forbidden": True}
         meta_file = _contained_file(root, root / f"{mid}.json")
         stl = _contained_file(root, root / f"{mid}.stl")
     elif query:
@@ -110,6 +141,8 @@ def cad_delete_mesh(
                 continue
         if len(hits) == 1:
             _mf, meta = hits[0]
+            if not _owner_ok(meta, user_id):
+                return {"ok": False, "error": "accès refusé", "forbidden": True}
             mid = str(meta.get("id") or "")
             if not _MESH_ID_RE.fullmatch(mid):
                 return {"ok": False, "error": "id de pièce invalide"}
@@ -182,6 +215,8 @@ def cad_list_meshes(user_id: str = "") -> dict[str, Any]:
             except Exception:
                 return
         if not path.is_file():
+            return
+        if not _owner_ok(meta, user_id):
             return
         meta["path"] = str(path)
         meta["bytes"] = path.stat().st_size
@@ -325,7 +360,7 @@ def cad_make_box(
         if mesh is None:
             mesh = _box_trimesh(sx, sy, sz)
             source = "trimesh"
-        meta = _save_mesh(mesh, label, source)
+        meta = _save_mesh(mesh, label, source, user_id=user_id)
         reply = (
             f"Pièce CAD créée ({source}) : {meta['name']} — "
             f"{sx:g}×{sy:g}×{sz:g} mm → {meta['path']}"
@@ -364,7 +399,7 @@ def cad_make_bracket(
     label = (name or query or f"equerre_{int(w)}x{int(d)}x{int(h)}").strip()
     try:
         mesh = _l_bracket_trimesh(w, d, h, t)
-        meta = _save_mesh(mesh, label, "trimesh_bracket")
+        meta = _save_mesh(mesh, label, "trimesh_bracket", user_id=user_id)
         reply = (
             f"Équerre créée : {meta['name']} — "
             f"{w:g}×{d:g}×{h:g} mm (ép. {t:g}) → {meta['path']}"

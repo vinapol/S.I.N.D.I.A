@@ -14,7 +14,7 @@ from input.models import get_llm_client
 from input.ollama_chat import ollama_chat
 from input.parse_guard import correct_intent, fast_path
 from input.parse_prompt import SYSTEM_PROMPT
-from core.identity import DEFAULT_USER_ID
+from core.identity import DEFAULT_USER_ID, prompt_safe_user_id
 
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
@@ -172,6 +172,8 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
     par pattern (fast_path) ne passent JAMAIS par le LLM — la latence ne
     dépend plus de l'inférence locale. Filtre muet → LLM comme avant.
     """
+    # Identité jeton / validée — jamais de raw client dans les prompts système.
+    user_id = prompt_safe_user_id(user_id)
     fp = fast_path(message)
     if fp is not None:
         intent, payload = fp

@@ -8,7 +8,7 @@ from typing import Any
 
 from input.ollama_chat import ollama_chat
 from input.persona import CHITCHAT_PROMPT
-from core.identity import DEFAULT_USER_ID
+from core.identity import DEFAULT_USER_ID, prompt_safe_user_id
 from memory.trust import (
     is_external_source,
     is_trusted_graph_fact,
@@ -140,17 +140,18 @@ def _build_messages(
     memory_facts: list[dict[str, Any]] | None,
 ) -> list[dict[str, str]]:
     social = _is_social(message)
+    safe_uid = prompt_safe_user_id(user_id)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": CHITCHAT_PROMPT},
         {"role": "system", "content": _TRANSLATOR_RULES.strip()},
         {
             "role": "system",
-            "content": f"Interlocuteur: user_id={user_id}",
+            "content": f"Interlocuteur: user_id={safe_uid}",
         },
     ]
 
     graphish, grounded_sql, untrusted = partition_memory_facts(
-        user_id, memory_facts
+        safe_uid, memory_facts
     )
     if not social:
         graph_lines: list[str] = []
@@ -214,7 +215,7 @@ def _build_messages(
         try:
             from world.briefing import consume_pending_for_chat
 
-            briefing = consume_pending_for_chat(user_id)
+            briefing = consume_pending_for_chat(safe_uid)
             if briefing:
                 messages.append(
                     {
@@ -286,6 +287,7 @@ def chitchat(
     history: list[dict[str, Any]] | None = None,
     memory_facts: list[dict[str, Any]] | None = None,
 ) -> dict:
+    user_id = prompt_safe_user_id(user_id)
     graphish, grounded_sql, untrusted = partition_memory_facts(
         user_id, memory_facts
     )

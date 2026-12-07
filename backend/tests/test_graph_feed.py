@@ -119,7 +119,7 @@ def test_feed_mail_denies_gmail_generic(monkeypatch):
         [
             {
                 "guess": "utile",
-                "from_addr": "Techer Pierre <techerpierre.pro@gmail.com>",
+                "from_addr": "Techer Pierre <pierre.techer@example.com>",
                 "subject": "LA FACTURE !!!",
             }
         ],
