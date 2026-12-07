@@ -18,7 +18,7 @@ from typing import Any
 from db import get_connection
 from memory.conflicts import confiance_de_source
 
-ACTIVE = os.getenv("HITL_AUTO_ACCEPT", "1") not in ("", "0", "false", "False")
+ACTIVE = os.getenv("HITL_AUTO_ACCEPT", "0") not in ("", "0", "false", "False")
 MIN_SUPPORT = int(os.getenv("HITL_AUTO_MIN_SUPPORT", "3"))
 MIN_SOURCE = float(os.getenv("HITL_AUTO_MIN_SOURCE", "0.85"))
 CAUSAL_MIN_OCC = int(os.getenv("HITL_AUTO_CAUSAL_MIN_OCC", "5"))
