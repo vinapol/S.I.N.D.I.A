@@ -37,6 +37,11 @@ AUTO_SAFE_TOOLS = frozenset(
     }
 )
 
+# Liste fermée des outils qu'un déclencheur peut enregistrer / activer.
+# Pas d'ide_*, pas de run_python, pas d'outils à effet de bord.
+TRIGGERABLE_TOOLS = frozenset(AUTO_SAFE_TOOLS)
+_FORBIDDEN_TRIGGER_TOOLS = frozenset({"run_python"})
+
 # Outils à effet (écriture/envoi) : seulement suggérés, jamais auto.
 # mail_send, agenda_create, create_file, save_document_text, fill_relations…
 
@@ -93,6 +98,8 @@ def deduce_tools(
     for condition, tool_name in triggers:
         if tool_name in out:
             continue
+        if not is_triggerable_tool(tool_name):
+            continue
         if condition in tokens:
             out.append(tool_name)
             continue
@@ -106,18 +113,44 @@ def deduce_tools(
     return out
 
 
-def is_auto_safe_tool(tool_name: str) -> bool:
-    """True si tool natif safe ou MCP lecture indexé (`mcp.<server>.<tool>`)."""
-    if tool_name in AUTO_SAFE_TOOLS:
+def is_triggerable_tool(tool_name: str) -> bool:
+    """True si un déclencheur peut cibler cet outil (liste fermée)."""
+    name = (tool_name or "").strip()
+    if not name:
+        return False
+    if name in _FORBIDDEN_TRIGGER_TOOLS or name.startswith("ide_"):
+        return False
+    if name in TRIGGERABLE_TOOLS:
         return True
-    if tool_name.startswith("mcp."):
+    if name.startswith("mcp."):
         try:
             from world.mcp_catalog import is_mcp_read_safe
 
-            return is_mcp_read_safe(tool_name)
+            return is_mcp_read_safe(name)
         except Exception:
             return False
     return False
+
+
+def refuse_non_triggerable_tool(tool_name: str) -> dict | None:
+    """None si autorisé ; sinon payload d'erreur pour assert_tool_trigger."""
+    if is_triggerable_tool(tool_name):
+        return None
+    label = (tool_name or "").strip() or "?"
+    return {
+        "ok": False,
+        "error": (
+            f"outil non déclenchable: {label!r} — "
+            "liste fermée (lecture seule ; pas ide_* ni run_python)"
+        ),
+        "code": "tool_trigger_forbidden",
+        "tool_name": label,
+    }
+
+
+def is_auto_safe_tool(tool_name: str) -> bool:
+    """True si tool natif safe ou MCP lecture indexé (`mcp.<server>.<tool>`)."""
+    return is_triggerable_tool(tool_name)
 
 
 def auto_args_for(tool_name: str, message: str) -> dict | None:

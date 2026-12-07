@@ -203,13 +203,17 @@ env: ## Crée backend/.env depuis .env.example si absent (secrets aléatoires ; 
 		_auth=$$(openssl rand -hex 16); \
 		_redis=$$(openssl rand -hex 16); \
 		_qdrant=$$(openssl rand -hex 24); \
+		_pg=$$(openssl rand -hex 16); \
+		_neo=$$(openssl rand -hex 16); \
 		sed -i \
 			-e "s/^AUTH_BOOTSTRAP_PASSWORD=.*/AUTH_BOOTSTRAP_PASSWORD=$$_auth/" \
+			-e "s/^NEO4J_PASSWORD=.*/NEO4J_PASSWORD=$$_neo/" \
+			-e "s|^DATABASE_URL=.*|DATABASE_URL=postgresql://sindia:$$_pg@127.0.0.1:5433/sindia|" \
 			-e "s|^REDIS_URL=.*|REDIS_URL=redis://:$$_redis@127.0.0.1:6380/0|" \
 			"$(ENV_FILE)"; \
-		printf '\n# Secrets générés par make env (ne pas committer)\nREDIS_PASSWORD=%s\nQDRANT_API_KEY=%s\n' \
-			"$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
-		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
+		printf '\n# Secrets générés par make env (ne pas committer)\nPOSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\nQDRANT_API_KEY=%s\n' \
+			"$$_pg" "$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
+		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, POSTGRES_PASSWORD, NEO4J_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
 	fi
 
 reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique schema.sql)

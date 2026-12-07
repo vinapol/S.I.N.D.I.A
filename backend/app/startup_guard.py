@@ -1,8 +1,8 @@
 """Garde au démarrage : identifiants d'exemple + exposition hors loopback.
 
-Refuse le démarrage si l'API écoute hors loopback sans auth correcte.
-Les mots de passe d'infra par défaut (Postgres/Neo4j « sindia ») ne font
-qu'émettre un avertissement — volumes/.env existants restent utilisables.
+Hors loopback : refuse auth off, bootstrap d'exemple, et mots de passe
+Postgres / Neo4j / Redis par défaut ou vides (sauf SINDIA_ALLOW_INSECURE=1).
+En loopback : avertissements seulement. Volumes/.env existants inchangés.
 """
 
 from __future__ import annotations
@@ -61,27 +61,74 @@ def _password_from_database_url(url: str | None) -> str | None:
     return unquote(parsed.password)
 
 
+def _password_from_redis_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return None
+    if parsed.password is None:
+        return None
+    return unquote(parsed.password)
+
+
 def detect_default_credentials() -> dict[str, bool]:
     """Repère les secrets d'exemple / défauts locaux connus."""
     bootstrap = (os.getenv("AUTH_BOOTSTRAP_PASSWORD") or "").strip()
     neo4j = (os.getenv("NEO4J_PASSWORD") or "").strip()
     postgres_env = (os.getenv("POSTGRES_PASSWORD") or "").strip()
-    db_url_pw = _password_from_database_url(os.getenv("DATABASE_URL"))
+    db_url = os.getenv("DATABASE_URL")
+    db_url_pw = _password_from_database_url(db_url)
+    redis_env = (os.getenv("REDIS_PASSWORD") or "").strip()
+    redis_url_pw = _password_from_redis_url(os.getenv("REDIS_URL"))
 
     postgres_default = False
-    if postgres_env == DEFAULT_DB_PASSWORD:
-        postgres_default = True
-    if db_url_pw == DEFAULT_DB_PASSWORD:
-        postgres_default = True
-    # DATABASE_URL classique de .env.example sans POSTGRES_PASSWORD explicite
-    if not postgres_env and db_url_pw is None and os.getenv("DATABASE_URL"):
-        # URL sans mot de passe ≠ défaut ; ne pas alarmer
-        pass
+    postgres_empty = False
+    db_configured = bool((db_url or "").strip() or postgres_env)
+    if db_configured:
+        effective_pg = postgres_env or (db_url_pw if db_url_pw is not None else "")
+        if effective_pg == DEFAULT_DB_PASSWORD:
+            postgres_default = True
+        if effective_pg == "":
+            postgres_empty = True
+
+    neo4j_configured = bool(
+        (os.getenv("NEO4J_URI") or "").strip()
+        or (os.getenv("NEO4J_PASSWORD") is not None and "NEO4J_PASSWORD" in os.environ)
+        or neo4j
+    )
+    # Si Neo4j est configuré via URI ou password env : évaluer la faiblesse
+    neo4j_default = False
+    neo4j_empty = False
+    if neo4j_configured or "NEO4J_PASSWORD" in os.environ or "NEO4J_URI" in os.environ:
+        if neo4j == DEFAULT_NEO4J_PASSWORD:
+            neo4j_default = True
+        if neo4j == "":
+            neo4j_empty = True
+    elif neo4j == DEFAULT_NEO4J_PASSWORD:
+        neo4j_default = True
+
+    redis_configured = bool(
+        (os.getenv("REDIS_URL") or "").strip()
+        or "REDIS_PASSWORD" in os.environ
+    )
+    redis_empty = False
+    if redis_configured or "REDIS_URL" in os.environ or "REDIS_PASSWORD" in os.environ:
+        effective_redis = redis_env or (redis_url_pw if redis_url_pw is not None else "")
+        # Mot de passe Redis « défaut » = vide (auth off)
+        redis_empty = effective_redis == ""
 
     return {
         "bootstrap_sample": bootstrap == SAMPLE_BOOTSTRAP_PASSWORD,
         "postgres_default": postgres_default,
-        "neo4j_default": neo4j == DEFAULT_NEO4J_PASSWORD,
+        "postgres_empty": postgres_empty,
+        "neo4j_default": neo4j_default,
+        "neo4j_empty": neo4j_empty,
+        "redis_empty": redis_empty,
+        "postgres_weak": postgres_default or postgres_empty,
+        "neo4j_weak": neo4j_default or neo4j_empty,
+        "redis_weak": redis_empty,
     }
 
 
@@ -129,23 +176,42 @@ def check_startup_security(*, host: str | None = None) -> list[str]:
         _warn(msg)
         warnings.append(msg)
 
-    if flags["postgres_default"]:
-        msg = (
-            "mot de passe Postgres par défaut (« sindia ») détecté — "
-            "acceptable en local loopback ; changer POSTGRES_PASSWORD / "
-            "DATABASE_URL pour toute exposition réseau."
+    # Postgres / Neo4j / Redis : refuse hors loopback, avertit en loopback
+    infra_issues: list[tuple[str, str]] = []
+    if flags["postgres_weak"]:
+        why = "par défaut (« sindia »)" if flags["postgres_default"] else "vide"
+        infra_issues.append(
+            (
+                "Postgres",
+                f"mot de passe Postgres {why} — changer POSTGRES_PASSWORD / DATABASE_URL",
+            )
         )
-        _warn(msg)
-        warnings.append(msg)
+    if flags["neo4j_weak"]:
+        why = "par défaut (« sindia »)" if flags["neo4j_default"] else "vide"
+        infra_issues.append(
+            (
+                "Neo4j",
+                f"mot de passe Neo4j {why} — aligner NEO4J_PASSWORD",
+            )
+        )
+    if flags["redis_weak"]:
+        infra_issues.append(
+            (
+                "Redis",
+                "mot de passe Redis vide — poser REDIS_PASSWORD (et REDIS_URL)",
+            )
+        )
 
-    if flags["neo4j_default"]:
-        msg = (
-            "mot de passe Neo4j par défaut (« sindia ») détecté — "
-            "acceptable en local loopback ; aligner NEO4J_PASSWORD "
-            "avant exposition réseau."
-        )
-        _warn(msg)
-        warnings.append(msg)
+    for _label, msg in infra_issues:
+        if not loopback and not allow_insecure:
+            _refuse(
+                f"{msg} alors que l'API écoute sur {bind or '?'}. "
+                "Changer le secret, revenir à 127.0.0.1, ou "
+                "SINDIA_ALLOW_INSECURE=1 (réseau de confiance uniquement)."
+            )
+        full = f"{msg} — acceptable en local loopback seulement."
+        _warn(full)
+        warnings.append(full)
 
     if not loopback and allow_insecure:
         msg = (

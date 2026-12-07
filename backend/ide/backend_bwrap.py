@@ -4,11 +4,13 @@ Limitations documentées (v1) :
 - Pas d'install paquet, pas de processus longs (timeout court).
 - Isolation partielle (namespaces) ; moins forte que podman.
 - Exécution host binaries visibles via bind /usr /bin (read-only).
+- Limites via prlimit + --new-session + stdin fermé.
 """
 
 from __future__ import annotations
 
 import os
+import resource
 import shutil
 import subprocess
 import time
@@ -19,6 +21,25 @@ from ide.backend_base import ExecBackend
 from ide.paths import PathError, ensure_workspace_dir, resolve_in_workspace
 from ide.quota import quota_snapshot
 from ide.types import error_result, make_result
+
+
+def _preexec_limits() -> None:
+    """Applique AS / NPROC / CPU avant exec (prlimit équivalent process-local)."""
+    mem_bytes = max(64, int(config.IDE_MEMORY_MB)) * 1024 * 1024
+    nproc = max(16, int(config.IDE_PIDS))
+    cpu_s = max(1, int(float(config.IDE_EXEC_TIMEOUT_S)))
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
+    except (ValueError, OSError):
+        pass
 
 
 class BwrapBackend(ExecBackend):
@@ -40,6 +61,11 @@ class BwrapBackend(ExecBackend):
                 return error_result("bwrap introuvable", duration_ms=_ms(t0))
             if not argv:
                 return error_result("argv vide", duration_ms=_ms(t0))
+            if stdin is not None:
+                return error_result(
+                    "stdin non supporté sous bwrap (stdin fermé)",
+                    duration_ms=_ms(t0),
+                )
             ws = ensure_workspace_dir(slug)
             try:
                 work = resolve_in_workspace(slug, cwd or ".", must_exist=True)
@@ -48,15 +74,18 @@ class BwrapBackend(ExecBackend):
             if not work.is_dir():
                 return error_result("cwd n'est pas un répertoire", duration_ms=_ms(t0))
 
-            # Profil réduit : unshare-all, die-with-parent, binds RO hors /ws
+            # Profil réduit : unshare-all, die-with-parent, new-session, binds RO hors /ws
             cmd = [
                 "bwrap",
                 "--unshare-all",
                 "--die-with-parent",
+                "--new-session",
                 "--proc",
                 "/proc",
                 "--dev",
                 "/dev",
+                "--size",
+                str(64 * 1024 * 1024),
                 "--tmpfs",
                 "/tmp",
                 "--ro-bind",
@@ -96,19 +125,22 @@ class BwrapBackend(ExecBackend):
                     cmd.extend(["--setenv", str(k), str(v)])
             cmd.extend(["--", *[str(a) for a in argv]])
 
-            timeout = (
+            requested = (
                 float(timeout_s)
                 if timeout_s is not None
                 else float(config.IDE_EXEC_TIMEOUT_S)
             )
+            timeout = min(max(1.0, requested), float(config.IDE_EXEC_TIMEOUT_S))
             try:
                 proc = subprocess.run(
                     cmd,
-                    input=stdin,
                     capture_output=True,
                     text=True,
                     timeout=timeout,
                     check=False,
+                    stdin=subprocess.DEVNULL,
+                    preexec_fn=_preexec_limits,
+                    start_new_session=True,
                 )
             except subprocess.TimeoutExpired as exc:
                 return make_result(

@@ -6,12 +6,17 @@ Anti-symlink-escape ; ``user_id`` requis (ContextVar ou argument explicite).
 from __future__ import annotations
 
 import contextvars
+import errno
 import os
 import re
 import stat
 from pathlib import Path
 
 from ide import config
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -215,3 +220,206 @@ def safe_relpath(slug: str, abs_path: Path, user_id: str | None = None) -> str:
         return str(abs_path.resolve().relative_to(ws))
     except ValueError as exc:
         raise PathError("hors workspace") from exc
+
+
+def _path_parts(rel: str) -> list[str]:
+    raw = (rel or "").strip() or "."
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        raise PathError("chemin absolu refusé")
+    parts: list[str] = []
+    for part in candidate.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                raise PathError("échappement .. hors workspace")
+            parts.pop()
+            continue
+        if "/" in part or "\x00" in part:
+            raise PathError("segment de chemin invalide")
+        parts.append(part)
+    return parts
+
+
+def _raise_symlink(exc: OSError, part: str) -> None:
+    if getattr(exc, "errno", None) in (errno.ELOOP, errno.EPERM):
+        raise PathError(f"symlink refusé: {part}") from exc
+    raise PathError(f"ouverture refusée: {part}: {exc}") from exc
+
+
+def open_regular_in_workspace(
+    slug: str,
+    rel: str,
+    *,
+    write: bool = False,
+    create: bool = False,
+    create_parents: bool = False,
+    mode: int = 0o644,
+    user_id: str | None = None,
+) -> tuple[int, os.stat_result]:
+    """Ouvre un fichier régulier sous le workspace via openat + O_NOFOLLOW.
+
+    Chaque segment est ouvert sans suivre de lien ; ``fstat`` exige un
+    fichier régulier pour le dernier composant. L'appelant ferme le fd.
+    """
+    ws = workspace_dir(slug, user_id=user_id)
+    if not ws.exists():
+        raise PathError(f"workspace absent: {slug}")
+    ws_real = ws.resolve()
+    parts = _path_parts(rel)
+    if not parts:
+        raise PathError("cible n'est pas un fichier régulier")
+
+    try:
+        root_fd = os.open(
+            str(ws_real),
+            os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC,
+        )
+    except OSError as exc:
+        _raise_symlink(exc, str(ws_real))
+
+    dir_fds = [root_fd]
+    file_fd = -1
+    try:
+        parent_fd = root_fd
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            if not last:
+                try:
+                    fd = os.open(
+                        part,
+                        os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC,
+                        dir_fd=parent_fd,
+                    )
+                except FileNotFoundError:
+                    if not (write and create and create_parents):
+                        raise PathError(f"chemin introuvable: {part}") from None
+                    try:
+                        os.mkdir(part, 0o755, dir_fd=parent_fd)
+                    except FileExistsError:
+                        pass
+                    except OSError as exc:
+                        _raise_symlink(exc, part)
+                    try:
+                        fd = os.open(
+                            part,
+                            os.O_RDONLY | _DIRECTORY | _NOFOLLOW | _CLOEXEC,
+                            dir_fd=parent_fd,
+                        )
+                    except OSError as exc:
+                        _raise_symlink(exc, part)
+                except OSError as exc:
+                    _raise_symlink(exc, part)
+                st = os.fstat(fd)
+                if not stat.S_ISDIR(st.st_mode):
+                    os.close(fd)
+                    raise PathError(f"composant non-répertoire: {part}")
+                dir_fds.append(fd)
+                parent_fd = fd
+                continue
+
+            flags = _NOFOLLOW | _CLOEXEC
+            if write:
+                flags |= os.O_WRONLY
+                if create:
+                    flags |= os.O_CREAT | os.O_TRUNC
+            else:
+                flags |= os.O_RDONLY
+            try:
+                file_fd = os.open(part, flags, mode, dir_fd=parent_fd)
+            except OSError as exc:
+                _raise_symlink(exc, part)
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise PathError("cible n'est pas un fichier régulier")
+            owned = file_fd
+            file_fd = -1
+            return owned, st
+        raise PathError("cible n'est pas un fichier régulier")
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        for fd in reversed(dir_fds):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def read_regular_bytes(
+    slug: str,
+    rel: str,
+    *,
+    max_bytes: int | None = None,
+    user_id: str | None = None,
+) -> tuple[bytes, int]:
+    """Lit un fichier régulier sans suivre de lien. Retourne ``(data, size)``."""
+    fd, st = open_regular_in_workspace(slug, rel, write=False, user_id=user_id)
+    try:
+        size = int(st.st_size)
+        if max_bytes is None:
+            data = os.read(fd, size + 1 if size >= 0 else 65536)
+            # Si st_size sous-estime (fichier en croissance), lire le reste.
+            chunks = [data]
+            while True:
+                more = os.read(fd, 65536)
+                if not more:
+                    break
+                chunks.append(more)
+            data = b"".join(chunks)
+        else:
+            limit = max(0, int(max_bytes))
+            data = os.read(fd, limit + 1)
+            if len(data) > limit:
+                data = data[:limit]
+        return data, size
+    finally:
+        os.close(fd)
+
+
+def write_regular_bytes(
+    slug: str,
+    rel: str,
+    data: bytes,
+    *,
+    create_parents: bool = True,
+    user_id: str | None = None,
+) -> int:
+    """Écrit un fichier régulier sans suivre de lien. Retourne la taille écrite."""
+    fd, _st = open_regular_in_workspace(
+        slug,
+        rel,
+        write=True,
+        create=True,
+        create_parents=create_parents,
+        user_id=user_id,
+    )
+    try:
+        view = memoryview(data)
+        written = 0
+        while written < len(data):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise PathError("écriture interrompue")
+            written += n
+        return written
+    finally:
+        os.close(fd)
+
+
+def existing_regular_size(
+    slug: str,
+    rel: str,
+    *,
+    user_id: str | None = None,
+) -> int:
+    """Taille d'un fichier régulier existant, ou 0 s'il est absent / refusé."""
+    try:
+        fd, st = open_regular_in_workspace(slug, rel, write=False, user_id=user_id)
+    except PathError:
+        return 0
+    try:
+        return int(st.st_size)
+    finally:
+        os.close(fd)
