@@ -504,10 +504,15 @@ def add_negative(user_id: str, kind: str, left_el: str, right_el: str) -> dict:
 
 
 def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
+    from core.tool_triggers import refuse_non_triggerable_tool
+
     condition = norm_symbol(condition)
     tool_name = (tool_name or "").strip()
     if not condition or not tool_name:
         return {"ok": False, "error": "condition et tool_name requis"}
+    blocked = refuse_non_triggerable_tool(tool_name)
+    if blocked:
+        return blocked
     try:
         _assurer_contraintes()
         run(

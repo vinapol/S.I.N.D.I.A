@@ -19,6 +19,7 @@ def _run(cmd: list[str], *, timeout: float = 15.0) -> tuple[bool, str, str]:
             text=True,
             timeout=timeout,
             check=False,
+            stdin=subprocess.DEVNULL,
         )
         ok = proc.returncode == 0
         return ok, (proc.stdout or ""), (proc.stderr or "").strip()[:500]
@@ -31,7 +32,10 @@ def _run(cmd: list[str], *, timeout: float = 15.0) -> tuple[bool, str, str]:
 
 
 def probe_podman(*, image: str | None = None) -> dict[str, Any]:
-    """Vérifie podman + run --network none + cgroup v2 (info)."""
+    """Vérifie podman + run --network none + cgroup v2 (info).
+
+    Ne tombe jamais en repli sur alpine : l'image configurée doit exister.
+    """
     out: dict[str, Any] = {
         "backend": "podman",
         "available": False,
@@ -60,36 +64,35 @@ def probe_podman(*, image: str | None = None) -> dict[str, Any]:
     else:
         out["detail"] = info_err or "podman info échoué"
 
-    img = (image or config.IDE_IMAGE or "alpine").strip()
-    candidates = [img]
-    if img != "alpine":
-        candidates.append("alpine")
-    image_ok = False
-    last_detail = ""
-    for candidate in candidates:
-        ok_run, _stdout, detail = _run(
-            [
-                "podman",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                candidate,
-                "true",
-            ],
-            timeout=60.0,
-        )
-        last_detail = detail
-        if ok_run:
-            image_ok = True
-            out["probed_image"] = candidate
-            break
-    out["image_ok"] = image_ok
-    out["available"] = bool(image_ok)
-    if not image_ok and not out["detail"]:
-        out["detail"] = last_detail or "podman run probe échoué"
-    elif image_ok and not out["cgroup_v2"]:
-        out["detail"] = out["detail"] or "cgroup v2 non détecté (warn)"
+    img = (image or config.IDE_IMAGE or "sindia-ide-base").strip() or "sindia-ide-base"
+    out["probed_image"] = img
+    ok_run, _stdout, detail = _run(
+        [
+            "podman",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            img,
+            "true",
+        ],
+        timeout=60.0,
+    )
+    if ok_run:
+        out["image_ok"] = True
+        out["available"] = True
+        if not out["cgroup_v2"]:
+            out["detail"] = out["detail"] or "cgroup v2 non détecté (warn)"
+        return out
+
+    out["image_ok"] = False
+    out["image_missing"] = img
+    out["available"] = False
+    missing_msg = f"image manquante ou inutilisable: {img}"
+    if not out["detail"]:
+        out["detail"] = detail or missing_msg
+    else:
+        out["detail"] = f"{out['detail']}; {detail or missing_msg}"
     return out
 
 
@@ -107,6 +110,7 @@ def probe_bwrap() -> dict[str, Any]:
             "bwrap",
             "--unshare-all",
             "--die-with-parent",
+            "--new-session",
             "--",
             "/bin/true",
         ],

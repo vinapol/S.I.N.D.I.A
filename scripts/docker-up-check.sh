@@ -8,6 +8,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+echo "== 0. Bind addr =="
+BIND_ADDR="${SINDIA_BIND_ADDR:-127.0.0.1}"
+case "${BIND_ADDR}" in
+  ""|127.0.0.1|localhost|::1)
+    echo "OK  SINDIA_BIND_ADDR=${BIND_ADDR:-127.0.0.1} (loopback)"
+    ;;
+  *)
+    echo "ATTENTION : SINDIA_BIND_ADDR=${BIND_ADDR} expose les ports hors loopback."
+    echo "  Exige AUTH_ENABLED=1 + secrets non triviaux (ou SINDIA_ALLOW_INSECURE=1)."
+    echo "  Si .env existant : faire tourner Postgres/Neo4j/Redis/bootstrap passwords."
+    if [[ "${SINDIA_ALLOW_INSECURE:-0}" != "1" && "${SINDIA_ALLOW_INSECURE:-0}" != "true" ]]; then
+      # La garde Python (startup_guard) refusera aussi au démarrage API.
+      echo "  (docker-up-check continue ; l'API refusera les secrets faibles)"
+    fi
+    ;;
+esac
+
 if [[ -z "${ENGINE:-}" ]]; then
   if command -v docker >/dev/null 2>&1; then
     ENGINE=docker
