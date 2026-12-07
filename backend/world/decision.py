@@ -598,8 +598,9 @@ def apply_planning_priority(
 ) -> list[dict[str, Any]]:
     """Multiplie score / E[U] par ``planning_priority`` quand des stats existent.
 
-    Sans données d'expérience, le classement E[U] reste intact (facteur neutre).
-    Avec des échecs / refus, le score Wilson×β baisse et le coup est dépriorisé.
+    Sans refus humains, le classement E[U] reste intact (facteur neutre).
+    Avec des refus (demi-vie ``PLANNING_DECAY_DAYS``), le score de préférence
+    baisse et le coup est dépriorisé — plancher 0,25 (P6b).
     """
     from world.action_stats import planning_priority
 
@@ -622,6 +623,7 @@ def apply_planning_priority(
             "model": pri.get("model"),
             "execution": pri.get("execution"),
             "preference": pri.get("preference"),
+            "decay_days": pri.get("decay_days"),
         }
         if pri.get("has_data"):
             # Plancher anti-disparition : injection indirecte ne doit pas

@@ -66,6 +66,29 @@ def reset_bound_user(token: Token[str | None]) -> None:
     _BOUND_UID.reset(token)
 
 
+def peek_bound_user() -> str | None:
+    """Uid lié par le middleware (jeton), ou ``None`` hors requête authentifiée."""
+    uid = _BOUND_UID.get()
+    if uid is None:
+        return None
+    text = str(uid).strip()
+    return text or None
+
+
+def resolve_user_id(user_id: str | None = None) -> str:
+    """Identité effective : jeton lié d'abord, sinon argument non vide.
+
+    Refuse un uid vide — pas de seau partagé ``\"default\"``.
+    """
+    bound = peek_bound_user()
+    if bound:
+        return bound
+    text = (user_id or "").strip()
+    if not text:
+        raise ValueError("user_id requis")
+    return text
+
+
 def _state_user_id(request: Request) -> str | None:
     raw = request.scope.get("state")
     if isinstance(raw, dict):

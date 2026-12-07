@@ -97,9 +97,28 @@ def sequence_from_dicts(
     rows: Iterable[dict[str, Any]],
     *,
     combine: CombineMode = "min",
+    action: str | None = None,
+    stats: dict | None = None,
+    execution: dict | None = None,
+    effect: str = "add",
 ) -> AtomSequence:
-    """Reconstruit une séquence depuis des dicts style ``atom_dict`` / HITL."""
+    """Reconstruit une séquence depuis des dicts style ``atom_dict`` / HITL.
+
+    La ``confidence`` fournie par le client est ignorée ; elle est recalculée
+    côté serveur (``action_stats`` / prior du modèle d'action) quand ``action``
+    est fourni. La confiance jointe reste le ``min`` (ou ``product``) des
+    confiances d'atomes serveur.
+    """
     from world.monde_hitl import atom_from_dict
 
-    atoms = tuple(atom_from_dict(dict(row)) for row in rows)
+    atoms = tuple(
+        atom_from_dict(
+            dict(row),
+            action=action,
+            stats=stats,
+            execution=execution,
+            effect=effect,
+        )
+        for row in rows
+    )
     return make_sequence(atoms, combine=combine)
