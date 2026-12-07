@@ -151,7 +151,13 @@ def learn_recipe(
 
 
 def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
-    """Backfill des recettes accepted → COMPOSE (lecture SQL directe)."""
+    """Backfill des recettes accepted → COMPOSE (lecture SQL directe).
+
+    ``glue_code`` et ``hypothesis`` (texte LLM) ne sont **jamais** recopiés
+    vers Neo4j — seuls les tags syntaxiques des snippets A/B alimentent la
+    règle. Voir ``scripts/purge_code_compose_recipes`` pour nettoyer d'anciennes
+    synchros (labels ``ComposeUnion`` / ``Symbole`` / rel ``IMPLIES``).
+    """
     seed = seed_syntax_alphabet(user_id, langages=("python", "typescript"))
     from exploration.snippet_store import list_snippets
     from db import get_connection
@@ -163,7 +169,7 @@ def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
             rows = conn.execute(
                 """
                 SELECT id::text AS id, snippet_a::text AS snippet_a,
-                       snippet_b::text AS snippet_b, glue_code, hypothesis,
+                       snippet_b::text AS snippet_b,
                        langage, occurrences
                 FROM code_compose_recipes
                 WHERE user_id = %s AND statut = 'accepted'
@@ -176,17 +182,23 @@ def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
             conn.close()
         for r in rows or []:
             if isinstance(r, dict):
-                recipes.append(r)
+                recipes.append(
+                    {
+                        "id": r.get("id"),
+                        "snippet_a": r.get("snippet_a"),
+                        "snippet_b": r.get("snippet_b"),
+                        "langage": r.get("langage"),
+                        "occurrences": r.get("occurrences"),
+                    }
+                )
             else:
                 recipes.append(
                     {
                         "id": r[0],
                         "snippet_a": r[1],
                         "snippet_b": r[2],
-                        "glue_code": r[3],
-                        "hypothesis": r[4],
-                        "langage": r[5],
-                        "occurrences": r[6],
+                        "langage": r[3],
+                        "occurrences": r[4],
                     }
                 )
     except Exception as e:
@@ -209,13 +221,14 @@ def sync_recipes_to_graph(user_id: str, *, limit: int = 200) -> dict[str, Any]:
     for r in recipes:
         a = by_id.get(str(r.get("snippet_a") or ""))
         b = by_id.get(str(r.get("snippet_b") or ""))
+        # Pas de glue_code / hypothesis → Neo4j (injection indirecte LLM).
         out = learn_recipe(
             user_id,
             ok=True,
             code_a=(a or {}).get("code") or "",
             code_b=(b or {}).get("code") or "",
-            glue=r.get("glue_code") or "",
-            hypothesis=r.get("hypothesis") or "",
+            glue="",
+            hypothesis="",
             langage=r.get("langage") or "python",
             recipe_id=str(r.get("id") or "") or None,
             occurrences=int(r.get("occurrences") or 1),
