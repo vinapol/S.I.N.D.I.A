@@ -13,7 +13,11 @@
 # - Restart policy reco : backend-watch en session longue / nuit / L2.
 # - watchfiles requis pour que --reload-exclude soit effectif (sinon StatReload).
 
-COMPOSE ?= docker compose
+# Moteur conteneurs : docker en priorité ; podman seulement si docker absent
+# ou via surcharge explicite (ENGINE=podman / COMPOSE="podman compose").
+# Pas de migration de volumes : la stack de données reste sur Docker.
+ENGINE  ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
+COMPOSE ?= $(ENGINE) compose
 BACKEND  := backend
 FRONTEND := frontend
 MOBILE   := mobile
@@ -66,7 +70,7 @@ define SINDIA_LAN_WARN
 endef
 
 .PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
-	env env-diff reset-db shell-postgres health pull ide-image ide-image-check
+	env env-diff reset-db shell-postgres health pull stack-status ide-image ide-image-check
 
 # Image IDE locale (Podman rootless) — aucun push registre
 IDE_IMAGE_VERSION ?= 0.1.0
@@ -227,9 +231,12 @@ reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique sche
 	@echo "Suppression du volume Postgres SINDIA…"
 	$(COMPOSE) stop postgres
 	$(COMPOSE) rm -f postgres
-	@docker volume ls -q | grep -E 'sindia.*postgres' | xargs -r docker volume rm
+	@$(ENGINE) volume ls -q | grep -E 'sindia.*postgres' | xargs -r $(ENGINE) volume rm
 	$(COMPOSE) up -d postgres
 	@echo "→ Postgres recréé ; schema.sql ré-appliqué au premier init"
+
+stack-status: ## Diagnostic moteur ($(ENGINE)) + compose + ports + /health
+	@ENGINE=$(ENGINE) COMPOSE="$(COMPOSE)" ./scripts/stack-status.sh
 
 shell-postgres: ## psql dans Postgres SINDIA
 	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
