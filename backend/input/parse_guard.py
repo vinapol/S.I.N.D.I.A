@@ -2298,6 +2298,17 @@ def fast_path(message: str) -> tuple[str, dict] | None:
     ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
         return "PROSPECT", _nulled(content=msg, text=msg, query=None)
 
+    # Lucidité — faiblesses / limites (2e personne seulement ; pas « mes … »)
+    if re.search(
+        r"(?i)\b(?:"
+        r"(?:quelles?|quels)\s+(?:sont\s+)?(?:tes|vos)\s+"
+        r"(?:faiblesses|limites|points?\s+faibles|d[eé]fauts)"
+        r"|(?:tes|vos)\s+(?:faiblesses|limites|points?\s+faibles|d[eé]fauts)"
+        r")\b",
+        msg,
+    ):
+        return "SELF_WEAKNESSES", _nulled(text=msg, content=msg, query=None)
+
     # Phase 15 — « prépare un plan pour… » / « planifie… »
     from world.plan import extract_goal, is_plan_utterance
 
