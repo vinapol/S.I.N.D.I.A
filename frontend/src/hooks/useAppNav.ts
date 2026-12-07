@@ -35,5 +35,32 @@ export function useAppNav(o: Opts) {
     o.setInput("");
   }
 
-  return { tab, setTab, sidebarOpen, setSidebarOpen, onNewChat, selectSession };
+  function onChats() {
+    setTab("chats");
+  }
+
+  function onDocs() {
+    setTab("docs");
+  }
+
+  function onRelations() {
+    setTab("relations");
+  }
+
+  function onSelfImprove() {
+    setTab("self");
+  }
+
+  return {
+    tab,
+    setTab,
+    sidebarOpen,
+    setSidebarOpen,
+    onNewChat,
+    selectSession,
+    onChats,
+    onDocs,
+    onRelations,
+    onSelfImprove,
+  };
 }

@@ -22,6 +22,7 @@ L'heure vient de ``core.horloge.maintenant`` (``SINDIA_NOW``) ou de ``now=``.
 from __future__ import annotations
 
 import math
+import os
 import threading
 from datetime import timezone
 from typing import Any
@@ -34,6 +35,8 @@ MIN_N = STATS_MIN_N  # en dessous, la prédiction garde le prior
 Z = 1.96
 EXEC_PRIOR = 0.95
 ACCEPT_PRIOR = 0.8
+# Demi-vie dédiée à ``planning_priority`` (refus humains seulement).
+DEFAULT_PLANNING_DECAY_DAYS = 14.0
 
 COUNTERS = (
     "n_model",
@@ -174,8 +177,25 @@ def _pg_conn():
     return conn
 
 
+def planning_decay_days() -> float:
+    """Demi-vie (jours) pour la priorité de planification — ``PLANNING_DECAY_DAYS``."""
+    raw = os.environ.get("PLANNING_DECAY_DAYS", str(DEFAULT_PLANNING_DECAY_DAYS))
+    try:
+        days = float(raw or DEFAULT_PLANNING_DECAY_DAYS)
+    except (TypeError, ValueError):
+        days = DEFAULT_PLANNING_DECAY_DAYS
+    return max(0.01, days)
+
+
+def planning_decay_half_life_s() -> float:
+    return planning_decay_days() * 24 * 3600.0
+
+
 def _uid(user_id: str | None) -> str:
-    return (user_id or "").strip() or "default"
+    """Identité : jeton lié (``auth.bind_user``) sinon argument ; jamais ``\"default\"``."""
+    from auth.bind_user import resolve_user_id
+
+    return resolve_user_id(user_id)
 
 
 def _memory_rows(uid: str, action: str) -> dict[str, dict[str, float]]:
@@ -404,24 +424,41 @@ def planning_priority(
     execution: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Priorité pour le planificateur : modèle × exécution × préférence.
+    """Priorité pour le planificateur : **refus humains seulement**.
 
-    Modèle et exécution : bornes basses de Wilson (prudentes avec peu de
-    données). Préférence : taux d'acceptation lissé.
+    Les échecs modèle / exécution restent dans ``action_stats`` (fiabilité)
+    mais ne pilotent plus le score de planification — seul ``k_rejected`` /
+    ``n_decided`` compte, avec demi-vie ``PLANNING_DECAY_DAYS`` (défaut 14).
+    Le plancher 0,25 est appliqué dans ``decision.apply_planning_priority``.
     """
+    t = now_ts(now)
+    # Infos modèle / exécution (décroissance stats classique) — diagnostic seulement.
     st = action_stats(user_id, action, execution=execution, now=now)
     a = st["action_stats"]
-    model, exe, pref = a["model_lower"], a["exec_lower"], a["accept_mean"]
+    model, exe = a["model_lower"], a["exec_lower"]
+
+    rows, _ = _load(user_id, action)
+    raw = rows.get("") or {}
+    half = planning_decay_half_life_s()
+    f = decay_factor(float(raw.get("last_at") or 0.0), t, half)
+    n_dec = float(raw.get("n_decided") or 0.0) * f
+    k_rej = float(raw.get("k_rejected") or 0.0) * f
+    accepted = max(0.0, n_dec - k_rej)
+    pref = beta_mean(accepted, n_dec, ACCEPT_PRIOR)
+    has_data = n_dec > 1e-12
+    decay_d = planning_decay_days()
     return {
         "action": action,
-        "score": round(model * exe * pref, 4),
+        "score": round(pref, 4),
         "model": model,
         "execution": exe,
-        "preference": pref,
-        "has_data": st["has_data"],
+        "preference": round(pref, 4),
+        "has_data": has_data,
+        "decay_days": decay_d,
+        "n_decided": round(n_dec, 3),
+        "k_rejected": round(k_rej, 3),
         "reasons": [
-            f"modèle {round(100 * model)} % (borne basse, {a['k_confirmed']:g}/{a['n_model']:g} confirmées)",
-            f"exécution {round(100 * exe)} % ({a['k_run_failed']:g} échec(s) sur {a['n_exec']:g})",
-            f"préférence {round(100 * pref)} % ({a['k_rejected']:g} refus sur {a['n_decided']:g})",
+            f"préférence {round(100 * pref)} % "
+            f"({k_rej:g} refus humains sur {n_dec:g}, demi-vie {decay_d:g} j)",
         ],
     }

@@ -20,6 +20,10 @@ from ide.types import error_result, make_result
 # slug → {proc_id → _Proc}
 _PROCS: dict[str, dict[str, "_Proc"]] = {}
 _LOCK = threading.RLock()
+_REAPER_STARTED = False
+_REAPER_LOCK = threading.Lock()
+_REAPER_INTERVAL_S = 2.0
+_ORPHANS_CLEANED = False
 
 
 @dataclass
@@ -66,6 +70,7 @@ def start_proc(
         if not argv:
             return error_result("argv vide", duration_ms=_ms(t0))
 
+        _ensure_reaper()
         _sweep(slug)
 
         with _LOCK:
@@ -92,7 +97,9 @@ def start_proc(
                 run_env.update({str(k): str(v) for k, v in env.items()})
 
             proc_id = uuid.uuid4().hex[:12]
-            container_name = f"sindia-proc-{proc_id}"
+            from ide.backend_podman import container_name_for
+
+            container_name = container_name_for(slug, proc_id)
             if getattr(backend, "name", "") == "podman":
                 popen = _spawn_podman(
                     backend,
@@ -112,6 +119,7 @@ def start_proc(
                     env=run_env,
                     stdin=subprocess.DEVNULL,
                     bufsize=0,  # unbuffered — logs temps réel
+                    start_new_session=True,
                 )
 
             now = time.monotonic()
@@ -142,6 +150,7 @@ def start_proc(
             proc_id=proc_id,
             argv=list(argv),
             pid=getattr(popen, "pid", None),
+            container_name=entry.container_name,
         )
     except PathError as exc:
         return error_result(str(exc), duration_ms=_ms(t0))
@@ -258,23 +267,29 @@ def _spawn_podman(
 ) -> subprocess.Popen[bytes]:
     """Démarre un conteneur podman long-lived (streaming stdout).
 
-    Utilise ``--name sindia-proc-<id>`` + ``--init`` pour pouvoir
-    ``podman stop/rm -f`` au stop (évite orphelins SIGTERM-ignorants).
+    ``--rm`` + ``--name sindia-ide-<slug>-<uuid>`` ; arrêt via ``podman rm -f``.
     """
-    from ide.backend_podman import PodmanBackend
+    from ide.backend_podman import PodmanBackend, container_name_for
     from ide.paths import ensure_workspace_dir
 
     ws = ensure_workspace_dir(slug)
-    image = getattr(backend, "image", None) or config.IDE_IMAGE
-    name = container_name or f"sindia-proc-{uuid.uuid4().hex[:12]}"
+    try:
+        image = config.resolve_ide_image(
+            getattr(backend, "image", None) or config.IDE_IMAGE
+        )
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    name = container_name or container_name_for(slug)
     if isinstance(backend, PodmanBackend):
-        base = backend._base_run_args(str(ws))  # noqa: SLF001 — réutilise le profil durci
-        # Retire --rm pour pouvoir stopper proprement ; on gère le cycle de vie
-        base = [a for a in base if a != "--rm"]
+        base = backend._base_run_args(str(ws), name=name)  # noqa: SLF001
     else:
         base = [
             "podman",
             "run",
+            "--pull=never",
+            "--name",
+            name,
+            "--rm",
             "--network",
             "none",
             "--read-only",
@@ -287,18 +302,16 @@ def _spawn_podman(
             "-e",
             "HOME=/ws/.home",
         ]
-    # --name + --init avant l'image
-    if "--name" not in base:
-        # insert after 'run'
+    # --init pour un PID 1 correct (après --name/--rm si besoin)
+    if "--init" not in base:
         if "run" in base:
             idx = base.index("run") + 1
-            base[idx:idx] = ["--name", name, "--init"]
+            base[idx:idx] = ["--init"]
         else:
-            base.extend(["--name", name, "--init"])
+            base.append("--init")
 
     # cwd relatif → -w /ws/<cwd>
     workdir = "/ws" if cwd in (".", "", None) else f"/ws/{cwd.lstrip('./')}"
-    # Remplace -w existant
     if "-w" in base:
         idx = base.index("-w")
         if idx + 1 < len(base):
@@ -318,6 +331,7 @@ def _spawn_podman(
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
         bufsize=0,
+        start_new_session=True,
     )
 
 
@@ -363,26 +377,11 @@ def _is_alive(entry: _Proc) -> bool:
 def _terminate(entry: _Proc, *, reason: str) -> None:
     entry.stopped = True
     entry.stop_reason = reason
-    # Podman nommé : stop/rm -f (PID 1 ignore souvent SIGTERM client)
+    # Conteneur nommé : rm -f (couvre stop + retrait, y compris --rm)
     if entry.container_name:
-        try:
-            subprocess.run(
-                ["podman", "stop", "-t", "2", entry.container_name],
-                capture_output=True,
-                timeout=10.0,
-                check=False,
-            )
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            subprocess.run(
-                ["podman", "rm", "-f", entry.container_name],
-                capture_output=True,
-                timeout=10.0,
-                check=False,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        from ide.backend_podman import podman_rm_force
+
+        podman_rm_force(entry.container_name)
     popen = entry.popen
     if popen is None:
         return
@@ -403,15 +402,9 @@ def _terminate(entry: _Proc, *, reason: str) -> None:
 
 def _force_kill(entry: _Proc) -> None:
     if entry.container_name:
-        try:
-            subprocess.run(
-                ["podman", "rm", "-f", entry.container_name],
-                capture_output=True,
-                timeout=10.0,
-                check=False,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        from ide.backend_podman import podman_rm_force
+
+        podman_rm_force(entry.container_name)
     popen = entry.popen
     if popen is None:
         return
@@ -446,6 +439,73 @@ def _sweep(slug: str) -> None:
                 _terminate(entry, reason="idle_timeout")
 
 
+def cleanup_orphan_ide_containers() -> list[str]:
+    """Au démarrage : ``podman ps -a --filter name=^sindia-ide-`` puis ``rm -f``."""
+    removed: list[str] = []
+    try:
+        proc = subprocess.run(
+            [
+                "podman",
+                "ps",
+                "-a",
+                "--filter",
+                "name=^sindia-ide-",
+                "--format",
+                "{{.Names}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return removed
+    if proc.returncode != 0:
+        return removed
+    from ide.backend_podman import podman_rm_force
+
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if not name or not name.startswith("sindia-ide-"):
+            continue
+        podman_rm_force(name)
+        removed.append(name)
+    return removed
+
+
+def _ensure_reaper() -> None:
+    """Thread de fond : TTL / inactivité sans dépendre de list/logs."""
+    global _REAPER_STARTED, _ORPHANS_CLEANED
+    with _REAPER_LOCK:
+        if not _ORPHANS_CLEANED:
+            try:
+                cleanup_orphan_ide_containers()
+            except Exception:  # noqa: BLE001
+                pass
+            _ORPHANS_CLEANED = True
+        if _REAPER_STARTED:
+            return
+        thread = threading.Thread(
+            target=_reaper_loop,
+            name="ide-proc-reaper",
+            daemon=True,
+        )
+        thread.start()
+        _REAPER_STARTED = True
+
+
+def _reaper_loop() -> None:
+    while True:
+        time.sleep(_REAPER_INTERVAL_S)
+        try:
+            with _LOCK:
+                slugs = list(_PROCS.keys())
+            for slug in slugs:
+                _sweep(slug)
+        except Exception:  # noqa: BLE001
+            continue
+
+
 def _public(entry: _Proc) -> dict[str, Any]:
     alive = _is_alive(entry)
     return {
@@ -459,6 +519,7 @@ def _public(entry: _Proc) -> dict[str, Any]:
         "last_activity": entry.last_activity,
         "log_bytes": entry.log_bytes,
         "pid": getattr(entry.popen, "pid", None) if entry.popen else None,
+        "container_name": entry.container_name,
     }
 
 

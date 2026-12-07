@@ -1,10 +1,10 @@
-"""Tests déclencheurs d'outils : déduction pure, DB, guards."""
+"""Tests déclencheurs d'outils : déduction pure, DB, guards (liste locale)."""
 
 from __future__ import annotations
 
 import uuid
 
-from core.tool_triggers import auto_args_for, deduce_tools
+from core.tool_triggers import auto_args_for, deduce_tools, is_triggerable_tool
 from input.parse_guard import correct_intent
 from tools.inference_tools import assert_tool_trigger
 
@@ -16,7 +16,7 @@ _GRAPH = {
     "rules": set(), "negatives": set(),
 }
 
-_TRIGGERS = {("oiseau", "web_search"), ("pingouin", "mail_list")}
+_TRIGGERS = {("oiseau", "recall_memory"), ("pingouin", "agenda_list")}
 
 
 def _uid() -> str:
@@ -27,19 +27,17 @@ def _uid() -> str:
 
 def test_condition_citee_directement():
     tools = deduce_tools(_GRAPH, _TRIGGERS, "les oiseaux migrent-ils vraiment ?", {})
-    assert tools == ["web_search"], tools
+    assert tools == ["recall_memory"], tools
 
 
 def test_pont_par_le_graphe():
-    # toucan ∈ oiseau (graphe) → parler de toucan active le déclencheur oiseau
     tools = deduce_tools(_GRAPH, _TRIGGERS, "parle-moi du toucan", {})
-    assert tools == ["web_search"], tools
+    assert tools == ["recall_memory"], tools
 
 
 def test_pont_par_inclusion():
-    # faucon ⊆ oiseau : le déclencheur oiseau s'active aussi
-    tools = deduce_tools(_GRAPH, {("oiseau", "web_search")}, "et le faucon ?", {})
-    assert tools == ["web_search"], tools
+    tools = deduce_tools(_GRAPH, {("oiseau", "recall_memory")}, "et le faucon ?", {})
+    assert tools == ["recall_memory"], tools
 
 
 def test_aucun_declencheur():
@@ -54,20 +52,28 @@ def test_sans_declencheurs():
 def test_second_declencheur_deduplique():
     tools = deduce_tools(
         _GRAPH,
-        {("oiseau", "web_search"), ("oiseau", "recall_memory"), ("pingouin", "mail_list")},
+        {("oiseau", "recall_memory"), ("oiseau", "system_stats"), ("pingouin", "agenda_list")},
         "toucan et pingouin",
         {},
     )
-    assert set(tools) == {"web_search", "recall_memory", "mail_list"}, tools
+    assert set(tools) == {"recall_memory", "system_stats", "agenda_list"}, tools
+
+
+def test_web_search_not_triggerable():
+    assert not is_triggerable_tool("web_search")
+    tools = deduce_tools(_GRAPH, {("oiseau", "web_search")}, "toucan", {})
+    assert tools == []
 
 
 # ------------------------------------------------------------ args auto
 
 def test_auto_args():
-    a = auto_args_for("web_search", "les oiseaux  volent   haut")
+    a = auto_args_for("recall_memory", "les oiseaux  volent   haut")
     assert a == {"query": "les oiseaux volent haut"}, a
     assert auto_args_for("agenda_list", "quoi") == {}
-    # tool à effet → jamais auto
+    assert auto_args_for("system_stats", "quoi") == {}
+    # hors liste locale → jamais auto
+    assert auto_args_for("web_search", "les oiseaux") is None
     assert auto_args_for("mail_send", "bonjour") is None
     assert auto_args_for("create_file", "bonjour") is None
 
@@ -76,11 +82,11 @@ def test_auto_args():
 
 def test_assert_tool_trigger_db():
     uid = _uid()
-    r = assert_tool_trigger(uid, "oiseau", "web_search")
+    r = assert_tool_trigger(uid, "oiseau", "recall_memory")
     assert r["ok"] and r["condition"] == "oiseau", r
 
     from core.relations_store import get_tool_triggers
-    assert ("oiseau", "web_search") in get_tool_triggers(uid)
+    assert ("oiseau", "recall_memory") in get_tool_triggers(uid)
 
 
 def test_assert_tool_trigger_outil_inconnu():
@@ -88,16 +94,13 @@ def test_assert_tool_trigger_outil_inconnu():
     assert not r["ok"], r
 
 
+def test_assert_tool_trigger_web_search_refused():
+    r = assert_tool_trigger(_uid(), "oiseau", "web_search")
+    assert not r["ok"]
+    assert r.get("code") == "tool_trigger_forbidden"
+
+
 # ------------------------------------------------------------ guards
-
-def test_guard_trigger_web():
-    i, p = correct_intent(
-        "quand je parle d'oiseaux, tu peux rechercher sur le web", "CHITCHAT", {}
-    )
-    assert i == "ASSERT_TOOL_TRIGGER", (i, p)
-    assert p["condition"] == "oiseau", p
-    assert p["tool_name"] == "web_search", p
-
 
 def test_guard_trigger_agenda():
     i, p = correct_intent(

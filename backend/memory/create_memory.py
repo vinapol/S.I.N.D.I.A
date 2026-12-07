@@ -17,12 +17,16 @@ def create_memory(
     confiance: float = 1.0,
     valid_from: datetime | None = None,
     valid_until: datetime | None = None,
+    *,
+    channel: str | None = None,
 ) -> dict:
-    """Graphe d'abord : extract → write graph → fact projection + links."""
+    """Graphe d'abord : extract → write graph → fact projection + links.
+
+    ``source`` est fixé par le serveur selon ``channel`` (#45 H3).
+    Les valeurs client/LLM sont ignorées hors ``channel=server``.
+    """
     if confiance is None:
         confiance = 1.0
-    if not source:
-        source = "user"
     if tags is None:
         tags = []
     if not 0.0 <= float(confiance) <= 1.0:
@@ -31,10 +35,32 @@ def create_memory(
     if not content:
         return {"ok": False, "error": "content vide"}
 
-    # H3 — contenus externes : neutraliser les marqueurs d'autorité avant stockage
+    # #45 — provenance serveur uniquement ; channel requis (pas de None→server)
     try:
+        from memory.trust import (
+            is_external_source,
+            neutralize_authority_markers,
+            resolve_fact_source,
+        )
+
+        ch = (channel or "").strip()
+        if not ch:
+            # Fail-closed : sans canal explicite, jamais élever un claim client
+            source = resolve_fact_source(channel="user", claimed=source)
+        else:
+            source = resolve_fact_source(channel=ch, claimed=source)
+    except Exception:
         from memory.trust import is_external_source, neutralize_authority_markers
 
+        if channel in {"user_api", "http", "api", "chat", "user"}:
+            source = "user"
+        elif channel in {"llm", "tool", "assistant"}:
+            source = "llm"
+        elif not source:
+            source = "user"
+
+    # H3 — contenus externes : neutraliser les marqueurs d'autorité avant stockage
+    try:
         if is_external_source(source, tags):
             content = neutralize_authority_markers(content).strip()
             if not content:

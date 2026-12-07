@@ -20,10 +20,12 @@ Mémoire (Postgres · RAG · médias · Neo4j)
 
 ## Prérequis
 
-- Docker + Docker Compose
+- Docker + Docker Compose (recommandé pour la stack de données)
+- Optionnel : Podman + paquet `podman-compose` (voir note Podman ci-dessous)
 - Python 3.12+
 - Node.js 20+
 - [Ollama](https://ollama.com) en local (hors Compose)
+- (optionnel IDE) [Podman](https://podman.io) rootless pour `make ide-image`
 
 Modèles utiles :
 
@@ -39,8 +41,11 @@ ollama pull moondream
 
 ## Installation
 
+Les commandes se lancent depuis la **racine du dépôt** (`sindia/` — là où se
+trouvent `Makefile` et `docker-compose.yml`) :
+
 ```bash
-cd sindia
+cd sindia           # racine du dépôt S.I.N.D.I.A. (pas un sous-dossier)
 make setup          # venv + deps Python + npm + .env depuis .env.example
 make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 ```
@@ -48,6 +53,16 @@ make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 `make env` ne crée `backend/.env` **que s'il est absent** : secrets aléatoires pour
 `AUTH_BOOTSTRAP_PASSWORD`, `REDIS_PASSWORD` et `QDRANT_API_KEY`. Un `.env`
 existant n'est jamais écrasé (volumes / mots de passe Postgres·Neo4j inchangés).
+
+### Podman et volumes
+
+Par défaut, `make` préfère **Docker** (`ENGINE` / `COMPOSE` auto-détectés ;
+surcharge : `ENGINE=podman` ou `COMPOSE="podman compose"`). Les volumes Docker
+**ne sont pas visibles** par Podman : aucune migration — la stack de données
+reste sur Docker. L'IDE sandbox utilise Podman **indépendamment** de la stack
+Compose. Pour `podman compose`, installe le paquet `podman-compose`
+(Debian/Ubuntu : `sudo apt install podman-compose`). Diagnostic :
+`make stack-status`.
 
 Personnalise ensuite `backend/.env` (et `frontend/.env.local` si besoin) :
 
@@ -72,8 +87,13 @@ Les `.env` locaux, `data/`, tokens et `mcp_servers.json` sont gitignorés.
 - Ports Compose publiés sur **`127.0.0.1`** par défaut (`SINDIA_BIND_ADDR`).
 - API / Vite : **`127.0.0.1`** par défaut. Opt-in LAN : `make backend SINDIA_BIND_LAN=1`
   (ou `HOST=0.0.0.0`).
-- Hors loopback : `AUTH_ENABLED=0` ou mot de passe bootstrap `change-me-now` →
-  démarrage refusé (sauf `SINDIA_ALLOW_INSECURE=1`).
+- Hors loopback (`SINDIA_BIND_ADDR` / `SINDIA_HOST`) : `AUTH_ENABLED=0`, bootstrap
+  `change-me-now`, ou mots de passe Postgres/Neo4j/Redis par défaut → démarrage
+  refusé (sauf `SINDIA_ALLOW_INSECURE=1`).
+- **`.env` déjà présent** : `make bootstrap-env` ne l'écrase pas. Faire tourner
+  les mots de passe (`POSTGRES_PASSWORD`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`,
+  `AUTH_BOOTSTRAP_PASSWORD`) si l'install date d'avant le durcissement — un volume
+  Docker conserve l'ancien secret tant qu'on ne le change pas côté service.
 - Redis / Qdrant : auth **uniquement** si la variable correspondante est posée
   (install existante sans secret continue de fonctionner).
 
@@ -144,7 +164,7 @@ reproduit la même clôture et accepte des règles à variables. Détail :
 Seed graphe / mémoire (optionnel, ontologie générique) :
 
 ```bash
-cd backend && PYTHONPATH=. python scripts/seed_graph.py
+cd backend && PYTHONPATH=. ../.venv/bin/python scripts/seed_graph.py
 # si seed_profile.local.py existe → profil local ; sinon démo publique
 ```
 
@@ -152,7 +172,7 @@ cd backend && PYTHONPATH=. python scripts/seed_graph.py
 
 ## Mobile (Expo)
 
-App Expo **SDK 58** (`mobile/`, dossier gitignoré).
+App Expo **SDK 58** (`mobile/`, versionné dans le dépôt).
 
 L'iPhone joignant l'API sur le LAN exige un bind explicite + auth réelle :
 
@@ -176,6 +196,24 @@ Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DE
 L'app native n'envoie pas d'`Origin` : le CORS ne s'applique pas. Expo web
 (`expo start` puis w, origine `http://localhost:8081`) en est sujet et a
 besoin de `BACKEND_CORS_DEV=1`.
+
+---
+
+## IDE sandbox (image locale)
+
+Bac à sable code via Podman (`IDE_ENABLED`, `IDE_BACKEND=podman|auto`). L'image
+`sindia-ide-base` est **construite en local seulement** (aucun push registre) :
+
+```bash
+# Base Debian bookworm-slim épinglée par digest (voir backend/ide/image/Containerfile)
+podman pull docker.io/library/debian:bookworm-slim   # une fois, si absente
+make ide-image          # tag sindia-ide-base:0.1.0 (+ :latest), plafond 2,5 Go
+make ide-image-check    # pytest spec + contrôle taille sans rebuild
+```
+
+Dans `backend/.env` : `IDE_IMAGE=localhost/sindia-ide-base:0.1.0` (voir `.env.example`).
+Les `podman run` IDE passent `--pull=never` ; les short-names non qualifiés sont refusés.
+Spec : `backend/ide/ide.spec.json`. Toolchains rust/go/java : hors périmètre de cette base.
 
 ---
 

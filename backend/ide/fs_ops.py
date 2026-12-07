@@ -9,7 +9,14 @@ from typing import Any
 
 from ide import config
 from ide.backend_base import ExecBackend
-from ide.paths import PathError, resolve_in_workspace, workspace_dir
+from ide.paths import (
+    PathError,
+    existing_regular_size,
+    read_regular_bytes,
+    resolve_in_workspace,
+    workspace_dir,
+    write_regular_bytes,
+)
 from ide.quota import check_write_allowed, quota_snapshot
 from ide.types import error_result, make_result
 
@@ -59,12 +66,10 @@ def read_file(
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
-        path = resolve_in_workspace(slug, rel, must_exist=True)
-        if path.is_dir():
-            return error_result("est un répertoire", duration_ms=_ms(t0))
         limit = int(max_bytes) if max_bytes is not None else int(config.IDE_OUTPUT_MAX_BYTES)
-        data = path.read_bytes()
-        truncated = len(data) > limit
+        # openat + O_NOFOLLOW + fstat fichier régulier (pas de pathlib après resolve)
+        data, size = read_regular_bytes(slug, rel, max_bytes=limit)
+        truncated = size > len(data)
         chunk = data[:limit]
         try:
             text = chunk.decode("utf-8")
@@ -80,7 +85,7 @@ def read_file(
             content=text,
             binary=binary,
             truncated=truncated,
-            size=len(data),
+            size=size,
             path=rel,
             quota=quota_snapshot(ws),
         )
@@ -105,15 +110,7 @@ def write_file(
         else:
             raw = str(content).encode("utf-8")
 
-        # Estime delta (remplace fichier existant si présent)
-        existing = 0
-        try:
-            existing_path = resolve_in_workspace(slug, rel, must_exist=True)
-            if existing_path.is_file() and not existing_path.is_symlink():
-                existing = existing_path.stat().st_size
-        except PathError:
-            existing = 0
-
+        existing = existing_regular_size(slug, rel)
         additional = max(0, len(raw) - existing)
         ok, snap, reason = check_write_allowed(ws, additional_bytes=additional)
         if not ok:
@@ -123,16 +120,12 @@ def write_file(
                 quota=snap,
             )
 
-        path = resolve_in_workspace(slug, rel, must_exist=False)
-        if path.exists() and path.is_symlink():
-            return error_result("écriture sur symlink refusée", duration_ms=_ms(t0), quota=snap)
-        if create_parents:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # Re-valide parent sous ws
-            if not _under_ws(path.parent, ws):
-                return error_result("parent hors workspace", duration_ms=_ms(t0), quota=snap)
-
-        path.write_bytes(raw)
+        write_regular_bytes(
+            slug,
+            rel,
+            raw,
+            create_parents=create_parents,
+        )
         return make_result(
             status="ok",
             duration_ms=_ms(t0),
@@ -157,11 +150,12 @@ def apply_patch(slug: str, unified_diff: str) -> dict[str, Any]:
         rel = str(parsed["path"])
         old_text = ""
         try:
-            existing = resolve_in_workspace(slug, rel, must_exist=True)
-            if existing.is_file():
-                old_text = existing.read_text(encoding="utf-8")
+            data, _size = read_regular_bytes(slug, rel)
+            old_text = data.decode("utf-8")
         except PathError:
             old_text = ""
+        except UnicodeDecodeError as exc:
+            return error_result(f"fichier non UTF-8: {exc}", duration_ms=_ms(t0))
 
         new_text, err = _apply_hunks(old_text, parsed["hunks"])
         if err:
@@ -197,15 +191,16 @@ def search(
                 return
             if base.is_file():
                 try:
-                    text = base.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
+                    rel = str(base.resolve().relative_to(ws))
+                except ValueError:
+                    return
+                try:
+                    data, _size = read_regular_bytes(slug, rel, max_bytes=512_000)
+                    text = data.decode("utf-8")
+                except (PathError, OSError, UnicodeDecodeError):
                     return
                 for i, line in enumerate(text.splitlines(), start=1):
                     if rx.search(line):
-                        try:
-                            rel = str(base.resolve().relative_to(ws))
-                        except ValueError:
-                            return
                         hits.append({"path": rel, "line": i, "text": line[:500]})
                         if len(hits) >= max_hits:
                             return
@@ -233,14 +228,6 @@ def search(
         return error_result(str(exc), duration_ms=_ms(t0))
     except Exception as exc:  # noqa: BLE001
         return error_result(str(exc), duration_ms=_ms(t0))
-
-
-def _under_ws(path: Path, ws: Path) -> bool:
-    try:
-        path.resolve().relative_to(ws.resolve())
-        return True
-    except ValueError:
-        return path.resolve() == ws.resolve()
 
 
 def _parse_simple_unified(diff: str) -> dict[str, Any]:

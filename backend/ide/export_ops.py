@@ -6,7 +6,7 @@ ne lit que des fichiers réguliers via ``O_NOFOLLOW``.
 
 from __future__ import annotations
 
-import os
+import errno
 import re
 import stat
 import time
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ide.backend_base import ExecBackend
-from ide.paths import PathError, resolve_in_workspace
+from ide.paths import PathError, resolve_in_workspace, write_regular_bytes
 from ide.types import error_result, make_result
 
 # Préfixes / noms considérés sensibles dans un patch exporté.
@@ -179,31 +179,19 @@ def _mode_executable(mode_octal: str) -> bool:
 
 
 def _copy_patch_host_safe(slug: str, patch: str, rel: str) -> dict[str, Any]:
-    """Écrit le patch sous le workspace en n'ouvrant que des fichiers réguliers O_NOFOLLOW."""
+    """Écrit le patch via openat/O_NOFOLLOW (pas de pathlib qui suit les liens)."""
     try:
-        target = resolve_in_workspace(slug, rel, must_exist=False)
-        parent = target.parent
-        if not parent.exists():
-            parent.mkdir(parents=True, exist_ok=True)
-        # Re-valide parent
-        resolve_in_workspace(slug, str(Path(rel).parent) if Path(rel).parent != Path(".") else ".", must_exist=True)
-
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(str(target), flags, 0o644)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return {"error": "cible n'est pas un fichier régulier"}
-            os.write(fd, (patch or "").encode("utf-8"))
-        finally:
-            os.close(fd)
+        write_regular_bytes(
+            slug,
+            rel,
+            (patch or "").encode("utf-8"),
+            create_parents=True,
+        )
         return {"path": rel}
     except PathError as exc:
         return {"error": str(exc)}
     except OSError as exc:
-        if getattr(exc, "errno", None) in (
-            getattr(__import__("errno"), "ELOOP", 40),
-        ):
+        if getattr(exc, "errno", None) == errno.ELOOP:
             return {"error": "symlink refusé (O_NOFOLLOW)"}
         return {"error": str(exc)}
 

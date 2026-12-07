@@ -36,29 +36,83 @@ def _strip_llm_bypass(kwargs: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
-def _hitl_gate(op: str, *, extra: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Gate outil : si HITL requis, toujours needs_hitl (pas de bypass LLM).
+class AuthIdentityError(ValueError):
+    """Auth active sans uid lié au jeton — fail-closed."""
 
-    L'exécution post-approbation passe par IdeService / handlers serveur,
-    pas via un flag ``approved`` injectable par le modèle.
+
+def _auth_user_id(claimed: str | None = None) -> str:
+    """Identité depuis le contexte authentifié uniquement.
+
+    Un ``user_id`` passé par le LLM (positional ou kwargs) est ignoré dès qu'un
+    utilisateur est lié au jeton (``auth.bind_user``). Si l'auth est active et
+    qu'aucun uid n'est lié : refuse (pas de repli ``DEFAULT_USER_ID``).
+    Hors auth / tests : repli sur l'argument d'appel puis ``DEFAULT_USER_ID``.
     """
-    if config.IDE_REQUIRE_HITL:
-        payload = {
-            "status": "needs_hitl",
-            "exit_code": None,
-            "stdout": f"{op} en attente d'approbation HITL",
-            "stderr": "",
-            "duration_ms": 0,
-            "files_changed": [],
-            "quota": {},
-            "hitl_pending": True,
-            "kind": op,
-            "error": f"{op} requires HITL approval",
-        }
-        if extra:
-            payload.update(extra)
-        return payload
-    return None
+    bound = None
+    try:
+        import auth.bind_user as bu
+
+        bound = bu._BOUND_UID.get()  # noqa: SLF001
+        if bound:
+            return str(bound).strip()
+    except Exception:
+        bound = None
+    auth_on = False
+    try:
+        from auth.config import AUTH_ENABLED
+
+        auth_on = bool(AUTH_ENABLED)
+    except Exception:
+        auth_on = False
+    if auth_on and not bound:
+        raise AuthIdentityError(
+            "identité absente (AUTH_ENABLED sans uid lié au jeton)"
+        )
+    raw = (claimed or "").strip()
+    return raw or DEFAULT_USER_ID
+
+
+def _prepare_user(claimed: str, kwargs: dict[str, Any]) -> str:
+    """Strip injections LLM puis résout l'utilisateur authentifié."""
+    _strip_llm_bypass(kwargs)
+    return _auth_user_id(claimed)
+
+
+def _hitl_gate(
+    op: str,
+    user_id: str,
+    *,
+    slug: str = "",
+    args: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Gate outil : met en file si HITL requis (pas de bypass LLM).
+
+    L'exécution post-approbation passe par ``POST /ide/approvals/{id}/accept``
+    → IdeService, jamais via un flag ``approved`` injectable par le modèle.
+    """
+    from ide import approvals
+
+    args_payload = dict(args or {})
+    if not approvals.needs_hitl(op, args_payload):
+        return None
+    queued = approvals.enqueue(user_id, op, slug=slug, args=args_payload)
+    payload = {
+        "status": "needs_hitl",
+        "exit_code": None,
+        "stdout": f"{op} en attente d'approbation HITL",
+        "stderr": "",
+        "duration_ms": 0,
+        "files_changed": [],
+        "quota": {},
+        "hitl_pending": True,
+        "kind": op,
+        "approval_id": queued.get("id"),
+        "error": f"{op} requires HITL approval",
+    }
+    if extra:
+        payload.update(extra)
+    return payload
 
 
 def _wrap_untrusted(result: dict[str, Any]) -> dict[str, Any]:
@@ -112,8 +166,18 @@ def _safe(fn, *args, **kwargs) -> dict[str, Any]:
         if not isinstance(raw, dict):
             return error_result("réponse IDE invalide")
         return _wrap_untrusted(raw)
+    except AuthIdentityError as exc:
+        return error_result(str(exc))
     except Exception as exc:  # noqa: BLE001
         return error_result(str(exc))
+
+
+def _gate_user(claimed: str, kwargs: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """Résout l'uid ou renvoie ``(None, error_result)`` si auth fail-closed."""
+    try:
+        return _prepare_user(claimed, kwargs), None
+    except AuthIdentityError as exc:
+        return None, error_result(str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +191,9 @@ def ide_workspace_create(
     slug: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().create_workspace, slug, user_id=user_id)
 
 
@@ -135,7 +201,9 @@ def ide_workspace_list(
     user_id: str = DEFAULT_USER_ID,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().list_workspaces, user_id=user_id)
 
 
@@ -145,8 +213,16 @@ def ide_workspace_delete(
     slug: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    blocked = _hitl_gate("ide_workspace_delete", extra={"slug": slug})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    blocked = _hitl_gate(
+        "ide_workspace_delete",
+        user_id,
+        slug=slug,
+        args={"slug": slug},
+        extra={"slug": slug},
+    )
     if blocked:
         return blocked
     return _safe(_svc().delete_workspace, slug, confirm=True, user_id=user_id)
@@ -164,7 +240,9 @@ def ide_fs_list(
     path: str = ".",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().list_dir, slug, path or ".", user_id=user_id)
 
 
@@ -176,7 +254,9 @@ def ide_fs_read(
     max_bytes: int | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     opts: dict[str, Any] = {"user_id": user_id}
     if max_bytes is not None:
         opts["max_bytes"] = max_bytes
@@ -191,8 +271,16 @@ def ide_fs_write(
     content: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    gated = _hitl_gate("ide_fs_write", extra={"slug": slug, "path": path})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    gated = _hitl_gate(
+        "ide_fs_write",
+        user_id,
+        slug=slug,
+        args={"path": path, "content": content},
+        extra={"slug": slug, "path": path},
+    )
     if gated is not None:
         return _wrap_untrusted(gated)
     result = _safe(_svc().write_file, slug, path, content, user_id=user_id)
@@ -212,11 +300,19 @@ def ide_fs_patch(
     unified_diff: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    gated = _hitl_gate("ide_fs_patch", extra={"slug": slug})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    patch = unified_diff or diff or ""
+    gated = _hitl_gate(
+        "ide_fs_patch",
+        user_id,
+        slug=slug,
+        args={"diff": patch, "unified_diff": patch},
+        extra={"slug": slug},
+    )
     if gated is not None:
         return _wrap_untrusted(gated)
-    patch = unified_diff or diff or ""
     return _safe(_svc().apply_patch, slug, patch, user_id=user_id)
 
 
@@ -228,7 +324,9 @@ def ide_fs_search(
     path: str = ".",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     opts = {k: v for k, v in kwargs.items() if k in ("max_hits", "glob")}
     opts["user_id"] = user_id
     if path and path != ".":
@@ -252,14 +350,29 @@ def ide_exec(
     expect_exit: int = 0,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    gated = _hitl_gate("ide_exec", extra={"slug": slug, "argv": list(argv or [])})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    argv_list = list(argv or [])
+    gated = _hitl_gate(
+        "ide_exec",
+        user_id,
+        slug=slug,
+        args={
+            "argv": argv_list,
+            "cwd": cwd,
+            "stdin": stdin,
+            "timeout_s": timeout_s,
+            "expect_exit": expect_exit,
+        },
+        extra={"slug": slug, "argv": argv_list},
+    )
     if gated is not None:
         return _wrap_untrusted(gated)
     result = _safe(
         _svc().exec,
         slug,
-        list(argv or []),
+        argv_list,
         cwd=cwd,
         stdin=stdin,
         timeout_s=timeout_s,
@@ -281,8 +394,16 @@ def ide_test(
     expect_exit: int = 0,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    gated = _hitl_gate("ide_test", extra={"slug": slug})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    gated = _hitl_gate(
+        "ide_test",
+        user_id,
+        slug=slug,
+        args={"extra_args": list(extra_args or []), "timeout_s": timeout_s},
+        extra={"slug": slug},
+    )
     if gated is not None:
         return _wrap_untrusted(gated)
     result = _safe(
@@ -302,7 +423,9 @@ def ide_diagnostics(
     timeout_s: float | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().diagnostics, slug, timeout_s=timeout_s, user_id=user_id)
 
 
@@ -316,10 +439,23 @@ def ide_git(
     timeout_s: float | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     op_norm = (op or "").strip().lower()
     if op_norm in {"commit", "init"}:
-        gated = _hitl_gate("ide_git", extra={"slug": slug, "op": op_norm})
+        gated = _hitl_gate(
+            "ide_git",
+            user_id,
+            slug=slug,
+            args={
+                "op": op_norm,
+                "args": list(args or []),
+                "message": message,
+                "timeout_s": timeout_s,
+            },
+            extra={"slug": slug, "op": op_norm},
+        )
         if gated is not None:
             return _wrap_untrusted(gated)
     svc = _svc()
@@ -356,11 +492,24 @@ def ide_proc_start(
     cwd: str = ".",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
-    gated = _hitl_gate("ide_proc_start", extra={"slug": slug, "argv": list(argv or [])})
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    argv_list = list(argv or [])
+    proc_args: dict[str, Any] = {"argv": argv_list, "cwd": cwd}
+    for key in ("publish", "ports", "host_port", "expose", "port", "env", "image"):
+        if key in kwargs:
+            proc_args[key] = kwargs[key]
+    gated = _hitl_gate(
+        "ide_proc_start",
+        user_id,
+        slug=slug,
+        args=proc_args,
+        extra={"slug": slug, "argv": argv_list},
+    )
     if gated is not None:
         return _wrap_untrusted(gated)
-    result = _safe(_svc().proc_start, slug, list(argv or []), cwd=cwd, user_id=user_id)
+    result = _safe(_svc().proc_start, slug, argv_list, cwd=cwd, user_id=user_id)
     result = effects.attach_effect(result, effects.verify_proc_started(result))
     return result
 
@@ -372,7 +521,9 @@ def ide_proc_stop(
     proc_id: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().proc_stop, slug, proc_id, user_id=user_id)
 
 
@@ -382,7 +533,9 @@ def ide_proc_list(
     slug: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().proc_list, slug, user_id=user_id)
 
 
@@ -394,7 +547,9 @@ def ide_proc_logs(
     max_bytes: int | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     return _safe(_svc().proc_logs, slug, proc_id, max_bytes=max_bytes, user_id=user_id)
 
 
@@ -414,20 +569,31 @@ def ide_install(
     timeout_s: float | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     svc = _svc()
+    pkgs = list(packages or [])
+    # File d'approbation unifiée (popup IDE) — ignore token/proposal LLM.
+    gated = _hitl_gate(
+        "ide_install",
+        user_id,
+        slug=slug,
+        args={"manager": manager, "packages": pkgs, "timeout_s": timeout_s},
+        extra={"slug": slug, "manager": manager, "packages": pkgs},
+    )
+    if gated is not None:
+        return _wrap_untrusted(gated)
     # Depuis l'outil LLM : jamais exécuter via token (canal humain seulement).
-    # install() renvoie needs_hitl sans approval_token.
     if token or proposal_id:
         if config.IDE_REQUIRE_HITL:
             result = _safe(
-                svc.install, slug, manager, list(packages or []),
+                svc.install, slug, manager, pkgs,
                 timeout_s=timeout_s, user_id=user_id,
             )
             return effects.attach_effect(
                 result, effects.verify_install_proposal_or_ok(result)
             )
-        # HITL off (tests) : execute possible
         result = _safe(
             svc.install_execute,
             slug,
@@ -440,7 +606,7 @@ def ide_install(
             result, effects.verify_install_proposal_or_ok(result)
         )
     result = _safe(
-        svc.install, slug, manager, list(packages or []),
+        svc.install, slug, manager, pkgs,
         timeout_s=timeout_s, user_id=user_id,
     )
     return effects.attach_effect(
@@ -458,10 +624,38 @@ def ide_export_patch(
     timeout_s: float | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
+    path_list = list(paths or [])
+    # Calcule le patch à l'enqueue : badges + content_hash figés, re-vérifiés à l'accept.
+    from ide.approvals import content_hash_of
+
+    preview = _safe(
+        _svc().export_patch,
+        slug,
+        paths=paths,
+        staged=staged,
+        timeout_s=timeout_s,
+        copy_to=None,
+        user_id=user_id,
+    )
+    patch_text = str(preview.get("patch") or preview.get("stdout") or "")
+    args_payload = {
+        "paths": path_list,
+        "staged": staged,
+        "copy_to": copy_to,
+        "timeout_s": timeout_s,
+        "patch": patch_text,
+        "content_hash": content_hash_of(patch_text),
+        "sensitive": preview.get("sensitive") or [],
+    }
     blocked = _hitl_gate(
         "ide_export_patch",
-        extra={"slug": slug, "paths": list(paths or [])},
+        user_id,
+        slug=slug,
+        args=args_payload,
+        extra={"slug": slug, "paths": path_list, "has_sensitive": bool(args_payload["sensitive"])},
     )
     if blocked:
         return blocked
@@ -486,10 +680,21 @@ def ide_clone_repo(
     timeout_s: float | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    _strip_llm_bypass(kwargs)
+    user_id, _auth_err = _gate_user(user_id, kwargs)
+    if _auth_err:
+        return _auth_err
     needs_net = bool((url or "").strip())
     blocked = _hitl_gate(
         "ide_clone_repo",
+        user_id,
+        slug=slug,
+        args={
+            "url": url,
+            "bundle": bundle,
+            "commit": commit,
+            "timeout_s": timeout_s,
+            "network": needs_net,
+        },
         extra={
             "slug": slug,
             "url": url,

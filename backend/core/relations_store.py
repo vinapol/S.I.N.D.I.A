@@ -541,15 +541,20 @@ def top_compose_for(
 
 
 def add_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
-    if vers_neo4j():
-        from graph.neo4j_store import add_tool_trigger as _neo
-        return _neo(user_id, condition, tool_name)
-
     """Déclencheur d'outil : quand le message touche `condition`, tool_name s'ajoute."""
+    from core.tool_triggers import refuse_non_triggerable_tool
+
     condition = norm_symbol(condition)
     tool_name = (tool_name or "").strip()
     if not condition or not tool_name:
         return {"ok": False, "error": "condition et tool_name requis"}
+    blocked = refuse_non_triggerable_tool(tool_name)
+    if blocked:
+        return blocked
+
+    if vers_neo4j():
+        from graph.neo4j_store import add_tool_trigger as _neo
+        return _neo(user_id, condition, tool_name)
 
     conn = get_connection()
     try:

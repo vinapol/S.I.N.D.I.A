@@ -270,7 +270,12 @@ def catalog_entry(server: str, tool: str) -> dict[str, Any] | None:
     return row if isinstance(row, dict) else None
 
 
-def is_mcp_read_safe(tool_id: str) -> bool:
+def is_mcp_read_safe(tool_id: str, *, require_catalog: bool = False) -> bool:
+    """True si MCP lecture sûre.
+
+    Avec ``require_catalog=True`` (déclencheurs) : uniquement le drapeau
+    explicite ``read_safe`` du catalogue — pas d'heuristique search_*/get_*.
+    """
     parsed = parse_mcp_tool_id(tool_id)
     if not parsed:
         return False
@@ -278,6 +283,8 @@ def is_mcp_read_safe(tool_id: str) -> bool:
     row = catalog_entry(server, tool)
     if row is not None:
         return bool(row.get("read_safe"))
+    if require_catalog:
+        return False
     return is_read_safe(tool)
 
 

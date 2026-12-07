@@ -198,7 +198,7 @@ def run_eval(
     """Exécute l'éval : IDE si activé, sinon dry-run / fake scoring.
 
     Compare au ``baseline_metrics`` du manifeste. Ne mute jamais eval_sets.
-    ``fake_metrics`` uniquement sous pytest / ``_testing``.
+    ``fake_metrics`` uniquement sous pytest (pas de flag client).
     """
     if not is_enabled():
         return {"ok": False, "error": "self_improve_disabled"}
@@ -219,7 +219,7 @@ def run_eval(
             },
         }
 
-    # fake_metrics : uniquement sous pytest (pas de flag client).
+    # Faux scores : uniquement sous pytest (les tests monkeypatchent sinon).
     allow_fake = False
     if fake_metrics is not None:
         allow_fake = _testing_context()

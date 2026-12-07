@@ -19,6 +19,7 @@ def _run(cmd: list[str], *, timeout: float = 15.0) -> tuple[bool, str, str]:
             text=True,
             timeout=timeout,
             check=False,
+            stdin=subprocess.DEVNULL,
         )
         ok = proc.returncode == 0
         return ok, (proc.stdout or ""), (proc.stderr or "").strip()[:500]
@@ -31,7 +32,10 @@ def _run(cmd: list[str], *, timeout: float = 15.0) -> tuple[bool, str, str]:
 
 
 def probe_podman(*, image: str | None = None) -> dict[str, Any]:
-    """Vérifie podman + run --network none + cgroup v2 (info)."""
+    """Vérifie podman + run --network none + cgroup v2 (info).
+
+    Ne tombe jamais en repli sur alpine : l'image configurée doit exister.
+    """
     out: dict[str, Any] = {
         "backend": "podman",
         "available": False,
@@ -60,36 +64,46 @@ def probe_podman(*, image: str | None = None) -> dict[str, Any]:
     else:
         out["detail"] = info_err or "podman info échoué"
 
-    img = (image or config.IDE_IMAGE or "alpine").strip()
-    candidates = [img]
-    if img != "alpine":
-        candidates.append("alpine")
-    image_ok = False
-    last_detail = ""
-    for candidate in candidates:
-        ok_run, _stdout, detail = _run(
-            [
-                "podman",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                candidate,
-                "true",
-            ],
-            timeout=60.0,
+    raw_img = (image or config.IDE_IMAGE or config.DEFAULT_IDE_IMAGE).strip()
+    out["probed_image"] = raw_img
+    if not config.is_qualified_ide_image(raw_img):
+        out["image_ok"] = False
+        out["image_missing"] = raw_img
+        out["available"] = False
+        out["detail"] = (
+            f"IDE_IMAGE non qualifiée refusée: {raw_img!r} "
+            f"(attendu {config.DEFAULT_IDE_IMAGE!r})"
         )
-        last_detail = detail
-        if ok_run:
-            image_ok = True
-            out["probed_image"] = candidate
-            break
-    out["image_ok"] = image_ok
-    out["available"] = bool(image_ok)
-    if not image_ok and not out["detail"]:
-        out["detail"] = last_detail or "podman run probe échoué"
-    elif image_ok and not out["cgroup_v2"]:
-        out["detail"] = out["detail"] or "cgroup v2 non détecté (warn)"
+        return out
+    img = raw_img
+    ok_run, _stdout, detail = _run(
+        [
+            "podman",
+            "run",
+            "--pull=never",
+            "--rm",
+            "--network",
+            "none",
+            img,
+            "true",
+        ],
+        timeout=60.0,
+    )
+    if ok_run:
+        out["image_ok"] = True
+        out["available"] = True
+        if not out["cgroup_v2"]:
+            out["detail"] = out["detail"] or "cgroup v2 non détecté (warn)"
+        return out
+
+    out["image_ok"] = False
+    out["image_missing"] = img
+    out["available"] = False
+    missing_msg = f"image manquante ou inutilisable: {img}"
+    if not out["detail"]:
+        out["detail"] = detail or missing_msg
+    else:
+        out["detail"] = f"{out['detail']}; {detail or missing_msg}"
     return out
 
 
@@ -107,6 +121,7 @@ def probe_bwrap() -> dict[str, Any]:
             "bwrap",
             "--unshare-all",
             "--die-with-parent",
+            "--new-session",
             "--",
             "/bin/true",
         ],
@@ -166,6 +181,23 @@ def probe_all() -> dict[str, Any]:
         selected = "disabled"
         reason = f"IDE_BACKEND inconnu: {prefer}"
 
+    hitl_scope_cfg = (getattr(config, "IDE_HITL_SCOPE", None) or "sensitive").strip().lower()
+    if hitl_scope_cfg not in {"all", "sensitive"}:
+        hitl_scope_cfg = "sensitive"
+    # Fail-closed : sensitive → all si isolement non confirmé.
+    isolation_ok = False
+    if selected == "podman":
+        isolation_ok = bool(
+            podman.get("available") and podman.get("image_ok") and podman.get("cgroup_v2")
+        )
+    elif selected == "bwrap":
+        isolation_ok = bool(bwrap.get("available"))
+    hitl_scope_effective = (
+        "all"
+        if hitl_scope_cfg == "sensitive" and not isolation_ok
+        else hitl_scope_cfg
+    )
+
     return {
         "ide_enabled": bool(config.IDE_ENABLED),
         "prefer": prefer,
@@ -174,6 +206,9 @@ def probe_all() -> dict[str, Any]:
         "podman": podman,
         "bwrap": bwrap,
         "require_hitl": bool(config.IDE_REQUIRE_HITL),
+        "hitl_scope": hitl_scope_cfg,
+        "hitl_scope_effective": hitl_scope_effective,
+        "isolation_confirmed": isolation_ok,
         "image": config.IDE_IMAGE,
         "root": str(config.SINDIA_IDE_ROOT),
     }

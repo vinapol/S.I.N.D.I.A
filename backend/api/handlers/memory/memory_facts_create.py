@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from api._deps import *  # noqa: F403
 
 def memory_facts_create(body: FactCreate):
+    # #45 — source client ignorée ; canal HTTP → toujours « user »
     return create_memory(
         content=body.content,
         tags=body.tags,
@@ -15,4 +16,5 @@ def memory_facts_create(body: FactCreate):
         confiance=body.confiance,
         valid_from=body.valid_from,
         valid_until=body.valid_until,
+        channel="user_api",
     )

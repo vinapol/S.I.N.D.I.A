@@ -1,7 +1,10 @@
 {
   "name": "sindia-ide-base",
+  "version": "0.1.0",
   "description": "Image de base IDE S.I.N.D.I.A — Debian slim + outils dev isolés",
   "base": "debian:bookworm-slim",
+  "base_digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "base_digest_source": "Docker Hub tag digest for library/debian:bookworm-slim (2026-12-07); refresh via podman pull + inspect when possible",
   "packages": {
     "system": [
       "ca-certificates",
@@ -14,21 +17,29 @@
       "python3-pip",
       "python3-venv",
       "nodejs",
-      "npm"
+      "npm",
+      "shellcheck"
     ],
     "linters": [
       "ruff",
       "eslint",
       "shellcheck"
     ],
+    "linters_pinned": {
+      "ruff": "0.17.6",
+      "eslint": "10.16.0"
+    },
     "notes": [
-      "Installer ruff/eslint via pip/npm dans le Dockerfile si paquets distro absents",
+      "Installer ruff/eslint via pip/npm dans le Containerfile (versions épinglées)",
+      "shellcheck via apt (paquet distro bookworm)",
       "Pas de réseau au runtime (--network none)",
-      "Workspace monté en rw sur /ws ; HOME=/ws/.home",
+      "Workspace monté en rw sur /ws ; HOME=/ws/.home ; USER 1000",
+      "Construction locale seulement (make ide-image) — aucun push registre",
       "Phase install (ide.install) : conteneur dédié --network internal + proxy HTTP(S) allowlist (pypi/npm/crates/go/debian + IDE_INSTALL_ALLOWLIST)",
       "Proxy refuse IP littérales, 127/8, RFC1918, link-local, host.containers.internal ; redirections hors liste rejetées",
       "HITL obligatoire (IDE_REQUIRE_HITL) avant toute install ; versions épinglées (IDE_REQUIRE_PACKAGE_PINS)",
-      "Postinstall npm désactivés (--ignore-scripts) quand possible ; scripts d'install VCS/URL/chemins locaux refusés"
+      "Postinstall npm désactivés (--ignore-scripts) quand possible ; scripts d'install VCS/URL/chemins locaux refusés",
+      "Images rust/go/java hors périmètre de cette base"
     ]
   },
   "install": {
@@ -42,7 +53,8 @@
     "require_pins": true
   },
   "workdir": "/ws",
-  "user": "nonroot recommended",
+  "user": "1000",
+  "home": "/ws/.home",
   "caps": {
     "drop": ["ALL"],
     "no_new_privileges": true,

@@ -13,7 +13,11 @@
 # - Restart policy reco : backend-watch en session longue / nuit / L2.
 # - watchfiles requis pour que --reload-exclude soit effectif (sinon StatReload).
 
-COMPOSE ?= docker compose
+# Moteur conteneurs : docker en priorité ; podman seulement si docker absent
+# ou via surcharge explicite (ENGINE=podman / COMPOSE="podman compose").
+# Pas de migration de volumes : la stack de données reste sur Docker.
+ENGINE  ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
+COMPOSE ?= $(ENGINE) compose
 BACKEND  := backend
 FRONTEND := frontend
 MOBILE   := mobile
@@ -66,7 +70,11 @@ define SINDIA_LAN_WARN
 endef
 
 .PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
-	env env-diff reset-db shell-postgres health pull
+	env env-diff reset-db shell-postgres health pull stack-status ide-image ide-image-check
+
+# Image IDE locale (Podman rootless) — aucun push registre
+IDE_IMAGE_VERSION ?= 0.1.0
+IDE_IMAGE_MAX_MB ?= 2500
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
@@ -203,13 +211,17 @@ env: ## Crée backend/.env depuis .env.example si absent (secrets aléatoires ; 
 		_auth=$$(openssl rand -hex 16); \
 		_redis=$$(openssl rand -hex 16); \
 		_qdrant=$$(openssl rand -hex 24); \
+		_pg=$$(openssl rand -hex 16); \
+		_neo=$$(openssl rand -hex 16); \
 		sed -i \
 			-e "s/^AUTH_BOOTSTRAP_PASSWORD=.*/AUTH_BOOTSTRAP_PASSWORD=$$_auth/" \
+			-e "s/^NEO4J_PASSWORD=.*/NEO4J_PASSWORD=$$_neo/" \
+			-e "s|^DATABASE_URL=.*|DATABASE_URL=postgresql://sindia:$$_pg@127.0.0.1:5433/sindia|" \
 			-e "s|^REDIS_URL=.*|REDIS_URL=redis://:$$_redis@127.0.0.1:6380/0|" \
 			"$(ENV_FILE)"; \
-		printf '\n# Secrets générés par make env (ne pas committer)\nREDIS_PASSWORD=%s\nQDRANT_API_KEY=%s\n' \
-			"$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
-		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
+		printf '\n# Secrets générés par make env (ne pas committer)\nPOSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\nQDRANT_API_KEY=%s\n' \
+			"$$_pg" "$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
+		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, POSTGRES_PASSWORD, NEO4J_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
 	fi
 
 env-diff: ## Clés de .env.example absentes de .env (noms seuls, jamais les valeurs)
@@ -219,9 +231,12 @@ reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique sche
 	@echo "Suppression du volume Postgres SINDIA…"
 	$(COMPOSE) stop postgres
 	$(COMPOSE) rm -f postgres
-	@docker volume ls -q | grep -E 'sindia.*postgres' | xargs -r docker volume rm
+	@$(ENGINE) volume ls -q | grep -E 'sindia.*postgres' | xargs -r $(ENGINE) volume rm
 	$(COMPOSE) up -d postgres
 	@echo "→ Postgres recréé ; schema.sql ré-appliqué au premier init"
+
+stack-status: ## Diagnostic moteur ($(ENGINE)) + compose + ports + /health
+	@ENGINE=$(ENGINE) COMPOSE="$(COMPOSE)" ./scripts/stack-status.sh
 
 shell-postgres: ## psql dans Postgres SINDIA
 	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
@@ -247,3 +262,12 @@ health: ## Ping rapide des ports locaux
 
 pull: ## Tire les images Docker
 	$(COMPOSE) pull
+
+ide-image: ## Construit sindia-ide-base en local (Podman rootless, ≤ IDE_IMAGE_MAX_MB Mo, aucun push)
+	IDE_IMAGE_VERSION=$(IDE_IMAGE_VERSION) IDE_IMAGE_MAX_MB=$(IDE_IMAGE_MAX_MB) \
+		./scripts/ide-build-image.sh
+
+ide-image-check: ## Vérifie spec/Containerfile + taille de l'image taguée (sans rebuild)
+	cd $(BACKEND) && PYTHONPATH=. ../$(PY) -m pytest tests/test_ide_image_spec.py -q --tb=short
+	IDE_IMAGE_VERSION=$(IDE_IMAGE_VERSION) IDE_IMAGE_MAX_MB=$(IDE_IMAGE_MAX_MB) \
+		./scripts/ide-build-image.sh --check

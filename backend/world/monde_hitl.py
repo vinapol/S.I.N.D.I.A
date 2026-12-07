@@ -302,14 +302,79 @@ def atom_to_dict(atom: Atom) -> dict[str, Any]:
     return out
 
 
-def atom_from_dict(raw: dict[str, Any]) -> Atom:
-    conf = raw.get("confidence")
+def server_atom_confidence(
+    raw: dict[str, Any] | Atom,
+    *,
+    action: str | None = None,
+    stats: dict | None = None,
+    execution: dict | None = None,
+    effect: str = "add",
+) -> float | None:
+    """Confiance serveur (prior / ``action_stats``). Ignore toute valeur client.
+
+    Même logique que ``prediction.predict`` / ``conf_for`` : prior catalogue,
+    remplacé par ``model_mean`` si ``n_model ≥ STATS_MIN_N``, éventuellement
+    affiné par effet ``add|delete:domain:pred``.
+    """
+    if not action:
+        return None
     try:
-        confidence = None if conf is None or conf == "" else float(conf)
-    except (TypeError, ValueError):
-        confidence = None
+        from world.prediction import MACHINE_ACTIONS, STATS_MIN_N, prior_for
+    except Exception:
+        return None
+
+    if isinstance(raw, Atom):
+        domain, pred = raw.domain, raw.pred
+    else:
+        domain = str(raw.get("domain") or "")
+        pred = str(raw.get("pred") or "")
+
+    plan = execution or {}
+    model_only = (
+        action in MACHINE_ACTIONS
+        or bool(plan.get("model_only"))
+        or (bool(plan) and plan.get("real") is False)
+    )
+    base = prior_for(action, execution)
+    top = ((stats or {}).get("action_stats") or {}) if not model_only else {}
+    effects = ((stats or {}).get("effects") or {}) if not model_only else {}
+    if float(top.get("n_model") or 0) >= STATS_MIN_N:
+        base = float(top["model_mean"])
+    row = effects.get(f"{effect}:{domain}:{pred}") or {}
+    if float(row.get("n_model") or 0) >= STATS_MIN_N:
+        return max(0.0, min(1.0, float(row["model_mean"])))
+    return max(0.0, min(1.0, float(base)))
+
+
+def atom_from_dict(
+    raw: dict[str, Any],
+    *,
+    action: str | None = None,
+    stats: dict | None = None,
+    execution: dict | None = None,
+    effect: str = "add",
+    confidence: float | None = None,
+) -> Atom:
+    """Reconstruit un ``Atom``. La ``confidence`` du dict client est **ignorée**.
+
+    Passer ``confidence=`` (serveur) ou ``action`` / ``stats`` / ``execution``
+    pour recalculer via ``server_atom_confidence``.
+    """
+    # Indice client éventuel : jamais utilisé pour un seuil.
+    _ = raw.get("confidence")
     if confidence is not None:
-        confidence = max(0.0, min(1.0, confidence))
+        try:
+            conf: float | None = max(0.0, min(1.0, float(confidence)))
+        except (TypeError, ValueError):
+            conf = None
+    else:
+        conf = server_atom_confidence(
+            raw,
+            action=action,
+            stats=stats,
+            execution=execution,
+            effect=effect,
+        )
     return Atom(
         str(raw.get("domain") or "symbolic"),
         str(raw.get("pred") or ""),
@@ -317,8 +382,14 @@ def atom_from_dict(raw: dict[str, Any]) -> Atom:
         None if raw.get("value") is None else str(raw.get("value")),
         None if not raw.get("cmp") else str(raw.get("cmp")),
         None if raw.get("high") is None else str(raw.get("high")),
-        confidence=confidence,
+        confidence=conf,
     )
+
+
+def _resolve_uid(user_id: str | None) -> str:
+    from auth.bind_user import resolve_user_id
+
+    return resolve_user_id(user_id)
 
 
 def _now() -> str:
@@ -573,7 +644,9 @@ def _passive_for(user_id: str, monde, action, horizon: int):
     try:
         from world import passive_transitions as pt
 
-        uid = (user_id or "").strip() or "default"
+        uid = str(user_id or "").strip()
+        if not uid:
+            return None
 
         def lookup(ref, horizon_s, current):
             return pt.expected_change(uid, ref, horizon_s, current)
@@ -588,7 +661,9 @@ def _passive_explains_for(user_id: str):
     try:
         from world import passive_transitions as pt
 
-        uid = (user_id or "").strip() or "default"
+        uid = str(user_id or "").strip()
+        if not uid:
+            return None
 
         def explain(before_atom, after_atom, dt_s):
             return pt.explains(uid, before_atom, after_atom, dt_s)
@@ -649,7 +724,10 @@ def _observe_world(user_id: str) -> Monde | None:
 
 def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
     """Imagine puis, si c'est possible, met la proposition en attente."""
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = _resolve_uid(user_id)
+    except ValueError as exc:
+        return {"ok": False, "queued": False, "error": str(exc)}
     imagined = imagine(monde, action)
     if not imagined.get("ok"):
         out = dict(imagined)
@@ -681,13 +759,22 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
     try:
         from world.prediction import predict
 
+        stats = _stats_for(uid, action.name, execution)
         bound = Action(
             action.name,
             preconditions=action.preconditions,
-            add=tuple(atom_from_dict(a) for a in add),
+            add=tuple(
+                atom_from_dict(
+                    a,
+                    action=action.name,
+                    stats=stats,
+                    execution=execution,
+                    effect="add",
+                )
+                for a in add
+            ),
             delete=action.delete,
         )
-        stats = _stats_for(uid, action.name, execution)
         from world.prediction import DEFAULT_HORIZON_S, HORIZON_S
 
         horizon = int(HORIZON_S.get(action.name, DEFAULT_HORIZON_S))
@@ -728,7 +815,10 @@ def submit_action(user_id: str, action: Action, monde: Monde) -> dict[str, Any]:
 
 
 def list_proposals(user_id: str, *, statut: str = "pending") -> dict[str, Any]:
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = _resolve_uid(user_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "data": [], "count": 0}
     rows = [_public(e) for e in _list_rows(uid, statut)]
     return {"ok": True, "user_id": uid, "data": rows, "count": len(rows)}
 
@@ -740,7 +830,10 @@ def decide_proposal(
     accept: bool,
     writers: dict[str, Callable] | None = None,
 ) -> dict[str, Any]:
-    uid = (user_id or "").strip() or "default"
+    try:
+        uid = _resolve_uid(user_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     entry = _fetch(proposal_id)
     if not entry or entry.get("user_id") != uid:
         return {"ok": False, "error": "proposition introuvable"}

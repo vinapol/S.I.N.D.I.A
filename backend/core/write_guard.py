@@ -109,7 +109,11 @@ def _phrase(item: dict) -> str:
 
 
 def assess_write(graph: dict, change: tuple) -> dict | None:
-    """``None`` si l'écriture est possible. Sinon un dict ``ok: False`` pour le HITL."""
+    """``None`` si l'écriture est possible. Sinon un dict ``ok: False`` pour le HITL.
+
+    Les relations système sont refusées en amont (``relations_ops`` /
+    ``refuse_system_relation``) pour laisser le seed ``allow_system=True``.
+    """
     fresh = new_contradictions(graph, _apply(graph, change))
     if not fresh:
         return None
