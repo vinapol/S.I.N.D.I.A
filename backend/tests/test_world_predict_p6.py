@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from datetime import datetime, timezone
 
 import world.predict as pred
@@ -9,6 +10,19 @@ from world.digital_state import build_digital_state
 
 
 FIXED_T = datetime(2026, 11, 29, 19, 0, 0, tzinfo=timezone.utc)
+
+
+def test_default_off_without_env_var(monkeypatch):
+    """Sans WORLD_PREDICT_ACTIVE : réponse contient WORLD_PREDICT_ACTIVE off."""
+    monkeypatch.delenv("WORLD_PREDICT_ACTIVE", raising=False)
+    mod = importlib.reload(pred)
+    try:
+        out = mod.predict_state(user_id="moise")
+        assert "WORLD_PREDICT_ACTIVE off" in (out.get("error") or "")
+        assert out.get("skipped") or out.get("ok") is False
+    finally:
+        importlib.reload(pred)
+        pred.clear_predict_state()
 
 LEGACY = {
     "ok": True,
