@@ -21,11 +21,25 @@ def main() -> int:
             audio, sr = t._generate_audio(text, voice)
             out = t._write_wav_processed(audio, sr, "kokoro", voice)
         elif engine == "xtts":
+            # Défense : ref absente → piper local (jamais edge). Erreur propre si modèle absent.
             if not t.TTS_VOICE_REF.is_file():
-                out = {
-                    "ok": False,
-                    "error": f"référence voix absente : {t.TTS_VOICE_REF}",
-                }
+                t._warn_xtts_fallback_once()
+                pvoice = voice
+                if not pvoice or pvoice in ("friday_clone",) or pvoice == t.TTS_VOICE:
+                    pvoice = t._piper_voice_default()
+                pvoice = t._resolve_voice(pvoice)
+                if not t._piper_onnx_ready(pvoice):
+                    out = {
+                        "ok": False,
+                        "error": (
+                            f"référence voix absente ({t.TTS_VOICE_REF}) et modèle "
+                            f"piper introuvable : {pvoice} (pas de fallback edge)"
+                        ),
+                    }
+                else:
+                    audio, sr = t._generate_piper(text, pvoice)
+                    out = t._write_wav_processed(audio, sr, "piper", pvoice)
+                    out["fallback_from"] = "xtts"
             else:
                 from voice.xtts_engine import synthesize_to_file
 

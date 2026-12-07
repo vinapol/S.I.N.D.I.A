@@ -2,7 +2,23 @@
 
 from __future__ import annotations
 
+import importlib
+
 import memory.auto_accept as aa
+
+
+def test_default_no_auto_accept(monkeypatch):
+    """Sans HITL_AUTO_ACCEPT : pas d'auto-accept (défaut 0)."""
+    monkeypatch.delenv("HITL_AUTO_ACCEPT", raising=False)
+    mod = importlib.reload(aa)
+    try:
+        assert mod.ACTIVE is False
+        assert not mod.eligible_relation(
+            {"support": 99, "source": "user"}, source_confiance=1.0
+        )
+        assert mod.status()["active"] is False
+    finally:
+        importlib.reload(aa)
 
 
 def test_support_from_source_generalize():

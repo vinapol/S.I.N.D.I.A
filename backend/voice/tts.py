@@ -158,6 +158,8 @@ _SYMBOL_RE = re.compile(r"[∈∉⊆⊇∪∩∖×→]")
 
 _pipelines: dict[str, object] = {}
 _piper_voices: dict[str, object] = {}
+# Un seul warning si xtts sans TTS_VOICE_REF → fallback piper (jamais edge).
+_xtts_missing_ref_warned = False
 
 _PUNCT_EXCL_RE = re.compile(r"[!¡]+")
 _PUNCT_ELLIPSIS_RE = re.compile(r"…|\.\.\.+")
@@ -279,6 +281,40 @@ def _resolve_voice(voice: str | None) -> str:
     if TTS_ENGINE == "edge" and chosen in _KOKORO_TO_EDGE:
         return _KOKORO_TO_EDGE[chosen]
     return chosen
+
+
+def _piper_voice_default() -> str:
+    return _PROF.get("voice_piper") or "fr_FR-siwis-medium"
+
+
+def _piper_onnx_ready(voice: str) -> bool:
+    """True si .onnx + .json locaux existent (sans téléchargement)."""
+    name = voice[:-5] if voice.endswith(".onnx") else voice
+    onnx = PIPER_MODELS_DIR / f"{name}.onnx"
+    return onnx.is_file() and onnx.with_suffix(".onnx.json").is_file()
+
+
+def _warn_xtts_fallback_once() -> None:
+    """Un seul message au premier fallback xtts → piper."""
+    global _xtts_missing_ref_warned
+    if _xtts_missing_ref_warned:
+        return
+    _xtts_missing_ref_warned = True
+    print(
+        f"[tts] WARNING: TTS_VOICE_REF absent ({TTS_VOICE_REF}) — "
+        "fallback piper local (jamais edge).",
+        file=sys.stderr,
+    )
+
+
+def _effective_tts_engine() -> str:
+    """Si TTS_ENGINE=xtts et TTS_VOICE_REF manquant → piper (jamais edge)."""
+    if TTS_ENGINE != "xtts":
+        return TTS_ENGINE
+    if TTS_VOICE_REF.is_file():
+        return "xtts"
+    _warn_xtts_fallback_once()
+    return "piper"
 
 
 def _ensure_piper_model(voice: str) -> Path:
@@ -574,9 +610,24 @@ def speak(text: str, voice: str | None = None) -> dict:
     if not text:
         return {"ok": False, "error": "texte vide après nettoyage"}
 
+    engine = _effective_tts_engine()
     chosen = _resolve_voice(voice)
+
+    # xtts sans ref → piper local ; jamais edge. Modèle piper absent → erreur propre.
+    if TTS_ENGINE == "xtts" and engine == "piper":
+        if not voice or chosen in ("friday_clone",) or chosen == TTS_VOICE:
+            chosen = _resolve_voice(_piper_voice_default())
+        if not _piper_onnx_ready(chosen):
+            return {
+                "ok": False,
+                "error": (
+                    f"référence voix absente ({TTS_VOICE_REF}) et modèle piper "
+                    f"introuvable : {chosen} (pas de fallback edge)"
+                ),
+            }
+
     try:
-        if TTS_ENGINE == "edge":
+        if engine == "edge":
             path = _generate_edge(text, chosen)
             return {
                 "ok": True,
@@ -588,9 +639,9 @@ def speak(text: str, voice: str | None = None) -> dict:
                 "lang_code": lang_code_for_voice(chosen),
             }
         # piper / xtts / kokoro : libs natives → subprocess isolé
-        if TTS_ENGINE in ("piper", "xtts", "kokoro"):
-            return _speak_isolated(TTS_ENGINE, text, chosen)
-        return {"ok": False, "error": f"moteur TTS inconnu: {TTS_ENGINE}"}
+        if engine in ("piper", "xtts", "kokoro"):
+            return _speak_isolated(engine, text, chosen)
+        return {"ok": False, "error": f"moteur TTS inconnu: {engine}"}
     except Exception as e:
         return {"ok": False, "error": f"tts failed: {e}"}
 
