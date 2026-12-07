@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import time
@@ -27,19 +28,58 @@ def container_name_for(slug: str, suffix: str | None = None) -> str:
     return f"sindia-ide-{safe}-{token}"
 
 
-def podman_rm_force(name: str, *, timeout: float = 10.0) -> None:
-    """Arrêt/nettoyage forcé — utilisé après timeout ou stop explicite."""
+def _podman_container_exists(name: str, *, timeout: float = 5.0) -> bool:
+    """True si un conteneur portant exactement ``name`` existe encore."""
     if not name:
-        return
+        return False
     try:
-        subprocess.run(
-            ["podman", "rm", "-f", name],
+        proc = subprocess.run(
+            ["podman", "container", "exists", name],
             capture_output=True,
             timeout=timeout,
             check=False,
         )
+        return proc.returncode == 0
     except Exception:  # noqa: BLE001
-        pass
+        return False
+
+
+def podman_rm_force(
+    name: str,
+    *,
+    timeout: float = 10.0,
+    retries: int = 3,
+    retry_sleep_s: float = 0.25,
+) -> None:
+    """Arrêt/nettoyage forcé — utilisé après timeout ou stop explicite.
+
+    Retries avec ``podman kill`` puis ``rm -f``, et vérifie que le
+    conteneur a disparu (évite les orphelins si ``rm`` est trop tôt).
+    """
+    if not name:
+        return
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            if attempt > 0:
+                subprocess.run(
+                    ["podman", "kill", name],
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            subprocess.run(
+                ["podman", "rm", "-f", name],
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        if not _podman_container_exists(name, timeout=min(5.0, timeout)):
+            return
+        if attempt + 1 < attempts:
+            time.sleep(retry_sleep_s)
 
 
 class PodmanBackend(ExecBackend):
@@ -124,7 +164,6 @@ class PodmanBackend(ExecBackend):
             if env:
                 for k, v in env.items():
                     cmd.extend(["-e", f"{k}={v}"])
-            cmd.extend(["-w", container_cwd, self.image, *([str(a) for a in argv])])
 
             timeout = (
                 float(timeout_s)
@@ -132,6 +171,12 @@ class PodmanBackend(ExecBackend):
                 else float(config.IDE_EXEC_TIMEOUT_S)
             )
             timeout = min(timeout, float(config.IDE_EXEC_TIMEOUT_S))
+            # Runtime kill même si le client Python meurt / TimeoutExpired
+            # arrive avant le nettoyage.
+            runtime_timeout = max(1, int(math.ceil(timeout)) + 1)
+            cmd.extend(["--timeout", str(runtime_timeout)])
+            cmd.extend(["-w", container_cwd, self.image, *([str(a) for a in argv])])
+
             run_kwargs: dict[str, Any] = {
                 "capture_output": True,
                 "text": True,

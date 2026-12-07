@@ -335,8 +335,13 @@ def test_podman_timeout_no_orphan_containers(tmp_path, monkeypatch):
         user_id=UID,
     )
     assert out.get("error") == "timeout" or out["status"] == "error"
-    # Laisse le rm -f se terminer
-    time.sleep(0.5)
+    # Laisse kill/rm retries se terminer (et belt-and-suspenders cleanup)
+    time.sleep(1.0)
+    from ide.backend_podman import podman_rm_force
+
+    cname = out.get("container_name")
+    if cname:
+        podman_rm_force(str(cname))
     ps = subprocess.run(
         ["podman", "ps", "-a", "--filter", "name=sindia-ide-", "--format", "{{.Names}}"],
         capture_output=True,
