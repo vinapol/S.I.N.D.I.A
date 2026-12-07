@@ -139,6 +139,7 @@ def _seed_trials_and_propose():
             row["value"],
             row["ok"],
             now=T0,
+            server_side=True,
         )
     return thr.maybe_propose_thresholds(
         UID,
@@ -215,6 +216,7 @@ def test_rejection_cooldown_keeps_active_and_preference_only(monkeypatch):
             row["value"],
             row["ok"],
             now=T0,
+            server_side=True,
         )
     prop = thr.maybe_propose_thresholds(
         UID,
@@ -241,6 +243,7 @@ def test_rejection_cooldown_keeps_active_and_preference_only(monkeypatch):
             row["value"],
             row["ok"],
             now=T0 + 7 * DAY,
+            server_side=True,
         )
     again = thr.maybe_propose_thresholds(
         UID,
@@ -259,6 +262,7 @@ def test_rejection_cooldown_keeps_active_and_preference_only(monkeypatch):
             row["value"],
             row["ok"],
             now=T0 + 15 * DAY,
+            server_side=True,
         )
     later = thr.maybe_propose_thresholds(
         UID,
@@ -292,7 +296,8 @@ def test_memory_fallback_when_postgres_fails(monkeypatch):
     monkeypatch.setattr(thr, "_pg_conn", boom)
     try:
         res = thr.record_trial(
-            UID, "lancer_tests", "ram_max", "machine.ram_pct", 40.0, True, now=T0
+            UID, "lancer_tests", "ram_max", "machine.ram_pct", 40.0, True, now=T0,
+            server_side=True,
         )
         assert res["store"] == "memory"
         assert len(thr.list_trials(UID)) == 1
@@ -376,6 +381,7 @@ def test_integration_hitl_with_mocked_executor(monkeypatch):
             row["value"],
             row["ok"],
             now=T0,
+            server_side=True,
         )
     # Forcer le tunable cpu sur explorer_code
     prop = thr.maybe_propose_thresholds(

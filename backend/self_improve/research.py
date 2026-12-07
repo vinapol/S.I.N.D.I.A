@@ -26,7 +26,21 @@ _LOG = logging.getLogger("sindia.self_improve.research")
 
 # PEP 508-ish name: letters/digits, . _ - ; starts with alnum
 _LIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_LIB_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+# Version stricte : chiffres et segments . _ + - (pas d'URL, pas de path)
+_LIB_VERSION_RE = re.compile(
+    r"^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*|[A-Za-z0-9]+))*(?:[._+-][A-Za-z0-9]+)*$"
+)
+# Registre allowlist — libs jamais exécutées ici, seulement proposées HITL.
+_ALLOWED_LIB_REGISTRY: frozenset[str] = frozenset({
+    "rank-bm25",
+    "bm25",
+    "scikit-learn",
+    "numpy",
+    "scipy",
+    "rapidfuzz",
+    "thefuzz",
+    "sentence-transformers",
+})
 
 # Modules / classes d'erreur autorisés pour construire des requêtes live.
 _MODULE_ENUM = frozenset({
@@ -46,12 +60,16 @@ def validate_lib_name(name: str) -> bool:
         return False
     if n.startswith("-") or n.startswith("."):
         return False
-    return bool(_LIB_NAME_RE.match(n))
+    if not _LIB_NAME_RE.match(n):
+        return False
+    return n.casefold() in {x.casefold() for x in _ALLOWED_LIB_REGISTRY}
 
 
 def validate_lib_version(version: str) -> bool:
     v = (version or "").strip()
-    if not v or any(c in v for c in "/:\\"):
+    if not v or any(c in v for c in "/:\\ \t\n"):
+        return False
+    if v.startswith((".", "-", "+")):
         return False
     return bool(_LIB_VERSION_RE.match(v))
 

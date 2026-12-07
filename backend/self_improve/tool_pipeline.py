@@ -4,7 +4,7 @@ Remplace le hot-path code_forge (S0). Après merge : ``mark_weakness_verified``
 seulement si la télémétrie confirme un gain (prédiction vs observation).
 
 HITL : exiger ``decision_id`` serveur (``hitl_decisions``), jamais un booléen
-client. ``fake_metrics`` réservé aux tests (env pytest / kw privé).
+client. Faux scores : uniquement via monkeypatch de tests (pas de flag client).
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def export_patch_safe(
             seen.add(key)
             union.append(str(p))
 
-    gate = assert_patch_allowed(union)
+    gate = assert_patch_allowed(union, patch_text=patch_text)
     if not gate.get("ok"):
         append_audit(
             "hitl_decision",
@@ -200,7 +200,7 @@ def run_tool_pipeline(
     """Pipeline : scaffold IDE → install HITL → eval → export si mieux → tool_request.
 
     ``decision_id`` : jeton HITL serveur one-shot (``approve_decision``).
-    ``_testing`` : kw-only privé — ``fake_metrics`` uniquement sous pytest.
+    ``_testing`` : kw-only privé réservé aux tests (monkeypatch préféré).
     """
     if not is_enabled():
         return {"ok": False, "error": "self_improve_disabled"}
@@ -253,7 +253,7 @@ def run_tool_pipeline(
         "workspace": workspace.get("slug"),
     }
 
-    # fake_metrics : uniquement sous pytest (pas de flag client allow_*).
+    # Faux scores : uniquement sous pytest via kw privé (tests monkeypatchent sinon).
     fake_metrics = None
     if _testing_context() and isinstance(_testing, dict):
         fake_metrics = _testing.get("fake_metrics")

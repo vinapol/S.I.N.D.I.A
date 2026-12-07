@@ -126,32 +126,31 @@ def test_pipeline_eval_and_export():
     assert out["install_hitl"]["needs_hitl"] is True
 
 
-def test_fake_metrics_flag_alone_does_nothing(monkeypatch):
-    """Sans PYTEST_CURRENT_TEST, allow_fake_metrics ne force pas le score."""
+def test_fake_metrics_outside_pytest_refused(monkeypatch):
+    """Hors contexte pytest, un kw fake_metrics ne force pas le score."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     paths = ["tools/user/rank_helper.py"]
     patch = "+x\n"
     approved = approve_decision(
         "test-pipe", PROPOSAL, patch_text=patch, patch_paths=paths, human_channel=True
     )
-    # Simule un appel « prod » : pas de contexte pytest
     import self_improve.tool_pipeline as tp
+    import self_improve.eval_harness as eh
 
     monkeypatch.setattr(tp, "_testing_context", lambda: False)
+    monkeypatch.setattr(eh, "_testing_context", lambda: False)
     out = run_tool_pipeline(
         "test-pipe",
         PROPOSAL,
         decision_id=approved["decision_id"],
         patch_paths=paths,
         patch_text=patch,
-        _testing={
-            "fake_metrics": {"score": 0.99, "pass_rate": 1.0},
-            "allow_fake_metrics": True,
-        },
+        _testing={"fake_metrics": {"score": 0.99, "pass_rate": 1.0}},
     )
-    # Sans fake, le score réel (baseline) ne doit pas être forcé à better
-    # (peut ok ou pas selon baseline) — l'essentiel : pas de fake appliqué.
-    if out.get("ok") and out.get("eval"):
+    # Soit refus fake_metrics, soit eval sans flag fake
+    if not out.get("ok"):
+        assert out.get("error") == "fake_metrics_forbidden"
+    elif out.get("eval"):
         assert out["eval"].get("fake") is not True
 
 

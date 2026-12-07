@@ -1,9 +1,12 @@
-"""B5 — zone interdite : patch sur auth/tokens refusé avant HITL."""
+"""B5 — zone interdite : contournements refusés avant HITL."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from self_improve.forbidden import (
     assert_patch_allowed,
+    diff_has_forbidden_ops,
     is_forbidden_path,
     paths_from_unified_diff,
 )
@@ -41,17 +44,25 @@ def test_midpath_backend_segment_forbidden():
     """Tout avant un segment backend ne doit pas être ignoré (évasion CI)."""
     assert is_forbidden_path("tests/backend/world/conftest.py") is True
     assert is_forbidden_path("evil/backend/tools/user/x.py") is True
+    assert is_forbidden_path("auth/backend/world/x.py") is True
     out = assert_patch_allowed(["tests/backend/world/conftest.py"])
     assert out["ok"] is False
+    out2 = assert_patch_allowed(["auth/backend/world/x.py"])
+    assert out2["ok"] is False
 
 
-def test_world_and_executors_forbidden():
-    """Allowlist = tools/user/ seulement — pas world/ ni boucle de récompense."""
-    assert is_forbidden_path("world/prediction.py") is True
+def test_world_reward_loop_forbidden_named_allowlist():
+    """Allowlist = tools/user/ + world/ nommés — pas la boucle de récompense."""
     assert is_forbidden_path("world/executors.py") is True
     assert is_forbidden_path("world/decision.py") is True
-    assert is_forbidden_path("world/daily_objectives.py") is True
+    assert is_forbidden_path("world/compare_outcome.py") is True
+    assert is_forbidden_path("world/threshold_learning.py") is True
+    assert is_forbidden_path("world/__init__.py") is True
     assert is_forbidden_path("world/action_stats.py") is True
+    assert is_forbidden_path("world/daily_objectives.py") is True
+    # Fichier nommé autorisé
+    assert is_forbidden_path("world/prediction.py") is False
+    assert is_forbidden_path("backend/world/prediction.py") is False
 
 
 def test_self_improve_config_forbidden():
@@ -70,6 +81,8 @@ def test_safe_path_allowed():
     out = assert_patch_allowed(["tools/user/foo.py"])
     assert out["ok"] is True
     assert out["forbidden"] == []
+    out_w = assert_patch_allowed(["world/prediction.py", "tools/user/foo.py"])
+    assert out_w["ok"] is True
 
 
 def test_mixed_patch_refused_entirely():
@@ -81,7 +94,7 @@ def test_mixed_patch_refused_entirely():
     assert any("auth" in p for p in out["forbidden"])
 
 
-def test_paths_from_unified_diff():
+def test_paths_from_unified_diff_and_copy_refused():
     patch = """\
 diff --git a/tools/user/ok.py b/tools/user/ok.py
 --- a/tools/user/ok.py
@@ -107,7 +120,62 @@ copy to .github/workflows/x.yml
     assert any("tools/user/new.py" in p for p in paths)
     assert any(".github/workflows/x.yml" in p for p in paths)
 
-    # copy to CI → refus à l'assert
-    out = assert_patch_allowed(paths)
+    out = assert_patch_allowed(paths, patch_text=patch)
     assert out["ok"] is False
-    assert any(".github" in p or "workflows" in p for p in out["forbidden"])
+    assert any(
+        ".github" in p or "workflows" in p or p == "copy_forbidden"
+        for p in out["forbidden"]
+    )
+
+
+def test_binary_and_exec_mode_refused():
+    binary = (
+        "diff --git a/tools/user/x.bin b/tools/user/x.bin\n"
+        "Binary files a/tools/user/x.bin and b/tools/user/x.bin differ\n"
+    )
+    assert "binary_patch" in diff_has_forbidden_ops(binary)
+    out = assert_patch_allowed(["tools/user/x.bin"], patch_text=binary)
+    assert out["ok"] is False
+
+    exec_mode = (
+        "diff --git a/tools/user/run.sh b/tools/user/run.sh\n"
+        "new file mode 100755\n"
+        "--- /dev/null\n"
+        "+++ b/tools/user/run.sh\n"
+        "@@ -0,0 +1 @@\n"
+        "+#!/bin/sh\n"
+    )
+    assert "exec_mode_100755" in diff_has_forbidden_ops(exec_mode)
+    out2 = assert_patch_allowed(["tools/user/run.sh"], patch_text=exec_mode)
+    assert out2["ok"] is False
+
+
+def test_symlink_mode_and_resolved_target_forbidden(tmp_path, monkeypatch):
+    symlink_diff = (
+        "diff --git a/tools/user/link.py b/tools/user/link.py\n"
+        "new file mode 120000\n"
+        "--- /dev/null\n"
+        "+++ b/tools/user/link.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+auth/users.py\n"
+    )
+    assert "symlink_mode_120000" in diff_has_forbidden_ops(symlink_diff)
+    out = assert_patch_allowed(["tools/user/link.py"], patch_text=symlink_diff)
+    assert out["ok"] is False
+
+    # Symlink existant vers zone interdite → recontrôle après résolution
+    from self_improve import forbidden as forb
+
+    backend_root = Path(forb.__file__).resolve().parents[1]
+    link = backend_root / "tools" / "user" / "_test_symlink_escape.py"
+    target = backend_root / "auth" / "users.py"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        if target.exists():
+            link.symlink_to(target)
+            assert is_forbidden_path("tools/user/_test_symlink_escape.py") is True
+    finally:
+        if link.exists() or link.is_symlink():
+            link.unlink()

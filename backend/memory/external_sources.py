@@ -127,6 +127,7 @@ def ingest_text(
             user_id=user_id,
             source=source,
             confiance=confiance,
+            channel="server",
         )
         if res.get("ok"):
             faits_crees.append(res.get("data") or {})
