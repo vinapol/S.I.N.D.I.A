@@ -1,5 +1,8 @@
+import type { SidebarTab } from "../../types/chat";
+
 export const SIDE_LABELS = {
   chats: "Toutes",
   docs: "Bibliothèque",
   relations: "Graphe",
-} as const;
+  self: "Auto-amélioration",
+} as const satisfies Record<SidebarTab, string>;
