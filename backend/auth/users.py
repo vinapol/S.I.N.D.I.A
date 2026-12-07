@@ -128,8 +128,15 @@ def create_user(
     *,
     display_name: str = "",
 ) -> dict:
+    from core.identity import is_valid_user_id
+
     uid = (user_id or "").strip()
-    if not uid or len(password or "") < 8:
+    if not is_valid_user_id(uid):
+        return {
+            "ok": False,
+            "error": "user_id invalide (1–64: lettres, chiffres, . _ @ + -)",
+        }
+    if len(password or "") < 8:
         return {"ok": False, "error": "user_id ou mot de passe trop court (min 8)"}
     conn = get_connection()
     try:

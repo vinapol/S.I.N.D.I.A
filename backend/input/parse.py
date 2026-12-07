@@ -14,7 +14,7 @@ from input.models import get_llm_client
 from input.ollama_chat import ollama_chat
 from input.parse_guard import correct_intent, fast_path
 from input.parse_prompt import SYSTEM_PROMPT
-from core.identity import DEFAULT_USER_ID, prompt_safe_user_id
+from core.identity import DEFAULT_USER_ID, InvalidUserId, prompt_safe_user_id
 
 load_dotenv(Path(__file__).parent.parent / ".env", override=True)
 
@@ -172,8 +172,11 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
     par pattern (fast_path) ne passent JAMAIS par le LLM — la latence ne
     dépend plus de l'inférence locale. Filtre muet → LLM comme avant.
     """
-    # Identité jeton / validée — jamais de raw client dans les prompts système.
-    user_id = prompt_safe_user_id(user_id)
+    # Identité jeton telle quelle ; claim client invalide → erreur (pas de repli propriétaire).
+    try:
+        user_id = prompt_safe_user_id(user_id)
+    except InvalidUserId as exc:
+        return {"ok": False, "error": str(exc) or "user_id invalide"}
     fp = fast_path(message)
     if fp is not None:
         intent, payload = fp
@@ -188,7 +191,7 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
                 {
                     "role": "system",
                     "content": (
-                        f'Contexte: user_id="{user_id}". Recopie cette valeur dans payload.user_id. '
+                        f"Contexte: user_id={user_id!r}. Recopie cette valeur dans payload.user_id. "
                         'Réponds UNIQUEMENT un objet JSON avec les clés "intent" et "payload" '
                         '(pas "type" / "slots").'
                     ),

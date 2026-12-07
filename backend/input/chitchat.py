@@ -8,7 +8,7 @@ from typing import Any
 
 from input.ollama_chat import ollama_chat
 from input.persona import CHITCHAT_PROMPT
-from core.identity import DEFAULT_USER_ID, prompt_safe_user_id
+from core.identity import DEFAULT_USER_ID, InvalidUserId, prompt_safe_user_id
 from memory.trust import (
     is_external_source,
     is_trusted_graph_fact,
@@ -140,13 +140,14 @@ def _build_messages(
     memory_facts: list[dict[str, Any]] | None,
 ) -> list[dict[str, str]]:
     social = _is_social(message)
-    safe_uid = prompt_safe_user_id(user_id)
+    # user_id déjà résolu par chitchat() ; ne pas re-sanitizer vers le propriétaire.
+    safe_uid = user_id
     messages: list[dict[str, str]] = [
         {"role": "system", "content": CHITCHAT_PROMPT},
         {"role": "system", "content": _TRANSLATOR_RULES.strip()},
         {
             "role": "system",
-            "content": f"Interlocuteur: user_id={safe_uid}",
+            "content": f"Interlocuteur: user_id={safe_uid!r}",
         },
     ]
 
@@ -287,7 +288,10 @@ def chitchat(
     history: list[dict[str, Any]] | None = None,
     memory_facts: list[dict[str, Any]] | None = None,
 ) -> dict:
-    user_id = prompt_safe_user_id(user_id)
+    try:
+        user_id = prompt_safe_user_id(user_id)
+    except InvalidUserId as exc:
+        return {"ok": False, "error": str(exc) or "user_id invalide"}
     graphish, grounded_sql, untrusted = partition_memory_facts(
         user_id, memory_facts
     )
