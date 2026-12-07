@@ -66,7 +66,11 @@ define SINDIA_LAN_WARN
 endef
 
 .PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
-	env reset-db shell-postgres health pull
+	env reset-db shell-postgres health pull ide-image ide-image-check
+
+# Image IDE locale (Podman rootless) — aucun push registre
+IDE_IMAGE_VERSION ?= 0.1.0
+IDE_IMAGE_MAX_MB ?= 2500
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
@@ -248,3 +252,12 @@ health: ## Ping rapide des ports locaux
 
 pull: ## Tire les images Docker
 	$(COMPOSE) pull
+
+ide-image: ## Construit sindia-ide-base en local (Podman rootless, ≤ IDE_IMAGE_MAX_MB Mo, aucun push)
+	IDE_IMAGE_VERSION=$(IDE_IMAGE_VERSION) IDE_IMAGE_MAX_MB=$(IDE_IMAGE_MAX_MB) \
+		./scripts/ide-build-image.sh
+
+ide-image-check: ## Vérifie spec/Containerfile + taille de l'image taguée (sans rebuild)
+	cd $(BACKEND) && PYTHONPATH=. ../$(PY) -m pytest tests/test_ide_image_spec.py -q --tb=short
+	IDE_IMAGE_VERSION=$(IDE_IMAGE_VERSION) IDE_IMAGE_MAX_MB=$(IDE_IMAGE_MAX_MB) \
+		./scripts/ide-build-image.sh --check

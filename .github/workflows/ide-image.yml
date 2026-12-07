@@ -1,0 +1,53 @@
+# Construit / vérifie sindia-ide-base uniquement quand l'image ou la spec change.
+# Construction locale CI : aucun push vers un registre.
+name: ide-image
+
+on:
+  pull_request:
+    paths:
+      - "backend/ide/image/**"
+      - "backend/ide/ide.spec.json"
+      - "scripts/ide-build-image.sh"
+      - ".github/workflows/ide-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/ide/image/**"
+      - "backend/ide/ide.spec.json"
+      - "scripts/ide-build-image.sh"
+      - ".github/workflows/ide-image.yml"
+
+jobs:
+  ide-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Spec / Containerfile unit tests
+        working-directory: backend
+        run: |
+          PYTHONPATH=. python -m pytest tests/test_ide_image_spec.py -q --tb=short
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Build local image (no registry push)
+        env:
+          IDE_IMAGE_VERSION: "0.1.0"
+          IDE_IMAGE_MAX_MB: "2500"
+          # Base absente du runner : tirer uniquement la couche FROM (pas de push).
+          IDE_BUILD_PULL: "missing"
+        run: |
+          ./scripts/ide-build-image.sh
+          echo "Skipping registry push (local-only policy)."
+
+      - name: Smoke (network none)
+        run: |
+          podman run --rm --network none sindia-ide-base:0.1.0 \
+            sh -c 'git --version && python3 -V && node -v && rg --version && ruff --version && eslint -v && shellcheck --version'
