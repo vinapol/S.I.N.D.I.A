@@ -170,6 +170,23 @@ def probe_all() -> dict[str, Any]:
         selected = "disabled"
         reason = f"IDE_BACKEND inconnu: {prefer}"
 
+    hitl_scope_cfg = (getattr(config, "IDE_HITL_SCOPE", None) or "sensitive").strip().lower()
+    if hitl_scope_cfg not in {"all", "sensitive"}:
+        hitl_scope_cfg = "sensitive"
+    # Fail-closed : sensitive → all si isolement non confirmé.
+    isolation_ok = False
+    if selected == "podman":
+        isolation_ok = bool(
+            podman.get("available") and podman.get("image_ok") and podman.get("cgroup_v2")
+        )
+    elif selected == "bwrap":
+        isolation_ok = bool(bwrap.get("available"))
+    hitl_scope_effective = (
+        "all"
+        if hitl_scope_cfg == "sensitive" and not isolation_ok
+        else hitl_scope_cfg
+    )
+
     return {
         "ide_enabled": bool(config.IDE_ENABLED),
         "prefer": prefer,
@@ -178,6 +195,9 @@ def probe_all() -> dict[str, Any]:
         "podman": podman,
         "bwrap": bwrap,
         "require_hitl": bool(config.IDE_REQUIRE_HITL),
+        "hitl_scope": hitl_scope_cfg,
+        "hitl_scope_effective": hitl_scope_effective,
+        "isolation_confirmed": isolation_ok,
         "image": config.IDE_IMAGE,
         "root": str(config.SINDIA_IDE_ROOT),
     }
