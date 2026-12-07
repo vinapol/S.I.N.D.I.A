@@ -191,3 +191,11 @@ def test_propose_candidates_filters_ast_keeps_core_subsets():
         cands2[0].get("rel") or "",
         cands2[0]["droite"],
     )
+
+
+def test_noise_min_len_user_facts():
+    """Faits utilisateur : symbole d'1 lettre accepté avec min_len=1."""
+    from world.graph_feed import is_ast_noise_candidate
+
+    assert is_ast_noise_candidate("instance", "x", "", "a1", min_len=1) is False
+    assert is_ast_noise_candidate("instance", "x", "", "a1") is True

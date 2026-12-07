@@ -282,6 +282,12 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
         None, g.get("negatives"),
     )
     base_hit = sub_hit or (element, set_name) in base["instances"]
+    blocked_by_exception: list[tuple[str, str, str]] = []
+    for cond, concl, exc in g.get("rules") or set():
+        if not exc or concl != set_name:
+            continue
+        if (element, cond) in base["instances"] and (element, exc) in base["instances"]:
+            blocked_by_exception.append((cond, concl, exc))
     proof: dict = {}
     if hit and not negated:
         try:
@@ -302,6 +308,7 @@ def deduce_membership(user_id: str, element: str, set_name: str) -> dict:
             and hit
             and not base_hit
         ),
+        "blocked_by_exception": blocked_by_exception,
         "applications": derived.get("applications") or [],
         "equiv_relations": derived.get("equiv_relations") or [],
         "proof": proof,

@@ -308,6 +308,30 @@ def _template_reply(task: str, result: dict[str, Any], question: str | None = No
             return f"Je ne peux pas déduire de localisation de {left} vers {right}."
         return f"Je ne peux pas déduire de relation « {rel} » entre {left} et {right}."
 
+    if task == "deduce_membership":
+        el = result.get("element") or "?"
+        st = result.get("set_name") or "?"
+        if result.get("belongs") and not result.get("negated"):
+            lines = [f"Oui — {el} est un(e) {st}."]
+            proof = result.get("proof") or {}
+            for step in proof.get("steps") or []:
+                detail = (step.get("detail") if isinstance(step, dict) else None) or ""
+                if detail:
+                    lines.append(f"  · {detail}")
+            if result.get("via_rules"):
+                lines.append("  (par la règle)")
+            return "\n".join(lines)
+        if result.get("negated"):
+            return f"Non — {el} n'est pas {st} (négation enregistrée)."
+        blocked = result.get("blocked_by_exception") or []
+        if blocked:
+            cond, concl, exc = blocked[0]
+            return (
+                f"Non — {el} est un(e) {exc} : exception à la règle "
+                f"« tous les {cond} → {concl} »."
+            )
+        return f"Je ne peux pas déduire que {el} est {st} à partir du graphe."
+
     if task == "common_sets":
         left = result.get("left_el") or "?"
         right = result.get("right_el") or "?"
@@ -1099,6 +1123,7 @@ TEMPLATE_TOOLS = {
     "journal_causal",
     "world_simulate",
     "deduce_pair",
+    "deduce_membership",
     "common_sets",
     # Phrase déjà fournie par le tool — ne pas laisser le LLM réécrire en ```xml
     "create_structured_document",

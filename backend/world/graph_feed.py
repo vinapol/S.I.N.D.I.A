@@ -88,8 +88,8 @@ def _clean_sym(raw: str) -> str:
     return s[:64]
 
 
-def _is_noise_symbol(sym: str) -> bool:
-    if not sym or len(sym) < 2:
+def _is_noise_symbol(sym: str, *, min_len: int = 2) -> bool:
+    if not sym or len(sym) < min_len:
         return True
     if _CODE_NOISE_RE.search(sym.replace("_", "")):
         return True
@@ -103,11 +103,13 @@ def is_ast_noise_candidate(
     gauche: str,
     rel: str,
     droite: str,
+    *,
+    min_len: int = 2,
 ) -> bool:
     """True si bruit structurel (AST / symboles code) — à écarter partout."""
     g, d = _clean_sym(gauche), _clean_sym(droite)
     r = _clean_sym(rel) if rel else ""
-    if _is_noise_symbol(g) or _is_noise_symbol(d):
+    if _is_noise_symbol(g, min_len=min_len) or _is_noise_symbol(d, min_len=min_len):
         return True
     if r in AST_PAIR_RELS:
         return True

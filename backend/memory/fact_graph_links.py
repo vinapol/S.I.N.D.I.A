@@ -253,6 +253,7 @@ def commit_graph_for_fact(
                 cand.get("gauche") or "",
                 cand.get("rel") or "",
                 cand.get("droite") or "",
+                min_len=1,
             ):
                 continue
         except Exception:
