@@ -46,13 +46,18 @@ class PodmanBackend(ExecBackend):
     name = "podman"
 
     def __init__(self, image: str | None = None) -> None:
-        self.image = (image or config.IDE_IMAGE).strip() or "sindia-ide-base"
+        try:
+            self.image = config.resolve_ide_image(image)
+        except ValueError:
+            # Conservé pour status/probe ; exec refusera via resolve.
+            self.image = (image or config.IDE_IMAGE or config.DEFAULT_IDE_IMAGE).strip()
 
     def _base_run_args(self, ws_host: str, *, name: str | None = None) -> list[str]:
         mem = f"{int(config.IDE_MEMORY_MB)}m"
         args = [
             "podman",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",
@@ -81,8 +86,9 @@ class PodmanBackend(ExecBackend):
             "/ws",
         ]
         if name:
-            # Après 'run' : --name avant les autres options
-            args[2:2] = ["--name", name]
+            # Après 'run' : --name avant les autres options (--pull reste juste après run)
+            insert_at = args.index("--pull=never") + 1
+            args[insert_at:insert_at] = ["--name", name]
         return args
 
     def exec(
@@ -102,6 +108,10 @@ class PodmanBackend(ExecBackend):
                 return error_result("podman introuvable", duration_ms=_ms(t0))
             if not argv:
                 return error_result("argv vide", duration_ms=_ms(t0))
+            try:
+                self.image = config.resolve_ide_image(self.image)
+            except ValueError as exc:
+                return error_result(str(exc), duration_ms=_ms(t0))
             ws = ensure_workspace_dir(slug)
             # Valide cwd relatif (anti-escape) sans l'utiliser côté hôte pour exec
             try:

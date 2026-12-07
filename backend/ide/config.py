@@ -65,7 +65,9 @@ IDE_PIDS: int = max(16, _int_env("IDE_PIDS", 256))
 IDE_EXEC_TIMEOUT_S: float = max(1.0, _float_env("IDE_EXEC_TIMEOUT_S", 120.0))
 IDE_OUTPUT_MAX_BYTES: int = max(16, _int_env("IDE_OUTPUT_MAX_BYTES", 65536))
 
-IDE_IMAGE: str = (os.getenv("IDE_IMAGE") or "sindia-ide-base").strip() or "sindia-ide-base"
+# Image locale qualifiée uniquement (pas de short-name → registry).
+DEFAULT_IDE_IMAGE: str = "localhost/sindia-ide-base:0.1.0"
+IDE_IMAGE: str = (os.getenv("IDE_IMAGE") or DEFAULT_IDE_IMAGE).strip() or DEFAULT_IDE_IMAGE
 
 # HITL obligatoire pour actions sensibles (delete, install, etc.).
 IDE_REQUIRE_HITL: bool = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
@@ -94,6 +96,31 @@ IDE_PROC_MAX: int = max(1, _int_env("IDE_PROC_MAX", 3))
 IDE_PROC_LOG_BYTES: int = max(1024, _int_env("IDE_PROC_LOG_BYTES", 65536))
 
 
+def is_qualified_ide_image(image: str | None) -> bool:
+    """True si l'image a un préfixe registre/namespace (ex. ``localhost/...``)."""
+    img = (image or "").strip()
+    if not img:
+        return False
+    name = img.split("@", 1)[0]
+    # strip tag : registry/repo:tag → registry/repo
+    if name.startswith("sha256:"):
+        return True
+    # Unqualified short name (alpine, sindia-ide-base) : pas de slash.
+    return "/" in name
+
+
+def resolve_ide_image(image: str | None = None) -> str:
+    """Retourne une image qualifiée ou lève ``ValueError`` si short-name."""
+    img = (image if image is not None else IDE_IMAGE) or DEFAULT_IDE_IMAGE
+    img = str(img).strip() or DEFAULT_IDE_IMAGE
+    if not is_qualified_ide_image(img):
+        raise ValueError(
+            f"IDE_IMAGE non qualifiée refusée: {img!r} "
+            f"(attendu ex. {DEFAULT_IDE_IMAGE!r}, pas de short-name registry)"
+        )
+    return img
+
+
 def reload_from_env() -> None:
     """Recharge les globals depuis l'environnement (tests)."""
     global IDE_ENABLED, IDE_BACKEND, SINDIA_IDE_ROOT
@@ -115,7 +142,7 @@ def reload_from_env() -> None:
     IDE_PIDS = max(16, _int_env("IDE_PIDS", 256))
     IDE_EXEC_TIMEOUT_S = max(1.0, _float_env("IDE_EXEC_TIMEOUT_S", 120.0))
     IDE_OUTPUT_MAX_BYTES = max(16, _int_env("IDE_OUTPUT_MAX_BYTES", 65536))
-    IDE_IMAGE = (os.getenv("IDE_IMAGE") or "sindia-ide-base").strip() or "sindia-ide-base"
+    IDE_IMAGE = (os.getenv("IDE_IMAGE") or DEFAULT_IDE_IMAGE).strip() or DEFAULT_IDE_IMAGE
     IDE_REQUIRE_HITL = _truthy(os.getenv("IDE_REQUIRE_HITL"), "1")
     scope_raw = (os.getenv("IDE_HITL_SCOPE") or "sensitive").strip().lower()
     IDE_HITL_SCOPE = scope_raw if scope_raw in {"all", "sensitive"} else "sensitive"

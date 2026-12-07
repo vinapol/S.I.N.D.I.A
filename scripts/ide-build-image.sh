@@ -22,6 +22,9 @@ fi
 IMAGE_VERSION="${IMAGE_VERSION:-0.1.0}"
 TAG_VERSION="${IMAGE_NAME}:${IMAGE_VERSION}"
 TAG_LATEST="${IMAGE_NAME}:latest"
+# Tag qualifié local (défaut IDE_IMAGE) — évite short-name → registry.
+TAG_LOCALHOST="localhost/${IMAGE_NAME}:${IMAGE_VERSION}"
+TAG_LOCALHOST_LATEST="localhost/${IMAGE_NAME}:latest"
 
 MAX_MB="${IDE_IMAGE_MAX_MB:-2500}"
 CHECK_ONLY=0
@@ -71,7 +74,7 @@ check_size() {
   fi
 }
 
-echo "==> Image cible : ${TAG_VERSION} (+ ${TAG_LATEST})"
+echo "==> Image cible : ${TAG_VERSION} (+ ${TAG_LATEST}, ${TAG_LOCALHOST})"
 echo "==> Containerfile : ${CONTAINERFILE}"
 echo "==> Pull policy : ${PULL_POLICY} (base déjà locale attendue si never)"
 echo "==> Aucun push registre."
@@ -85,20 +88,22 @@ if [[ "${CHECK_ONLY}" -eq 0 ]]; then
     -f "${CONTAINERFILE}" \
     -t "${TAG_VERSION}" \
     -t "${TAG_LATEST}" \
+    -t "${TAG_LOCALHOST}" \
+    -t "${TAG_LOCALHOST_LATEST}" \
     "${ROOT}/backend/ide/image"
 else
-  if ! podman image exists "${TAG_VERSION}"; then
-    echo "Image absente : ${TAG_VERSION} (lance sans --check)." >&2
+  if ! podman image exists "${TAG_LOCALHOST}" && ! podman image exists "${TAG_VERSION}"; then
+    echo "Image absente : ${TAG_LOCALHOST} (lance sans --check)." >&2
     exit 1
   fi
 fi
 
-check_size "${TAG_VERSION}"
+check_size "${TAG_LOCALHOST}"
 
 echo "==> podman system df"
 podman system df || true
 
 echo
 echo "OK. Pour l'API :"
-echo "  IDE_IMAGE=${TAG_VERSION}"
+echo "  IDE_IMAGE=${TAG_LOCALHOST}"
 echo "Aucun registre n'a été contacté en écriture."

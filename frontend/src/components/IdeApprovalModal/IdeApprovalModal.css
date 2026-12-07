@@ -10,7 +10,9 @@
 }
 
 .ide-hitl-dialog {
-  width: min(460px, 94vw);
+  width: min(640px, 96vw);
+  max-height: min(92vh, 900px);
+  overflow: auto;
   background: #0a0e0c;
   color: var(--ink, #e7f0ea);
   border: 1px solid color-mix(in srgb, var(--line, #2a3a32) 80%, transparent);
@@ -129,4 +131,22 @@
   border: 1px solid var(--line, #2a3a32);
   max-height: 10rem;
   overflow: auto;
+}
+
+.ide-hitl-pre-tall {
+  max-height: 18rem;
+}
+
+.ide-hitl-args {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ide-hitl-arg-key {
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted, #8aa);
+  margin-bottom: 0.15rem;
 }

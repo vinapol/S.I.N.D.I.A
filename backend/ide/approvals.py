@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -20,10 +21,11 @@ from ide import config
 TTL_S = 15 * 60
 
 _pending: dict[str, dict[str, Any]] = {}
+_mem_lock = threading.RLock()
 _backend = "auto"
 _schema_ready = False
 
-# Ops toujours sensibles (mode ``sensitive``).
+# Ops toujours sensibles (mode ``sensitive``) — install/export/clone/delete/…
 _SENSITIVE_OPS = frozenset(
     {
         "ide_install",
@@ -39,6 +41,22 @@ _SENSITIVE_OPS = frozenset(
     }
 )
 
+# Toujours gatés même en ``sensitive`` + isolement OK (Ultron).
+_ALWAYS_GATE_OPS = frozenset(
+    {
+        "ide_exec",
+        "exec",
+        "ide_proc_start",
+        "proc_start",
+        "ide_fs_write",
+        "fs_write",
+        "ide_fs_patch",
+        "fs_patch",
+    }
+)
+
+_STATUTS = ("pending", "running", "accepted", "rejected", "expired")
+
 _ENSURE_SQL = (
     """
     CREATE TABLE IF NOT EXISTS ide_approvals (
@@ -48,8 +66,7 @@ _ENSURE_SQL = (
         slug TEXT NOT NULL DEFAULT '',
         args_json JSONB NOT NULL DEFAULT '{}'::jsonb,
         args_hash TEXT NOT NULL,
-        statut TEXT NOT NULL DEFAULT 'pending'
-            CHECK (statut IN ('pending', 'accepted', 'rejected', 'expired')),
+        statut TEXT NOT NULL DEFAULT 'pending',
         summary TEXT NOT NULL DEFAULT '',
         badges JSONB NOT NULL DEFAULT '[]'::jsonb,
         result JSONB,
@@ -105,12 +122,14 @@ def queue_backend() -> str:
 
 def clear_approvals() -> None:
     """Tests : vide la file mémoire."""
-    _pending.clear()
+    with _mem_lock:
+        _pending.clear()
 
 
 def forget_memory() -> None:
     """Simule un redémarrage : seule la table Postgres doit rester."""
-    _pending.clear()
+    with _mem_lock:
+        _pending.clear()
 
 
 def _now() -> datetime:
@@ -222,8 +241,9 @@ def needs_hitl(op: str, args: dict[str, Any] | None = None) -> bool:
     scope = effective_hitl_scope()
     if scope == "all":
         return True
-    if op_norm in _SENSITIVE_OPS:
+    if op_norm in _SENSITIVE_OPS or op_norm in _ALWAYS_GATE_OPS:
         return True
+    # Défense : proc_start avec port (déjà dans ALWAYS, mais garde explicite).
     if op_norm in {"ide_proc_start", "proc_start"} and _has_exposed_port(args):
         return True
     if _requests_new_image(args):
@@ -292,24 +312,70 @@ def compute_badges(op: str, args: dict[str, Any] | None) -> list[dict[str, str]]
     return badges
 
 
+_SUMMARY_KEYS = (
+    "path",
+    "paths",
+    "argv",
+    "cwd",
+    "stdin",
+    "env",
+    "content",
+    "diff",
+    "unified_diff",
+    "patch",
+    "content_hash",
+    "packages",
+    "manager",
+    "url",
+    "op",
+    "message",
+    "args",
+    "extra_args",
+    "bundle",
+    "commit",
+    "copy_to",
+    "staged",
+    "timeout_s",
+    "publish",
+    "ports",
+    "host_port",
+    "expose",
+    "port",
+    "image",
+    "ide_image",
+    "sensitive",
+)
+
+
+def _format_summary_value(key: str, value: Any) -> str:
+    if key in {"content", "diff", "unified_diff", "patch", "stdin"} and isinstance(
+        value, str
+    ):
+        return f"{key} :\n{value}"
+    if isinstance(value, (dict, list)):
+        return f"{key} : {json.dumps(value, ensure_ascii=False, default=str)}"
+    return f"{key} : {value}"
+
+
 def _summary(op: str, slug: str, args: dict[str, Any]) -> str:
+    """Résumé complet des args (tout champ visible dans le popup)."""
     lines = [f"Opération : {op}", f"Workspace : {slug or '(aucun)'}"]
-    if args.get("path"):
-        lines.append(f"Fichier : {args['path']}")
-    if args.get("paths"):
-        lines.append(f"Chemins : {', '.join(str(p) for p in args['paths'])}")
-    if args.get("argv"):
-        lines.append(f"argv : {' '.join(str(a) for a in args['argv'])}")
-    if args.get("packages"):
-        pkgs = args["packages"]
-        if isinstance(pkgs, list):
-            lines.append(f"Paquets : {', '.join(str(p) for p in pkgs)}")
-    if args.get("manager"):
-        lines.append(f"Manager : {args['manager']}")
-    if args.get("url"):
-        lines.append(f"URL : {args['url']}")
-    if args.get("op"):
-        lines.append(f"Sous-op : {args['op']}")
+    seen: set[str] = set()
+    for key in _SUMMARY_KEYS:
+        if key not in args:
+            continue
+        val = args[key]
+        if val in (None, "", [], {}):
+            continue
+        lines.append(_format_summary_value(key, val))
+        seen.add(key)
+    for key in sorted(args.keys()):
+        if key in seen:
+            continue
+        val = args[key]
+        if val in (None, "", [], {}):
+            continue
+        lines.append(_format_summary_value(key, val))
     return "\n".join(lines)
 
 
@@ -337,6 +403,26 @@ def _ensure_schema(conn) -> None:
         return
     for stmt in _ENSURE_SQL:
         conn.execute(stmt)
+    # Assouplit le CHECK statut pour inclure ``running`` (bases déjà créées).
+    try:
+        conn.execute(
+            "ALTER TABLE ide_approvals DROP CONSTRAINT IF EXISTS ide_approvals_statut_check"
+        )
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    try:
+        conn.execute(
+            "ALTER TABLE ide_approvals ADD CONSTRAINT ide_approvals_statut_check "
+            "CHECK (statut IN ('pending', 'running', 'accepted', 'rejected', 'expired'))"
+        )
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
     conn.commit()
     _schema_ready = True
 
@@ -350,7 +436,12 @@ def _pg_conn():
 
 
 def _remember(entry: dict[str, Any]) -> None:
-    _pending[entry["id"]] = entry
+    with _mem_lock:
+        _pending[entry["id"]] = entry
+
+
+def content_hash_of(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
 def _row_values(entry: dict[str, Any]) -> tuple:
@@ -603,14 +694,51 @@ def _execute_op(user_id: str, op: str, slug: str, args: dict[str, Any]) -> dict[
             user_id=user_id,
         )
     elif op in {"ide_export_patch", "export_patch"}:
-        result = svc.export_patch(
+        expected_hash = str(a.get("content_hash") or "").strip()
+        stored_patch = a.get("patch")
+        # Re-calcule le patch (sans copy) et vérifie le hash figé à l'enqueue.
+        fresh = svc.export_patch(
             slug,
             paths=a.get("paths"),
             staged=bool(a.get("staged") or False),
             timeout_s=a.get("timeout_s"),
-            copy_to=a.get("copy_to"),
+            copy_to=None,
             user_id=user_id,
         )
+        fresh_patch = str(
+            (fresh or {}).get("patch")
+            or (fresh or {}).get("stdout")
+            or ""
+        )
+        if expected_hash:
+            actual_hash = content_hash_of(fresh_patch)
+            if actual_hash != expected_hash:
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "error": "content_hash mismatch (patch modifié depuis l'enqueue)",
+                    "expected_hash": expected_hash,
+                    "actual_hash": actual_hash,
+                }
+        elif isinstance(stored_patch, str) and stored_patch:
+            if fresh_patch != stored_patch:
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "error": "patch modifié depuis l'enqueue",
+                }
+        copy_to = a.get("copy_to")
+        if copy_to:
+            result = svc.export_patch(
+                slug,
+                paths=a.get("paths"),
+                staged=bool(a.get("staged") or False),
+                timeout_s=a.get("timeout_s"),
+                copy_to=copy_to,
+                user_id=user_id,
+            )
+        else:
+            result = fresh
     elif op in {"ide_clone_repo", "clone_repo"}:
         result = svc.clone_repo(
             slug,
@@ -666,38 +794,152 @@ def _execute_install(svc, user_id: str, slug: str, args: dict[str, Any]) -> dict
     )
 
 
-def decide_approval(
+def _claim_pending(
     user_id: str,
     approval_id: str,
     *,
     accept: bool,
 ) -> dict[str, Any]:
-    """Accepte (exécute) ou refuse une demande. One-shot + hash + TTL."""
+    """Claim one-shot atomique : pending → running|rejected si non expiré.
+
+    Retourne ``{"ok": True, "entry": ...}`` ou une erreur structurée.
+    """
     uid = (user_id or "").strip() or "default"
-    entry = _fetch(approval_id)
-    if not entry or entry.get("user_id") != uid:
-        return {"ok": False, "error": "approbation introuvable", "http_status": 404}
-    if entry.get("statut") != "pending":
+    now = _now()
+    now_iso = now.isoformat()
+
+    if _backend != "memory":
+        claimed = _claim_pending_pg(uid, approval_id, accept=accept, now=now)
+        if claimed is not None:
+            return claimed
+
+    with _mem_lock:
+        entry = _pending.get(approval_id)
+        if not entry or entry.get("user_id") != uid:
+            # Peut exister seulement en PG déjà lu ailleurs
+            fetched = _fetch(approval_id) if _backend == "memory" else None
+            if fetched and fetched.get("user_id") == uid:
+                entry = fetched
+            else:
+                return {
+                    "ok": False,
+                    "error": "approbation introuvable",
+                    "http_status": 404,
+                }
+        if entry.get("statut") != "pending":
+            return {
+                "ok": False,
+                "error": f"déjà tranchée ({entry.get('statut')})",
+                "statut": entry.get("statut"),
+                "approval": _public(entry),
+            }
+        if _is_expired(entry, now=now):
+            entry["statut"] = "expired"
+            entry["decided_at"] = now_iso
+            _pending[approval_id] = entry
+            return {
+                "ok": False,
+                "error": "approbation expirée",
+                "statut": "expired",
+                "approval": _public(entry),
+            }
+        if not accept:
+            entry["statut"] = "rejected"
+            entry["decided_at"] = now_iso
+            _pending[approval_id] = entry
+            return {"ok": True, "entry": dict(entry), "rejected": True}
+        entry["statut"] = "running"
+        entry["decided_at"] = now_iso
+        _pending[approval_id] = entry
+        return {"ok": True, "entry": dict(entry), "rejected": False}
+
+
+def _claim_pending_pg(
+    uid: str,
+    approval_id: str,
+    *,
+    accept: bool,
+    now: datetime,
+) -> dict[str, Any] | None:
+    """Claim SQL ; ``None`` si repli mémoire nécessaire."""
+    try:
+        conn = _pg_conn()
+    except Exception:
+        return None
+    try:
+        new_statut = "rejected" if not accept else "running"
+        row = conn.execute(
+            f"UPDATE ide_approvals SET statut = %s, decided_at = %s "
+            f"WHERE id = %s AND user_id = %s AND statut = 'pending' "
+            f"AND expires_at > %s RETURNING {_SELECT}",
+            (new_statut, now, approval_id, uid, now),
+        ).fetchone()
+        if row:
+            conn.commit()
+            entry = _row_to_entry(dict(row))
+            if not accept:
+                return {"ok": True, "entry": entry, "rejected": True}
+            return {"ok": True, "entry": entry, "rejected": False}
+
+        # Pas de ligne claimée : distinguer 404 / déjà tranchée / expirée
+        existing = conn.execute(
+            f"SELECT {_SELECT} FROM ide_approvals WHERE id = %s",
+            (approval_id,),
+        ).fetchone()
+        conn.commit()
+        if not existing or str(existing["user_id"]) != uid:
+            return {
+                "ok": False,
+                "error": "approbation introuvable",
+                "http_status": 404,
+            }
+        entry = _row_to_entry(dict(existing))
+        if entry.get("statut") != "pending":
+            return {
+                "ok": False,
+                "error": f"déjà tranchée ({entry.get('statut')})",
+                "statut": entry.get("statut"),
+                "approval": _public(entry),
+            }
+        if _is_expired(entry, now=now):
+            entry["statut"] = "expired"
+            entry["decided_at"] = now.isoformat()
+            _persist(entry)
+            return {
+                "ok": False,
+                "error": "approbation expirée",
+                "statut": "expired",
+                "approval": _public(entry),
+            }
         return {
             "ok": False,
             "error": f"déjà tranchée ({entry.get('statut')})",
             "statut": entry.get("statut"),
             "approval": _public(entry),
         }
-    if _is_expired(entry):
-        entry["statut"] = "expired"
-        entry["decided_at"] = _now().isoformat()
-        _persist(entry)
-        return {
-            "ok": False,
-            "error": "approbation expirée",
-            "statut": "expired",
-            "approval": _public(entry),
-        }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None
+    finally:
+        conn.close()
 
-    if not accept:
-        entry["statut"] = "rejected"
-        entry["decided_at"] = _now().isoformat()
+
+def decide_approval(
+    user_id: str,
+    approval_id: str,
+    *,
+    accept: bool,
+) -> dict[str, Any]:
+    """Accepte (exécute) ou refuse une demande. One-shot atomique + hash + TTL."""
+    uid = (user_id or "").strip() or "default"
+    claimed = _claim_pending(uid, approval_id, accept=accept)
+    if not claimed.get("ok"):
+        return claimed
+    entry = claimed["entry"]
+    if claimed.get("rejected"):
         _persist(entry)
         return {"ok": True, "statut": "rejected", "approval": _public(entry)}
 
@@ -710,6 +952,15 @@ def decide_approval(
     expected = str(entry.get("args_hash") or "")
     actual = compute_args_hash(op, slug, args)
     if not expected or actual != expected:
+        # Remet pending (y compris l'objet live mémoire déjà muté en running).
+        entry["statut"] = "pending"
+        entry["decided_at"] = None
+        with _mem_lock:
+            live = _pending.get(approval_id)
+            if live is not None:
+                live["statut"] = "pending"
+                live["decided_at"] = None
+        _persist(entry)
         return {
             "ok": False,
             "error": "args_hash mismatch (approbation altérée)",

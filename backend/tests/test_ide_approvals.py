@@ -80,6 +80,7 @@ def test_altered_args_hash_refused_on_accept(svc, ide_root):
     decided = approvals.decide_approval("moise", aid, accept=True)
     assert decided["ok"] is False
     assert "hash" in (decided.get("error") or "").lower()
+    assert approvals._pending[aid]["statut"] == "pending"  # noqa: SLF001
     assert entry["statut"] == "pending"
 
 
@@ -131,6 +132,7 @@ def test_other_user_gets_404(svc, ide_root):
 
     with pytest.raises(HTTPException) as exc:
         handlers.ide_approvals_accept(queued["id"], user_id="bob")
+    # 404 (IDOR) — pas 400 (user_id fourni)
     assert exc.value.status_code == 404
 
 
@@ -217,21 +219,31 @@ def test_ide_disabled_returns_503_or_ok_false(monkeypatch, ide_root):
     )
 
 
-def test_sensitive_scope_skips_write_when_isolation_ok(svc, ide_root, monkeypatch):
+def test_sensitive_scope_always_gates_write_exec_proc(svc, ide_root, monkeypatch):
+    """Même isolement OK : write/exec/proc_start/patch restent gatés (Ultron)."""
     monkeypatch.setenv("IDE_HITL_SCOPE", "sensitive")
     config.reload_from_env()
     monkeypatch.setattr(approvals, "isolation_confirmed", lambda: True)
     ide_tools.ide_workspace_create("moise", slug="sens")
     written = ide_tools.ide_fs_write(
-        "moise", slug="sens", path="ok.txt", content="no-popup"
+        "moise", slug="sens", path="ok.txt", content="needs-popup"
     )
-    assert written["status"] == "ok"
+    assert written["status"] == "needs_hitl"
+    assert written.get("approval_id")
     export = ide_tools.ide_export_patch("moise", slug="sens", paths=["ok.txt"])
     assert export["status"] == "needs_hitl"
     assert export.get("approval_id")
+    # Patch figé + content_hash dans les args de la file
+    listed = approvals.list_approvals("moise")
+    export_entry = next(e for e in listed["data"] if e["op"] == "ide_export_patch")
+    assert "content_hash" in (export_entry.get("args") or {})
+    assert "patch" in (export_entry.get("args") or {})
+    assert "content" in (export_entry.get("summary") or "") or "patch" in (
+        export_entry.get("summary") or ""
+    )
 
 
-def test_proc_start_with_port_needs_hitl_in_sensitive(svc, ide_root, monkeypatch):
+def test_proc_start_always_needs_hitl_in_sensitive(svc, ide_root, monkeypatch):
     monkeypatch.setenv("IDE_HITL_SCOPE", "sensitive")
     config.reload_from_env()
     monkeypatch.setattr(approvals, "isolation_confirmed", lambda: True)
@@ -239,8 +251,8 @@ def test_proc_start_with_port_needs_hitl_in_sensitive(svc, ide_root, monkeypatch
     plain = ide_tools.ide_proc_start(
         "moise", slug="proc", argv=["sleep", "1"]
     )
-    # Sans port exposé : pas de popup en mode sensitive + isolement OK
-    assert plain.get("status") != "needs_hitl" or plain.get("approval_id") is None
+    assert plain["status"] == "needs_hitl"
+    assert plain.get("approval_id")
     gated = ide_tools.ide_proc_start(
         "moise",
         slug="proc",
@@ -249,3 +261,44 @@ def test_proc_start_with_port_needs_hitl_in_sensitive(svc, ide_root, monkeypatch
     )
     assert gated["status"] == "needs_hitl"
     assert gated.get("approval_id")
+
+
+def test_summary_includes_full_args(svc, ide_root):
+    queued = approvals.enqueue(
+        "moise",
+        "ide_fs_write",
+        slug="full",
+        args={
+            "path": "a.txt",
+            "content": "line1\nline2\n" + ("x" * 100),
+            "cwd": ".",
+        },
+    )
+    assert "content :" in queued["summary"]
+    assert "line1" in queued["summary"]
+    assert "path : a.txt" in queued["summary"] or "Fichier" in queued["summary"]
+
+
+def test_decide_claim_is_one_shot(svc, ide_root):
+    """Deux accepts concurrents : un seul exécute (statut running/accepted)."""
+    ide_tools.ide_workspace_create("moise", slug="once2")
+    blocked = ide_tools.ide_fs_write(
+        "moise", slug="once2", path="x.txt", content="one"
+    )
+    aid = blocked["approval_id"]
+    first = approvals.decide_approval("moise", aid, accept=True)
+    assert first["ok"] is True
+    second = approvals.decide_approval("moise", aid, accept=True)
+    assert second["ok"] is False
+
+
+def test_handler_refuses_empty_user_id(ide_root):
+    from fastapi import HTTPException
+    from api.handlers.ide import ide_approvals as handlers
+
+    with pytest.raises(HTTPException) as exc:
+        handlers.ide_approvals_list(user_id=None)
+    assert exc.value.status_code == 400
+    with pytest.raises(HTTPException) as exc2:
+        handlers.ide_approvals_list(user_id="  ")
+    assert exc2.value.status_code == 400

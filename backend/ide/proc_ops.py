@@ -23,6 +23,7 @@ _LOCK = threading.RLock()
 _REAPER_STARTED = False
 _REAPER_LOCK = threading.Lock()
 _REAPER_INTERVAL_S = 2.0
+_ORPHANS_CLEANED = False
 
 
 @dataclass
@@ -272,7 +273,12 @@ def _spawn_podman(
     from ide.paths import ensure_workspace_dir
 
     ws = ensure_workspace_dir(slug)
-    image = getattr(backend, "image", None) or config.IDE_IMAGE
+    try:
+        image = config.resolve_ide_image(
+            getattr(backend, "image", None) or config.IDE_IMAGE
+        )
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     name = container_name or container_name_for(slug)
     if isinstance(backend, PodmanBackend):
         base = backend._base_run_args(str(ws), name=name)  # noqa: SLF001
@@ -280,6 +286,7 @@ def _spawn_podman(
         base = [
             "podman",
             "run",
+            "--pull=never",
             "--name",
             name,
             "--rm",
@@ -432,10 +439,50 @@ def _sweep(slug: str) -> None:
                 _terminate(entry, reason="idle_timeout")
 
 
+def cleanup_orphan_ide_containers() -> list[str]:
+    """Au démarrage : ``podman ps -a --filter name=^sindia-ide-`` puis ``rm -f``."""
+    removed: list[str] = []
+    try:
+        proc = subprocess.run(
+            [
+                "podman",
+                "ps",
+                "-a",
+                "--filter",
+                "name=^sindia-ide-",
+                "--format",
+                "{{.Names}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return removed
+    if proc.returncode != 0:
+        return removed
+    from ide.backend_podman import podman_rm_force
+
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if not name or not name.startswith("sindia-ide-"):
+            continue
+        podman_rm_force(name)
+        removed.append(name)
+    return removed
+
+
 def _ensure_reaper() -> None:
     """Thread de fond : TTL / inactivité sans dépendre de list/logs."""
-    global _REAPER_STARTED
+    global _REAPER_STARTED, _ORPHANS_CLEANED
     with _REAPER_LOCK:
+        if not _ORPHANS_CLEANED:
+            try:
+                cleanup_orphan_ide_containers()
+            except Exception:  # noqa: BLE001
+                pass
+            _ORPHANS_CLEANED = True
         if _REAPER_STARTED:
             return
         thread = threading.Thread(

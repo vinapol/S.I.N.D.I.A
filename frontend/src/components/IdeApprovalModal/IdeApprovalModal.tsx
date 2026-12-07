@@ -23,6 +23,48 @@ const BADGE_LABEL: Record<string, string> = {
   exec_bit: "exécutable",
 };
 
+const FULL_TEXT_KEYS = new Set([
+  "content",
+  "diff",
+  "unified_diff",
+  "patch",
+  "stdin",
+]);
+
+const PRIORITY_KEYS = [
+  "path",
+  "paths",
+  "argv",
+  "cwd",
+  "stdin",
+  "env",
+  "content",
+  "diff",
+  "unified_diff",
+  "patch",
+  "content_hash",
+  "packages",
+  "manager",
+  "url",
+  "op",
+  "message",
+  "args",
+  "extra_args",
+  "bundle",
+  "commit",
+  "copy_to",
+  "staged",
+  "timeout_s",
+  "publish",
+  "ports",
+  "host_port",
+  "expose",
+  "port",
+  "image",
+  "ide_image",
+  "sensitive",
+];
+
 function badgeLabel(reason: string): string {
   if (BADGE_LABEL[reason]) return BADGE_LABEL[reason];
   if (reason.startsWith("prefix:")) {
@@ -48,31 +90,55 @@ function uniqueBadges(badges: IdeApprovalBadge[]): IdeApprovalBadge[] {
   return out;
 }
 
-function argLines(approval: IdeApproval): string[] {
+function formatArgValue(key: string, value: unknown): string {
+  if (FULL_TEXT_KEYS.has(key) && typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Tous les champs d'args — rien n'est tronqué (scroll CSS). */
+function fullArgEntries(
+  approval: IdeApproval,
+): { key: string; value: string; scroll: boolean }[] {
   const a = approval.args || {};
-  const lines: string[] = [];
-  if (approval.slug) lines.push(`slug : ${approval.slug}`);
-  if (typeof a.path === "string" && a.path) lines.push(`fichier : ${a.path}`);
-  if (Array.isArray(a.paths) && a.paths.length) {
-    lines.push(`chemins : ${a.paths.map(String).join(", ")}`);
+  const entries: { key: string; value: string; scroll: boolean }[] = [];
+  const seen = new Set<string>();
+  if (approval.slug) {
+    entries.push({ key: "slug", value: approval.slug, scroll: false });
+    seen.add("slug");
   }
-  if (Array.isArray(a.argv) && a.argv.length) {
-    lines.push(`argv : ${a.argv.map(String).join(" ")}`);
+  for (const key of PRIORITY_KEYS) {
+    if (!(key in a)) continue;
+    const raw = a[key];
+    if (raw === null || raw === undefined || raw === "" || raw === false) continue;
+    if (Array.isArray(raw) && raw.length === 0) continue;
+    if (typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw).length === 0) {
+      continue;
+    }
+    entries.push({
+      key,
+      value: formatArgValue(key, raw),
+      scroll: FULL_TEXT_KEYS.has(key),
+    });
+    seen.add(key);
   }
-  if (typeof a.manager === "string" && a.manager) {
-    lines.push(`manager : ${a.manager}`);
+  for (const key of Object.keys(a).sort()) {
+    if (seen.has(key)) continue;
+    const raw = a[key];
+    if (raw === null || raw === undefined || raw === "") continue;
+    entries.push({
+      key,
+      value: formatArgValue(key, raw),
+      scroll: FULL_TEXT_KEYS.has(key),
+    });
   }
-  if (Array.isArray(a.packages) && a.packages.length) {
-    lines.push(`paquets : ${a.packages.map(String).join(", ")}`);
-  }
-  if (typeof a.url === "string" && a.url) lines.push(`url : ${a.url}`);
-  if (typeof a.op === "string" && a.op) lines.push(`git op : ${a.op}`);
-  if (typeof a.content === "string" && a.content) {
-    const preview =
-      a.content.length > 240 ? `${a.content.slice(0, 240)}…` : a.content;
-    lines.push(`contenu :\n${preview}`);
-  }
-  return lines;
+  return entries;
 }
 
 /** Popup bloquant : une opération IDE attend une décision humaine. */
@@ -131,8 +197,8 @@ export function IdeApprovalModal({ userId }: Props) {
           <p className="ide-hitl-lead">
             Sortie encadrée (données non fiables).
           </p>
-          {stdout ? <pre className="ide-hitl-pre">{stdout}</pre> : null}
-          {stderr ? <pre className="ide-hitl-pre">{stderr}</pre> : null}
+          {stdout ? <pre className="ide-hitl-pre ide-hitl-pre-tall">{stdout}</pre> : null}
+          {stderr ? <pre className="ide-hitl-pre ide-hitl-pre-tall">{stderr}</pre> : null}
           {err ? <p className="ide-hitl-error">{err}</p> : null}
           <div className="ide-hitl-actions">
             <button
@@ -151,7 +217,7 @@ export function IdeApprovalModal({ userId }: Props) {
   if (!current) return null;
 
   const badges = uniqueBadges(current.badges || []);
-  const details = argLines(current);
+  const details = fullArgEntries(current);
 
   return (
     <div className="ide-hitl-backdrop" role="presentation">
@@ -167,7 +233,8 @@ export function IdeApprovalModal({ userId }: Props) {
         </p>
         <h2 id="ide-approval-title">{current.op}</h2>
         <p className="ide-hitl-lead">
-          Rien n&apos;est lancé tant que vous n&apos;avez pas approuvé.
+          Rien n&apos;est lancé tant que vous n&apos;avez pas approuvé. Tous les
+          arguments sont affichés ci-dessous (scroll si long).
         </p>
         {badges.length > 0 ? (
           <div className="ide-hitl-badges" aria-label="Alertes">
@@ -185,18 +252,29 @@ export function IdeApprovalModal({ userId }: Props) {
         ) : null}
         <section>
           <h3>Résumé</h3>
-          <pre className="ide-hitl-pre">
-            {current.summary || details.join("\n") || current.op}
+          <pre className="ide-hitl-pre ide-hitl-pre-tall">
+            {current.summary || current.op}
           </pre>
         </section>
         {details.length > 0 ? (
           <section>
-            <h3>Détails</h3>
-            <ul>
-              {details.map((line, i) => (
-                <li key={`d-${i}`}>{line}</li>
+            <h3>Arguments complets</h3>
+            <div className="ide-hitl-args">
+              {details.map((d) => (
+                <div key={d.key} className="ide-hitl-arg">
+                  <div className="ide-hitl-arg-key">{d.key}</div>
+                  <pre
+                    className={
+                      d.scroll
+                        ? "ide-hitl-pre ide-hitl-pre-tall"
+                        : "ide-hitl-pre"
+                    }
+                  >
+                    {d.value}
+                  </pre>
+                </div>
               ))}
-            </ul>
+            </div>
           </section>
         ) : null}
         {current.expires_at ? (

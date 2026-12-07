@@ -64,12 +64,23 @@ def probe_podman(*, image: str | None = None) -> dict[str, Any]:
     else:
         out["detail"] = info_err or "podman info échoué"
 
-    img = (image or config.IDE_IMAGE or "sindia-ide-base").strip() or "sindia-ide-base"
-    out["probed_image"] = img
+    raw_img = (image or config.IDE_IMAGE or config.DEFAULT_IDE_IMAGE).strip()
+    out["probed_image"] = raw_img
+    if not config.is_qualified_ide_image(raw_img):
+        out["image_ok"] = False
+        out["image_missing"] = raw_img
+        out["available"] = False
+        out["detail"] = (
+            f"IDE_IMAGE non qualifiée refusée: {raw_img!r} "
+            f"(attendu {config.DEFAULT_IDE_IMAGE!r})"
+        )
+        return out
+    img = raw_img
     ok_run, _stdout, detail = _run(
         [
             "podman",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",

@@ -133,7 +133,8 @@ def test_user_id_kwargs_injection_ignored(svc, ide_root, monkeypatch):
 
 
 def test_probe_missing_image_signaled(monkeypatch):
-    monkeypatch.setenv("IDE_IMAGE", "sindia-ide-base-missing-xyz")
+    missing = "localhost/sindia-ide-base-missing-xyz:0.1.0"
+    monkeypatch.setenv("IDE_IMAGE", missing)
     config.reload_from_env()
 
     def fake_which(name):
@@ -154,11 +155,14 @@ def test_probe_missing_image_signaled(monkeypatch):
 
     monkeypatch.setattr(shutil, "which", fake_which)
     monkeypatch.setattr(subprocess, "run", fake_run)
-    out = probe.probe_podman(image="sindia-ide-base-missing-xyz")
+    out = probe.probe_podman(image=missing)
     assert out["image_ok"] is False
     assert out["available"] is False
-    assert out.get("image_missing") == "sindia-ide-base-missing-xyz"
+    assert out.get("image_missing") == missing
     assert "alpine" not in str(out.get("probed_image") or "")
+    bad = probe.probe_podman(image="alpine")
+    assert bad["image_ok"] is False
+    assert "non qualifiée" in (bad.get("detail") or "")
 
 
 def test_trigger_ide_and_run_python_refused():
@@ -168,7 +172,13 @@ def test_trigger_ide_and_run_python_refused():
     assert not is_triggerable_tool("run_python")
     assert not is_triggerable_tool("ide_exec")
     assert not is_triggerable_tool("ide_fs_write")
-    assert is_triggerable_tool("web_search")
+    assert not is_triggerable_tool("web_search")
+    assert not is_triggerable_tool("mail_list")
+    assert is_triggerable_tool("recall_memory")
+    assert is_triggerable_tool("agenda_list")
+    assert is_triggerable_tool("system_stats")
+    # MCP sans entrée catalogue explicite → refusé
+    assert not is_triggerable_tool("mcp.texer.search_tasks")
 
     blocked = refuse_non_triggerable_tool("run_python")
     assert blocked and blocked["ok"] is False
@@ -177,6 +187,68 @@ def test_trigger_ide_and_run_python_refused():
     assert out["ok"] is False
     out2 = assert_tool_trigger("u1", "code", "ide_exec")
     assert out2["ok"] is False
+    out3 = assert_tool_trigger("u1", "code", "web_search")
+    assert out3["ok"] is False
+
+
+def test_fifo_open_refused_nonblocking(svc, ide_root):
+    """Ouverture d'une FIFO ne doit pas bloquer / doit être refusée."""
+    import os
+    import stat as stmod
+    import threading
+
+    from ide.paths import PathError, open_regular_in_workspace, set_active_user_id, reset_active_user_id
+
+    svc.create_workspace("fifo", user_id=UID)
+    ws = ide_root / "ws" / UID / "fifo"
+    fifo = ws / "pipe"
+    os.mkfifo(fifo)
+
+    token = set_active_user_id(UID)
+    err: list[BaseException] = []
+
+    def _open():
+        try:
+            open_regular_in_workspace("fifo", "pipe", write=False, user_id=UID)
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+
+    t = threading.Thread(target=_open, daemon=True)
+    t.start()
+    t.join(timeout=2.0)
+    reset_active_user_id(token)
+    assert not t.is_alive(), "open sur FIFO a bloqué (O_NONBLOCK manquant)"
+    assert err and isinstance(err[0], PathError)
+    assert "régulier" in str(err[0]).lower() or "fichier" in str(err[0]).lower()
+
+
+def test_hardlink_write_refused(svc, ide_root, tmp_path):
+    from ide.paths import PathError, write_regular_bytes, set_active_user_id, reset_active_user_id
+
+    svc.create_workspace("hl", user_id=UID)
+    ws = ide_root / "ws" / UID / "hl"
+    target = ws / "a.txt"
+    target.write_text("orig", encoding="utf-8")
+    link = ws / "b.txt"
+    os.link(target, link)
+    token = set_active_user_id(UID)
+    try:
+        with pytest.raises(PathError, match="lien physique"):
+            write_regular_bytes("hl", "b.txt", b"hacked")
+    finally:
+        reset_active_user_id(token)
+    assert target.read_text(encoding="utf-8") == "orig"
+
+
+def test_unqualified_ide_image_refused(monkeypatch):
+    monkeypatch.setenv("IDE_IMAGE", "alpine")
+    config.reload_from_env()
+    assert not config.is_qualified_ide_image(config.IDE_IMAGE)
+    with pytest.raises(ValueError, match="non qualifiée"):
+        config.resolve_ide_image()
+    monkeypatch.setenv("IDE_IMAGE", "localhost/sindia-ide-base:0.1.0")
+    config.reload_from_env()
+    assert config.resolve_ide_image() == "localhost/sindia-ide-base:0.1.0"
 
 
 def test_reserved_relation_write_refused():

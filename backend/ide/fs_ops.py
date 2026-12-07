@@ -191,15 +191,16 @@ def search(
                 return
             if base.is_file():
                 try:
-                    text = base.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
+                    rel = str(base.resolve().relative_to(ws))
+                except ValueError:
+                    return
+                try:
+                    data, _size = read_regular_bytes(slug, rel, max_bytes=512_000)
+                    text = data.decode("utf-8")
+                except (PathError, OSError, UnicodeDecodeError):
                     return
                 for i, line in enumerate(text.splitlines(), start=1):
                     if rx.search(line):
-                        try:
-                            rel = str(base.resolve().relative_to(ws))
-                        except ValueError:
-                            return
                         hits.append({"path": rel, "line": i, "text": line[:500]})
                         if len(hits) >= max_hits:
                             return

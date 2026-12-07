@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextvars
 import errno
+import fcntl
 import os
 import re
 import stat
@@ -17,6 +18,7 @@ from ide import config
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 _DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -319,11 +321,13 @@ def open_regular_in_workspace(
                 parent_fd = fd
                 continue
 
-            flags = _NOFOLLOW | _CLOEXEC
+            # O_NONBLOCK : évite le blocage sur FIFO / device ; fstat puis
+            # ftruncate (pas O_TRUNC à l'open) après contrôle du type.
+            flags = _NOFOLLOW | _CLOEXEC | _NONBLOCK
             if write:
                 flags |= os.O_WRONLY
                 if create:
-                    flags |= os.O_CREAT | os.O_TRUNC
+                    flags |= os.O_CREAT
             else:
                 flags |= os.O_RDONLY
             try:
@@ -333,6 +337,15 @@ def open_regular_in_workspace(
             st = os.fstat(file_fd)
             if not stat.S_ISREG(st.st_mode):
                 raise PathError("cible n'est pas un fichier régulier")
+            if write and int(st.st_nlink) > 1:
+                raise PathError("lien physique refusé")
+            _clear_nonblock(file_fd)
+            if write and create:
+                try:
+                    os.ftruncate(file_fd, 0)
+                except OSError as exc:
+                    raise PathError(f"truncation refusée: {exc}") from exc
+                st = os.fstat(file_fd)
             owned = file_fd
             file_fd = -1
             return owned, st
@@ -345,6 +358,17 @@ def open_regular_in_workspace(
                 os.close(fd)
             except OSError:
                 pass
+
+
+def _clear_nonblock(fd: int) -> None:
+    """Retire O_NONBLOCK après le contrôle de type (I/O bloquante normale)."""
+    if not _NONBLOCK:
+        return
+    try:
+        cur = fcntl.fcntl(fd, fcntl.F_GETFL)
+        fcntl.fcntl(fd, fcntl.F_SETFL, cur & ~os.O_NONBLOCK)
+    except OSError:
+        pass
 
 
 def read_regular_bytes(

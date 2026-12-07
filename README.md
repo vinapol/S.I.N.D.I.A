@@ -73,8 +73,13 @@ Les `.env` locaux, `data/`, tokens et `mcp_servers.json` sont gitignorés.
 - Ports Compose publiés sur **`127.0.0.1`** par défaut (`SINDIA_BIND_ADDR`).
 - API / Vite : **`127.0.0.1`** par défaut. Opt-in LAN : `make backend SINDIA_BIND_LAN=1`
   (ou `HOST=0.0.0.0`).
-- Hors loopback : `AUTH_ENABLED=0` ou mot de passe bootstrap `change-me-now` →
-  démarrage refusé (sauf `SINDIA_ALLOW_INSECURE=1`).
+- Hors loopback (`SINDIA_BIND_ADDR` / `SINDIA_HOST`) : `AUTH_ENABLED=0`, bootstrap
+  `change-me-now`, ou mots de passe Postgres/Neo4j/Redis par défaut → démarrage
+  refusé (sauf `SINDIA_ALLOW_INSECURE=1`).
+- **`.env` déjà présent** : `make bootstrap-env` ne l'écrase pas. Faire tourner
+  les mots de passe (`POSTGRES_PASSWORD`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`,
+  `AUTH_BOOTSTRAP_PASSWORD`) si l'install date d'avant le durcissement — un volume
+  Docker conserve l'ancien secret tant qu'on ne le change pas côté service.
 - Redis / Qdrant : auth **uniquement** si la variable correspondante est posée
   (install existante sans secret continue de fonctionner).
 
@@ -173,7 +178,8 @@ make ide-image          # tag sindia-ide-base:0.1.0 (+ :latest), plafond 2,5 Go
 make ide-image-check    # pytest spec + contrôle taille sans rebuild
 ```
 
-Dans `backend/.env` : `IDE_IMAGE=sindia-ide-base:0.1.0` (voir `.env.example`).
+Dans `backend/.env` : `IDE_IMAGE=localhost/sindia-ide-base:0.1.0` (voir `.env.example`).
+Les `podman run` IDE passent `--pull=never` ; les short-names non qualifiés sont refusés.
 Spec : `backend/ide/ide.spec.json`. Toolchains rust/go/java : hors périmètre de cette base.
 
 ---
