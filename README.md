@@ -20,7 +20,8 @@ Mémoire (Postgres · RAG · médias · Neo4j)
 
 ## Prérequis
 
-- Docker + Docker Compose
+- Docker + Docker Compose (recommandé pour la stack de données)
+- Optionnel : Podman + paquet `podman-compose` (voir note Podman ci-dessous)
 - Python 3.12+
 - Node.js 20+
 - [Ollama](https://ollama.com) en local (hors Compose)
@@ -39,8 +40,11 @@ ollama pull moondream
 
 ## Installation
 
+Les commandes se lancent depuis la **racine du dépôt** (`sindia/` — là où se
+trouvent `Makefile` et `docker-compose.yml`) :
+
 ```bash
-cd sindia
+cd sindia           # racine du dépôt S.I.N.D.I.A. (pas un sous-dossier)
 make setup          # venv + deps Python + npm + .env depuis .env.example
 make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 ```
@@ -48,6 +52,16 @@ make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 `make env` ne crée `backend/.env` **que s'il est absent** : secrets aléatoires pour
 `AUTH_BOOTSTRAP_PASSWORD`, `REDIS_PASSWORD` et `QDRANT_API_KEY`. Un `.env`
 existant n'est jamais écrasé (volumes / mots de passe Postgres·Neo4j inchangés).
+
+### Podman et volumes
+
+Par défaut, `make` préfère **Docker** (`ENGINE` / `COMPOSE` auto-détectés ;
+surcharge : `ENGINE=podman` ou `COMPOSE="podman compose"`). Les volumes Docker
+**ne sont pas visibles** par Podman : aucune migration — la stack de données
+reste sur Docker. L'IDE sandbox utilise Podman **indépendamment** de la stack
+Compose. Pour `podman compose`, installe le paquet `podman-compose`
+(Debian/Ubuntu : `sudo apt install podman-compose`). Diagnostic :
+`make stack-status`.
 
 Personnalise ensuite `backend/.env` (et `frontend/.env.local` si besoin) :
 
@@ -125,7 +139,7 @@ reproduit la même clôture et accepte des règles à variables. Détail :
 Seed graphe / mémoire (optionnel, ontologie générique) :
 
 ```bash
-cd backend && PYTHONPATH=. python scripts/seed_graph.py
+cd backend && PYTHONPATH=. ../.venv/bin/python scripts/seed_graph.py
 # si seed_profile.local.py existe → profil local ; sinon démo publique
 ```
 
@@ -133,7 +147,7 @@ cd backend && PYTHONPATH=. python scripts/seed_graph.py
 
 ## Mobile (Expo)
 
-App Expo **SDK 58** (`mobile/`, dossier gitignoré).
+App Expo **SDK 58** (`mobile/`, versionné dans le dépôt).
 
 L'iPhone joignant l'API sur le LAN exige un bind explicite + auth réelle :
 
