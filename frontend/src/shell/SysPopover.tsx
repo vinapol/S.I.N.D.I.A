@@ -6,6 +6,7 @@ import { isVoiceOn, setVoiceOn } from "../api/voice";
 import { CausalJournal } from "../components/CausalJournal/CausalJournal";
 import { ConsolidationPanel } from "../components/ConsolidationPanel/ConsolidationPanel";
 import { ExplorationPanel } from "../components/ExplorationPanel/ExplorationPanel";
+import { SelfImprovePanel } from "../components/SelfImprovePanel/SelfImprovePanel";
 import { WorldPlansPanel } from "../components/WorldPlansPanel/WorldPlansPanel";
 import { WorldStatePanel } from "../components/WorldStatePanel/WorldStatePanel";
 
@@ -16,7 +17,8 @@ type SysTab =
   | "exploration"
   | "consolidation"
   | "monde"
-  | "causal";
+  | "causal"
+  | "self";
 
 type Props = {
   open: boolean;
@@ -32,6 +34,7 @@ const TABS: { id: SysTab; label: string }[] = [
   { id: "consolidation", label: "Consolidation" },
   { id: "monde", label: "Monde" },
   { id: "causal", label: "Causal" },
+  { id: "self", label: "Self-improve" },
 ];
 
 export function SysPopover({ open, onClose, onLogout }: Props) {
@@ -305,6 +308,12 @@ export function SysPopover({ open, onClose, onLogout }: Props) {
           <div role="tabpanel" className="sys-embed">
             <p className="sys-section-title">Journal causal</p>
             <CausalJournal />
+          </div>
+        ) : null}
+
+        {tab === "self" ? (
+          <div role="tabpanel" className="sys-embed">
+            <SelfImprovePanel />
           </div>
         ) : null}
       </div>

@@ -9,6 +9,7 @@ type Props = {
   onChats: () => void;
   onDocs: () => void;
   onRelations: () => void;
+  onSelfImprove: () => void;
 };
 
 export function SidebarHead(p: Props) {
@@ -21,6 +22,7 @@ export function SidebarHead(p: Props) {
         onChats={p.onChats}
         onDocs={p.onDocs}
         onRelations={p.onRelations}
+        onSelfImprove={p.onSelfImprove}
       />
     </div>
   );

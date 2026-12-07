@@ -2,10 +2,11 @@ type Props = {
   icon: string;
   label: string;
   active?: boolean;
+  badge?: string;
   onClick: () => void;
 };
 
-export function SidebarNavItem({ icon, label, active, onClick }: Props) {
+export function SidebarNavItem({ icon, label, active, badge, onClick }: Props) {
   return (
     <button
       type="button"
@@ -15,7 +16,12 @@ export function SidebarNavItem({ icon, label, active, onClick }: Props) {
       <span className="side-nav-ico" aria-hidden>
         {icon}
       </span>
-      {label}
+      <span className="side-nav-label">{label}</span>
+      {badge ? (
+        <span className="side-nav-badge" aria-label={`état ${badge}`}>
+          {badge}
+        </span>
+      ) : null}
     </button>
   );
 }

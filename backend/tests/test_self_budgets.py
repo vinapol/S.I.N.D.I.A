@@ -17,6 +17,8 @@ def _enable(monkeypatch):
     monkeypatch.setenv("SELF_IMPROVE_MAX_WEB_QUERIES", "3")
     monkeypatch.setenv("SELF_IMPROVE_MAX_IDE_MINUTES", "5")
     monkeypatch.setenv("SELF_IMPROVE_MAX_LLM_TOKENS", "1000")
+    monkeypatch.setenv("SELF_IMPROVE_INTERVAL_S", "0")
+    monkeypatch.setenv("SELF_IMPROVE_USER_ID", "bud")
     audit.set_backend("memory")
     audit.clear_memory()
     cfg.refresh()
@@ -80,3 +82,30 @@ def test_scheduler_respects_cycle_budget():
     c3 = run_background_cycle("bud", max_research=0)
     assert c3["ok"] is False
     assert c3["error"] == "budget_exceeded"
+
+
+def test_budget_race_parallel_reserve():
+    """Deux réserves concurrentes : une seule obtient le cycle."""
+    import threading
+
+    audit.clear_memory()
+    # Remplir jusqu'à max-1 (plafond=2)
+    assert audit.consume_budget(cycles=1)["ok"] is True
+
+    results: list[dict] = []
+
+    def _race():
+        results.append(audit.reserve_cycle())
+
+    t1 = threading.Thread(target=_race)
+    t2 = threading.Thread(target=_race)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    oks = [r for r in results if r.get("ok")]
+    fails = [r for r in results if not r.get("ok")]
+    assert len(oks) == 1
+    assert len(fails) == 1
+    assert fails[0]["error"] in {"budget_exceeded", "cycle_in_progress"}
+    audit.finish_cycle(refund=False)

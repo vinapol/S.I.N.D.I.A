@@ -279,6 +279,21 @@ def _edge_rate(tempo: float) -> str:
     return f"{pct:+d}%"
 
 
+_PIPER_VOICE_SAFE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _safe_piper_voice_name(voice: str) -> str:
+    """Nom de voix Piper uniquement (pas de ``..``, slash, leading ``-``)."""
+    raw = (voice or "").strip()
+    if raw.endswith(".onnx"):
+        raw = raw[:-5]
+    # Ne garder que le basename — refuse path traversal
+    name = Path(raw).name
+    if name.startswith("-") or not _PIPER_VOICE_SAFE.match(name):
+        raise ValueError("invalid_voice")
+    return name
+
+
 def _resolve_voice(voice: str | None) -> str:
     chosen = voice or TTS_VOICE
     if TTS_ENGINE == "piper" and chosen in _VOICE_TO_PIPER:
