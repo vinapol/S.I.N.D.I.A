@@ -639,12 +639,13 @@ def _rebuild(ops: list[dict[str, Any]]) -> Any:
 
 
 def _owner_ok(doc: dict[str, Any] | None, user_id: str) -> bool:
+    """Fail-closed : sans user_id appelant, sans doc, ou sans owner → inaccessible."""
     uid = (user_id or "").strip()
     if not uid or not doc:
-        return True
+        return False
     owner = str(doc.get("user_id") or "").strip()
     if not owner:
-        return True
+        return False
     return owner == uid
 
 

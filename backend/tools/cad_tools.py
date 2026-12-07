@@ -78,13 +78,13 @@ def _contained_file(root: Path, candidate: Path) -> Path | None:
 
 
 def _owner_ok(meta: dict[str, Any] | None, user_id: str) -> bool:
-    """True si la ressource appartient à l'appelant (legacy sans owner = OK)."""
+    """True si la ressource appartient à l'appelant (fail-closed : sans owner = non)."""
     uid = (user_id or "").strip()
     if not uid or not meta:
-        return True
+        return False
     owner = str(meta.get("user_id") or "").strip()
     if not owner:
-        return True
+        return False
     return owner == uid
 
 

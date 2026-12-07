@@ -20,11 +20,7 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
         TOKEN_TTL_S,
         expose_bearer_token,
     )
-    from auth.login_limit import (
-        check_login_allowed,
-        record_login_failure,
-        record_login_success,
-    )
+    from auth.login_limit import clear_login_failures, consume_login_attempt
     from auth.tokens import issue_token
     from auth.users import authenticate, bootstrap_users, count_users
 
@@ -35,7 +31,8 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
         (request.client.host if request.client else None) or "unknown"
     ).strip() or "unknown"
     account = (body.user_id or "").strip()
-    allowed, reason = check_login_allowed(client_ip, account)
+    # Consommation atomique (IP + IP|compte) avant toute auth — pas de check/record séparé.
+    allowed, reason = consume_login_attempt(client_ip, account)
     if not allowed:
         log.warning(
             "login rate-limited ip=%s account=%s reason=%s",
@@ -55,10 +52,9 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
 
     user = authenticate(account, body.password)
     if not user:
-        record_login_failure(client_ip, account)
         log.warning("login failed ip=%s account=%s", client_ip, account or "-")
         raise HTTPException(status_code=401, detail="identifiants invalides")
-    record_login_success(client_ip, account)
+    clear_login_failures(client_ip, account)
     token = issue_token(user["user_id"])
     response.set_cookie(
         key=COOKIE_NAME,

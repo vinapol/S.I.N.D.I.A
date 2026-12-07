@@ -59,6 +59,56 @@ def test_cad_delete_and_list_respect_owner(tmp_path: Path, monkeypatch):
     assert not (meshes / f"{mid}.stl").exists()
 
 
+def test_cad_legacy_mesh_without_owner_inaccessible(tmp_path: Path, monkeypatch):
+    """#43 — pièce sans user_id : inaccessible à bob et alice (fail-closed)."""
+    meshes = tmp_path / "meshes"
+    meshes.mkdir()
+    monkeypatch.setattr("tools.cad_tools._meshes_dir", lambda: meshes)
+
+    mid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+    meta = {
+        "id": mid,
+        "name": "orphan.stl",
+        "path": str(meshes / f"{mid}.stl"),
+        # pas de user_id (legacy)
+    }
+    (meshes / f"{mid}.json").write_text(json.dumps(meta), encoding="utf-8")
+    (meshes / f"{mid}.stl").write_bytes(b"solid y\nendsolid y\n")
+
+    for uid in ("alice", "bob", ""):
+        listed = cad_list_meshes(uid)
+        assert all(m.get("id") != mid for m in listed.get("meshes") or [])
+        denied = cad_delete_mesh(uid, mesh_id=mid)
+        assert denied.get("ok") is not True
+        assert denied.get("forbidden") is True or denied.get("ok") is False
+        assert (meshes / f"{mid}.stl").exists()
+
+
+def test_cad_atelier_legacy_without_owner_inaccessible(tmp_path: Path, monkeypatch):
+    """#43 — doc atelier sans owner : ni list, ni get pour alice/bob."""
+    from tools import cad_atelier
+
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    monkeypatch.setattr(cad_atelier, "_parts_dir", lambda: parts)
+
+    pid = "cccccccc-dddd-eeee-ffff-000000000001"
+    doc = {
+        "id": pid,
+        "name": "orphan-part",
+        "ops": [],
+        # pas de user_id
+    }
+    (parts / f"{pid}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    for uid in ("alice", "bob"):
+        listed = cad_atelier.cad_atelier_list(uid)
+        assert all(p.get("id") != pid for p in listed.get("parts") or [])
+        got = cad_atelier.cad_atelier_get(uid, part_id=pid)
+        assert got.get("ok") is False
+        assert got.get("forbidden") is True
+
+
 def test_sessions_handlers_forbid_foreign_owner(monkeypatch):
     import importlib
 
