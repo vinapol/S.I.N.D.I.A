@@ -5,7 +5,7 @@ export type Msg = {
   intent?: string;
 };
 
-export type SidebarTab = "chats" | "docs" | "relations";
+export type SidebarTab = "chats" | "docs" | "relations" | "self";
 
 export function turnsToMessages(
   turns: Array<{ role: string; content: string; intent?: string }>,

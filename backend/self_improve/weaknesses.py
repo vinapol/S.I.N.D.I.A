@@ -14,7 +14,9 @@ from self_improve.config import UserIdRequired, is_enabled, require_user_id
 
 _LOG = logging.getLogger("sindia.self_improve.weaknesses")
 
-STATUTS = ("ouverte", "etudiee", "proposee", "corrigee", "verifiee")
+STATUTS = ("ouverte", "etudiee", "proposee", "corrigee", "verifiee", "rejetee")
+# Transitions humaines autorisées via POST /self/weaknesses/{id}/statut
+HUMAN_STATUTS = frozenset({"etudiee", "rejetee"})
 
 _LOCK = threading.Lock()
 _memory: dict[str, dict[str, Any]] = {}
@@ -33,7 +35,7 @@ CREATE TABLE IF NOT EXISTS faiblesses (
     hypothesis TEXT,
     confidence DOUBLE PRECISION NOT NULL DEFAULT 0.4,
     statut TEXT NOT NULL DEFAULT 'ouverte'
-        CHECK (statut IN ('ouverte', 'etudiee', 'proposee', 'corrigee', 'verifiee')),
+        CHECK (statut IN ('ouverte', 'etudiee', 'proposee', 'corrigee', 'verifiee', 'rejetee')),
     pr_number INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -87,8 +89,45 @@ def _ensure(conn) -> None:
     if _schema_ready:
         return
     conn.execute(_ENSURE_SQL)
+    # Élargir le CHECK statut pour les bases déjà créées (rejetee).
+    try:
+        conn.execute(
+            """
+            ALTER TABLE faiblesses DROP CONSTRAINT IF EXISTS faiblesses_statut_check
+            """
+        )
+        conn.execute(
+            """
+            ALTER TABLE faiblesses ADD CONSTRAINT faiblesses_statut_check
+            CHECK (statut IN (
+                'ouverte', 'etudiee', 'proposee', 'corrigee', 'verifiee', 'rejetee'
+            ))
+            """
+        )
+    except Exception:
+        pass
     conn.commit()
     _schema_ready = True
+
+
+def set_statut(user_id: str, faiblesse_id: str, statut: str) -> dict[str, Any]:
+    """Transition humaine (étudiée / rejetée)."""
+    st = (statut or "").strip().lower()
+    # Accepte formes accentuées du brief
+    aliases = {
+        "étudiée": "etudiee",
+        "etudiee": "etudiee",
+        "rejetée": "rejetee",
+        "rejetee": "rejetee",
+    }
+    st = aliases.get(st, st)
+    if st not in HUMAN_STATUTS:
+        return {
+            "ok": False,
+            "error": "statut_humain_invalide",
+            "allowed": sorted(HUMAN_STATUTS),
+        }
+    return update_faiblesse(user_id, faiblesse_id, statut=st)
 
 
 def _row_public(row: dict[str, Any]) -> dict[str, Any]:

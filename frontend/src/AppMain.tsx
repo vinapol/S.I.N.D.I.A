@@ -1,6 +1,7 @@
 import { ChatView } from "./components/ChatView/ChatView";
 import { DocsView } from "./components/DocsView/DocsView";
 import { MemoryView } from "./components/MemoryView/MemoryView";
+import { SelfImprovePanel } from "./components/SelfImprovePanel/SelfImprovePanel";
 import type { useAppController } from "./hooks/useAppController";
 
 type Ctrl = ReturnType<typeof useAppController>;
@@ -23,6 +24,13 @@ export function AppMain({ a }: { a: Ctrl }) {
     );
   }
   if (a.tab === "relations") return <MemoryView mem={a.mem} mode="relations" />;
+  if (a.tab === "self") {
+    return (
+      <div style={{ padding: "1rem 1.25rem", overflow: "auto", height: "100%" }}>
+        <SelfImprovePanel />
+      </div>
+    );
+  }
   return (
     <ChatView
       sessionId={a.sessionId}

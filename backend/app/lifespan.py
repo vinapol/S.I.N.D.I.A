@@ -53,6 +53,14 @@ async def lifespan(app: FastAPI):
             print("[decide] scheduler démarré")
     except Exception as exc:
         print(f"[decide] scheduler impossible : {exc}")
+    # Auto-amélioration — cycle de fond (ENABLED=1 et SCHEDULER=1)
+    try:
+        from self_improve.scheduler import start_scheduler as self_improve_start
+
+        if self_improve_start():
+            print("[self-improve] scheduler démarré")
+    except Exception as exc:
+        print(f"[self-improve] scheduler impossible : {exc}")
     # S0 : hot-reload tools/user désactivé — demandes via tool_request + PR
     # Phase 5 puissance : règles causales manuelles (pas de CAUSAL_LEARN)
     try:
@@ -159,6 +167,12 @@ async def lifespan(app: FastAPI):
         from world.decision import stop_scheduler as decide_stop
 
         decide_stop()
+    except Exception:
+        pass
+    try:
+        from self_improve.scheduler import stop_scheduler as self_improve_stop
+
+        self_improve_stop()
     except Exception:
         pass
     consolidation_scheduler.stop()

@@ -23,6 +23,10 @@ def _int(name: str, default: int) -> int:
 SELF_IMPROVE_ENABLED = _flag("SELF_IMPROVE_ENABLED", "0")
 SELF_IMPROVE_CRITIC_LLM = _flag("SELF_IMPROVE_CRITIC_LLM", "0")
 SELF_IMPROVE_HITL_SELF_MODEL = _flag("SELF_IMPROVE_HITL_SELF_MODEL", "1")
+# Scheduler de fond — second verrou (défaut OFF). Nécessite aussi ENABLED=1.
+SELF_IMPROVE_SCHEDULER = _flag("SELF_IMPROVE_SCHEDULER", "0")
+# Intervalle entre cycles (s) — 1 jour par défaut (D7).
+SELF_IMPROVE_INTERVAL_S = _int("SELF_IMPROVE_INTERVAL_S", 86400)
 
 # Rétention télémétrie (jours).
 SELF_TRACES_TTL_DAYS = float(os.getenv("SELF_TRACES_TTL_DAYS", "30") or "30")
@@ -30,8 +34,8 @@ SELF_TRACES_DEFAULT_CONFIDENCE = float(
     os.getenv("SELF_TRACES_DEFAULT_CONFIDENCE", "0.85") or "0.85"
 )
 
-# Budgets quotidiens (S4–S7) — bornes dures.
-SELF_IMPROVE_MAX_CYCLES_PER_DAY = _int("SELF_IMPROVE_MAX_CYCLES_PER_DAY", 3)
+# Budgets quotidiens (S4–S7) — bornes dures. cycles=1 / jour (D7).
+SELF_IMPROVE_MAX_CYCLES_PER_DAY = _int("SELF_IMPROVE_MAX_CYCLES_PER_DAY", 1)
 SELF_IMPROVE_MAX_WEB_QUERIES = _int("SELF_IMPROVE_MAX_WEB_QUERIES", 20)
 SELF_IMPROVE_MAX_IDE_MINUTES = _int("SELF_IMPROVE_MAX_IDE_MINUTES", 30)
 SELF_IMPROVE_MAX_LLM_TOKENS = _int("SELF_IMPROVE_MAX_LLM_TOKENS", 50_000)
@@ -44,6 +48,15 @@ SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS = _int("SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS"
 def is_enabled() -> bool:
     """Relecture dynamique (tests / flip env sans rechargement)."""
     return _flag("SELF_IMPROVE_ENABLED", "0")
+
+
+def scheduler_enabled() -> bool:
+    """Second verrou scheduler — relecture dynamique."""
+    return _flag("SELF_IMPROVE_SCHEDULER", "0")
+
+
+def interval_s() -> int:
+    return max(1, _int("SELF_IMPROVE_INTERVAL_S", 86400))
 
 
 class UserIdRequired(ValueError):
@@ -68,7 +81,7 @@ def hitl_self_model_required() -> bool:
 
 
 def max_cycles_per_day() -> int:
-    return _int("SELF_IMPROVE_MAX_CYCLES_PER_DAY", 3)
+    return _int("SELF_IMPROVE_MAX_CYCLES_PER_DAY", 1)
 
 
 def max_web_queries() -> int:
@@ -94,6 +107,7 @@ def max_pages_per_weakness() -> int:
 def refresh() -> None:
     """Resynchronise les constantes de module après un setenv (tests)."""
     global SELF_IMPROVE_ENABLED, SELF_IMPROVE_CRITIC_LLM, SELF_IMPROVE_HITL_SELF_MODEL
+    global SELF_IMPROVE_SCHEDULER, SELF_IMPROVE_INTERVAL_S
     global SELF_TRACES_TTL_DAYS, SELF_TRACES_DEFAULT_CONFIDENCE
     global SELF_IMPROVE_MAX_CYCLES_PER_DAY, SELF_IMPROVE_MAX_WEB_QUERIES
     global SELF_IMPROVE_MAX_IDE_MINUTES, SELF_IMPROVE_MAX_LLM_TOKENS
@@ -101,6 +115,8 @@ def refresh() -> None:
     SELF_IMPROVE_ENABLED = is_enabled()
     SELF_IMPROVE_CRITIC_LLM = critic_llm_enabled()
     SELF_IMPROVE_HITL_SELF_MODEL = hitl_self_model_required()
+    SELF_IMPROVE_SCHEDULER = scheduler_enabled()
+    SELF_IMPROVE_INTERVAL_S = interval_s()
     SELF_TRACES_TTL_DAYS = float(os.getenv("SELF_TRACES_TTL_DAYS", "30") or "30")
     SELF_TRACES_DEFAULT_CONFIDENCE = float(
         os.getenv("SELF_TRACES_DEFAULT_CONFIDENCE", "0.85") or "0.85"
