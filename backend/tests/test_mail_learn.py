@@ -152,7 +152,7 @@ def test_mail_entity_hints_no_set_name_false_positive(monkeypatch):
     # Subject contains "contact" but not bob_dupont → no boost
     gh = gp.mail_entity_hints(
         "u",
-        from_addr="me@gmail.com",
+        from_addr="me@example.com",
         subject="Prise de contact",
         snippet="",
     )

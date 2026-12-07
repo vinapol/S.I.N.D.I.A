@@ -25,7 +25,7 @@ def test_fallback_explore_memorise_pas_durl():
 def test_fallback_prospection_site():
     msg = (
         "je dois écrire un mail de prospection pour un site personnalisées "
-        "à teckvinapol@gmail.com, tu peux en écrire un?"
+        "à prospect@example.com, tu peux en écrire un?"
     )
     out = fallback_title(msg)
     assert "@" not in out

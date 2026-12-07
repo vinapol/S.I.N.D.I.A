@@ -75,6 +75,11 @@ def peek_bound_user() -> str | None:
     return text or None
 
 
+def bound_user_id() -> str | None:
+    """Alias de ``peek_bound_user`` (prompts / ``core.identity``)."""
+    return peek_bound_user()
+
+
 def resolve_user_id(user_id: str | None = None) -> str:
     """Identité effective : jeton lié d'abord, sinon argument non vide.
 

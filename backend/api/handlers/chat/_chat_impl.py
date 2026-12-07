@@ -6,8 +6,21 @@ from api.schemas import ChatRequest
 
 
 def _chat_impl(body: ChatRequest) -> dict:
+    from fastapi import HTTPException
+
+    from core.identity import InvalidUserId, prompt_safe_user_id
     from session import store as session_store
     from session.projects import context_for_chat
+
+    # Identité jeton telle quelle ; claim invalide → 400 (jamais repli propriétaire).
+    try:
+        effective_uid = prompt_safe_user_id(body.user_id)
+    except InvalidUserId as exc:
+        raise HTTPException(
+            status_code=400, detail=str(exc) or "user_id invalide"
+        ) from exc
+    if effective_uid != body.user_id:
+        body = body.model_copy(update={"user_id": effective_uid})
 
     sess = session_store.get(body.session_id)
     if sess is not None and str(sess.get("user_id") or "") != str(body.user_id):

@@ -111,6 +111,13 @@ def get_secret() -> str:
     return val
 
 
+# Documentation OpenAPI : désactivée hors dev explicite.
+ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "0").strip().lower() in (
+    "1",
+    "true",
+    "True",
+)
+
 # Chemins publics (préfixes ou égalité exacte)
 # /auth/logout n'est pas public : il modifie l'état (efface le cookie)
 # et doit passer par la session + l'en-tête anti-CSRF.
@@ -118,12 +125,9 @@ PUBLIC_EXACT = {
     "/auth/login",
     "/auth/status",
     "/health",
-    "/openapi.json",
-    "/docs",
-    "/redoc",
     "/favicon.ico",
 }
-PUBLIC_PREFIXES = (
-    "/docs",
-    "/redoc",
-)
+PUBLIC_PREFIXES: tuple[str, ...] = ()
+if ENABLE_API_DOCS:
+    PUBLIC_EXACT |= {"/openapi.json", "/docs", "/redoc"}
+    PUBLIC_PREFIXES = ("/docs", "/redoc")

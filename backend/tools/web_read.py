@@ -11,18 +11,39 @@ extrait les chaînes lisibles (ex. GitHub Pages).
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import random
 import re
+import socket
+import threading
+from contextlib import contextmanager
 from io import BytesIO
-from typing import Any
-from urllib.parse import urljoin
+from typing import Any, Iterator
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from lxml import html as lhtml
 
 log = logging.getLogger("sindia.web_read")
+
+# Pin DNS thread-local : une résolution validée, puis getaddrinfo forcé.
+_ORIG_GETADDRINFO = socket.getaddrinfo
+_PIN_LOCAL = threading.local()
+_PATCH_LOCK = threading.Lock()
+_PATCH_DEPTH = 0
+
+_BLOCKED_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "metadata",
+        "host.containers.internal",
+        "host.docker.internal",
+    }
+)
 
 # Navigateur courant, sans jeton « SINDIA/1.0 » (certains sites répondent 403).
 _DEFAULT_UA = (
@@ -284,6 +305,172 @@ def _transient_status(code: int) -> bool:
     return code == 429 or code >= 500
 
 
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Refuse loopback, privé, link-local, metadata et plages non routables."""
+    if (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+    ):
+        return True
+    # CGNAT (RFC 6598) — pas toujours couvert par is_private selon la version.
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network(
+        "100.64.0.0/10"
+    ):
+        return True
+    return False
+
+
+def _pin_map() -> dict[str, tuple[str, ...]]:
+    pins = getattr(_PIN_LOCAL, "pins", None)
+    if pins is None:
+        pins = {}
+        _PIN_LOCAL.pins = pins
+    return pins
+
+
+def _normalize_host(host: str) -> str:
+    return (host or "").strip().lower().rstrip(".")
+
+
+def _pin_host(host: str, ips: list[str]) -> None:
+    key = _normalize_host(host)
+    if key and ips:
+        _pin_map()[key] = tuple(ips)
+
+
+def _patched_getaddrinfo(
+    host: str | bytes | None,
+    port: Any,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+):
+    """Si l'hôte est pinné pour ce thread, ne renvoie que l'IP validée."""
+    host_s = host.decode("utf-8", "ignore") if isinstance(host, bytes) else (host or "")
+    key = _normalize_host(str(host_s))
+    pinned = _pin_map().get(key)
+    if pinned:
+        results: list[tuple] = []
+        port_i = int(port) if port is not None and str(port).isdigit() else 0
+        for ip_s in pinned:
+            try:
+                addr = ipaddress.ip_address(ip_s)
+            except ValueError:
+                continue
+            fam = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+            if family not in (0, fam):
+                continue
+            socktype = type or socket.SOCK_STREAM
+            if addr.version == 6:
+                sockaddr: tuple = (ip_s, port_i, 0, 0)
+            else:
+                sockaddr = (ip_s, port_i)
+            results.append((fam, socktype, proto, "", sockaddr))
+        if results:
+            return results
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    return _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+
+
+@contextmanager
+def _dns_pin_scope() -> Iterator[None]:
+    """Installe le patch getaddrinfo pour ce thread (ref-count process-wide)."""
+    global _PATCH_DEPTH
+    with _PATCH_LOCK:
+        if _PATCH_DEPTH == 0:
+            socket.getaddrinfo = _patched_getaddrinfo
+        _PATCH_DEPTH += 1
+    try:
+        yield
+    finally:
+        _pin_map().clear()
+        with _PATCH_LOCK:
+            _PATCH_DEPTH -= 1
+            if _PATCH_DEPTH == 0:
+                socket.getaddrinfo = _ORIG_GETADDRINFO
+
+
+def _resolve_public_ips(host: str, port: int) -> tuple[str | None, list[str]]:
+    """Résout une fois. Refuse si UNE IP est bloquée. Sinon pinne la 1re publique."""
+    key = _normalize_host(host)
+    existing = _pin_map().get(key)
+    if existing:
+        return None, list(existing)
+    try:
+        infos = _ORIG_GETADDRINFO(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return "hôte introuvable", []
+    if not infos:
+        return "hôte introuvable", []
+    public: list[str] = []
+    seen: set[str] = set()
+    for info in infos:
+        addr = info[4][0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if _is_blocked_ip(ip):
+            return "hôte non autorisé", []
+        ip_s = str(ip)
+        if ip_s not in seen:
+            seen.add(ip_s)
+            public.append(ip_s)
+    if not public:
+        return "hôte introuvable", []
+    # Première IP publique uniquement (connexion pinnée).
+    return None, [public[0]]
+
+
+def _validate_url_target(url: str, *, resolve_dns: bool = True) -> str | None:
+    """None si l'URL est acceptable, sinon message d'erreur générique.
+
+    Avec ``resolve_dns=True``, résout, refuse toute IP bloquée, et pinne
+    la première IP publique pour l'hôte (anti DNS rebinding / TOCTOU).
+    """
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return "URL invalide (http/https requis)"
+    host = _normalize_host(parsed.hostname or "")
+    if not host:
+        return "hôte manquant"
+    if host in _BLOCKED_HOSTNAMES or host.endswith(".localhost"):
+        return "hôte non autorisé"
+    # IP littérale
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _is_blocked_ip(literal):
+            return "hôte non autorisé"
+        return None
+    if not resolve_dns:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    err, ips = _resolve_public_ips(host, port)
+    if err:
+        return err
+    _pin_host(host, ips)
+    return None
+
+
+def _ssrf_request_hook(resolve_dns: bool):
+    def _hook(request: httpx.Request) -> None:
+        # Chaque hop (redirect inclus) : valider + pin avant connect.
+        err = _validate_url_target(str(request.url), resolve_dns=resolve_dns)
+        if err:
+            raise httpx.RequestError(err, request=request)
+
+    return _hook
+
+
 def _fetch(client: httpx.Client, url: str) -> httpx.Response:
     """GET avec nouvelles tentatives sur 429 / 5xx et erreurs réseau."""
     retries = _read_retries()
@@ -407,74 +594,88 @@ def read_page(
         return {"ok": False, "error": "URL invalide (http/https requis)", "url": url}
     if _BINARY_RE.search(url):
         return {"ok": False, "error": "document binaire non lu", "url": url}
+    # Transport mock (tests) : pas de DNS réel ; toujours refuser IP/host privés.
+    resolve_dns = transport is None
     cap = max_chars or _MAX_TEXT
 
-    try:
-        with httpx.Client(
-            transport=transport,
-            follow_redirects=True,
-            timeout=15.0,
-            headers={"User-Agent": _user_agent()},
-        ) as client:
-            resp = _fetch(client, url)
-            ctype = resp.headers.get("content-type", "")
-            data = resp.content or b""
-            final_url = str(resp.url)
-            if _is_pdf(final_url or url, ctype, data):
-                return _read_pdf_response(final_url or url, data, cap, user_id)
-            if "html" not in ctype and "xml" not in ctype and data[:5] != b"%PDF-":
-                return {
-                    "ok": False,
-                    "url": url,
-                    "error": f"type non lu : {ctype or 'inconnu'}",
-                }
-            html_text = resp.text
-            title, desc, lxml_body = _extract_lxml(html_text)
-            traf = _trafilatura_text(html_text, final_url)
-            if len(traf) >= _extract_min():
-                body = traf
-                extractor = "trafilatura"
-            else:
-                if traf:
-                    log.info(
-                        "extraction trafilatura trop courte (%s car.), repli lxml",
-                        len(traf),
-                    )
+    def _do_fetch() -> dict[str, Any]:
+        blocked = _validate_url_target(url, resolve_dns=resolve_dns)
+        if blocked:
+            return {"ok": False, "error": blocked, "url": url}
+        try:
+            with httpx.Client(
+                transport=transport,
+                follow_redirects=True,
+                timeout=15.0,
+                headers={"User-Agent": _user_agent()},
+                event_hooks={"request": [_ssrf_request_hook(resolve_dns)]},
+            ) as client:
+                resp = _fetch(client, url)
+                ctype = resp.headers.get("content-type", "")
+                data = resp.content or b""
+                final_url = str(resp.url)
+                if _is_pdf(final_url or url, ctype, data):
+                    return _read_pdf_response(final_url or url, data, cap, user_id)
+                if "html" not in ctype and "xml" not in ctype and data[:5] != b"%PDF-":
+                    return {
+                        "ok": False,
+                        "url": url,
+                        "error": f"type non lu : {ctype or 'inconnu'}",
+                    }
+                html_text = resp.text
+                title, desc, lxml_body = _extract_lxml(html_text)
+                traf = _trafilatura_text(html_text, final_url)
+                if len(traf) >= _extract_min():
+                    body = traf
+                    extractor = "trafilatura"
                 else:
-                    log.info("extraction trafilatura vide, repli lxml")
-                body = lxml_body
-                extractor = "lxml"
-            page_text = _compose(title, desc, body, cap)
-            spa = False
-            if len(page_text) < _MIN_TEXT or (
-                len(page_text) < 200 and 'id="root"' in html_text
-            ):
-                spa_text = _spa_fallback(client, html_text, final_url, cap)
-                if spa_text:
-                    merged = (page_text + "\n" + spa_text).strip() if page_text else spa_text
-                    page_text = merged[:cap]
-                    spa = True
-    except httpx.HTTPError as e:
-        err = f"téléchargement échoué : {e}"
-        if "linkedin.com" in (url or "").lower():
-            err = (
-                "LinkedIn bloque la lecture automatique (anti-bot). "
-                "Colle le texte du profil (À propos / expériences) ou exporte "
-                "le PDF LinkedIn, et je l'analyse. "
-                f"Détail : {e}"
-            )
-        return {"ok": False, "url": url, "error": err}
+                    if traf:
+                        log.info(
+                            "extraction trafilatura trop courte (%s car.), repli lxml",
+                            len(traf),
+                        )
+                    else:
+                        log.info("extraction trafilatura vide, repli lxml")
+                    body = lxml_body
+                    extractor = "lxml"
+                page_text = _compose(title, desc, body, cap)
+                spa = False
+                if len(page_text) < _MIN_TEXT or (
+                    len(page_text) < 200 and 'id="root"' in html_text
+                ):
+                    spa_text = _spa_fallback(client, html_text, final_url, cap)
+                    if spa_text:
+                        merged = (
+                            (page_text + "\n" + spa_text).strip() if page_text else spa_text
+                        )
+                        page_text = merged[:cap]
+                        spa = True
+        except httpx.HTTPError as e:
+            err = f"téléchargement échoué : {e}"
+            if "linkedin.com" in (url or "").lower():
+                err = (
+                    "LinkedIn bloque la lecture automatique (anti-bot). "
+                    "Colle le texte du profil (À propos / expériences) ou exporte "
+                    "le PDF LinkedIn, et je l'analyse. "
+                    f"Détail : {e}"
+                )
+            return {"ok": False, "url": url, "error": err}
 
-    if len(page_text) < _MIN_TEXT:
-        return {"ok": False, "url": url, "error": "page quasi vide après extraction"}
+        if len(page_text) < _MIN_TEXT:
+            return {"ok": False, "url": url, "error": "page quasi vide après extraction"}
 
-    return {
-        "ok": True,
-        "user_id": user_id,
-        "url": final_url,
-        "title": title,
-        "chars": len(page_text),
-        "spa": spa,
-        "extractor": extractor,
-        "data": [{"title": title, "url": final_url, "text": page_text}],
-    }
+        return {
+            "ok": True,
+            "user_id": user_id,
+            "url": final_url,
+            "title": title,
+            "chars": len(page_text),
+            "spa": spa,
+            "extractor": extractor,
+            "data": [{"title": title, "url": final_url, "text": page_text}],
+        }
+
+    if resolve_dns:
+        with _dns_pin_scope():
+            return _do_fetch()
+    return _do_fetch()

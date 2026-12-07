@@ -638,13 +638,24 @@ def _rebuild(ops: list[dict[str, Any]]) -> Any:
     return work
 
 
+def _owner_ok(doc: dict[str, Any] | None, user_id: str) -> bool:
+    """Fail-closed : sans user_id appelant, sans doc, ou sans owner → inaccessible."""
+    uid = (user_id or "").strip()
+    if not uid or not doc:
+        return False
+    owner = str(doc.get("user_id") or "").strip()
+    if not owner:
+        return False
+    return owner == uid
+
+
 def _doc_to_mesh_meta(doc: dict[str, Any]) -> dict[str, Any]:
     stl = Path(doc.get("stl_path") or doc.get("path") or _stl_path(doc["id"]))
     if not stl.is_file():
         alt = _meshes_dir() / f"{doc['id']}.stl"
         if alt.is_file():
             stl = alt
-    return {
+    meta = {
         "id": doc["id"],
         "name": doc.get("name") or f"{doc['id']}.stl",
         "path": str(stl),
@@ -656,6 +667,10 @@ def _doc_to_mesh_meta(doc: dict[str, Any]) -> dict[str, Any]:
         "atelier": True,
         "ops": doc.get("ops") or [],
     }
+    owner = str(doc.get("user_id") or "").strip()
+    if owner:
+        meta["user_id"] = owner
+    return meta
 
 
 def _sync_mesh_index(doc: dict[str, Any]) -> dict[str, Any]:
@@ -858,6 +873,9 @@ def cad_atelier_new(
         "stl_path": str(_stl_path(part_id)),
         "backend": "cadquery",
     }
+    uid = (user_id or "").strip()
+    if uid:
+        doc["user_id"] = uid
     return _finish(doc, f"Atelier : {op['op']} « {label} »")
 
 
@@ -872,6 +890,8 @@ def cad_atelier_get(
     doc = _load_doc(pid)
     if not doc:
         return {"ok": False, "error": f"pièce atelier introuvable: {pid}"}
+    if not _owner_ok(doc, user_id):
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     return {
         "ok": True,
         "part": doc,
@@ -913,6 +933,8 @@ def cad_atelier_list(user_id: str = "") -> dict[str, Any]:
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
             if doc.get("id"):
+                if not _owner_ok(doc, user_id):
+                    continue
                 doc = _ensure_stl(doc)
                 parts.append(doc)
         except Exception:
@@ -969,6 +991,8 @@ def cad_atelier_op(
     doc = _load_doc(pid)
     if not doc:
         return {"ok": False, "error": f"pièce atelier introuvable: {pid}"}
+    if not _owner_ok(doc, user_id):
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     kind = (op or "").strip().lower()
     if not kind and query:
         q = query.lower()
@@ -1138,6 +1162,8 @@ def cad_atelier_undo(
     doc = _load_doc(pid)
     if not doc:
         return {"ok": False, "error": f"pièce atelier introuvable: {pid}"}
+    if not _owner_ok(doc, user_id):
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     ops = list(doc.get("ops") or [])
     if len(ops) <= 1:
         return {"ok": False, "error": "rien à annuler (solide de base)"}
@@ -1169,6 +1195,8 @@ def cad_atelier_set_ops(
     doc = _load_doc(pid)
     if not doc:
         return {"ok": False, "error": f"pièce atelier introuvable: {pid}"}
+    if not _owner_ok(doc, user_id):
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     current = list(doc.get("ops") or [])
     if keep is not None:
         k = max(1, int(keep))
@@ -1197,6 +1225,8 @@ def cad_atelier_export_step(
     doc = _load_doc(pid)
     if not doc:
         return {"ok": False, "error": f"pièce atelier introuvable: {pid}"}
+    if not _owner_ok(doc, user_id):
+        return {"ok": False, "error": "accès refusé", "forbidden": True}
     try:
         solid = _rebuild(doc.get("ops") or [])
         dest = _step_path(pid)

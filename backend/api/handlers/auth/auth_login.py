@@ -1,10 +1,15 @@
 """Handler `POST /auth/login`."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from api._deps import *  # noqa: F403
+
+log = logging.getLogger("sindia.auth.login")
+
 
 def auth_login(body: AuthLoginBody, request: Request, response: Response):
     from auth.config import (
@@ -15,20 +20,41 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
         TOKEN_TTL_S,
         expose_bearer_token,
     )
+    from auth.login_limit import clear_login_failures, consume_login_attempt
     from auth.tokens import issue_token
     from auth.users import authenticate, bootstrap_users, count_users
 
     if not AUTH_ENABLED:
         return {"ok": True, "auth_disabled": True, "user_id": body.user_id}
 
+    client_ip = (
+        (request.client.host if request.client else None) or "unknown"
+    ).strip() or "unknown"
+    account = (body.user_id or "").strip()
+    # Consommation atomique (IP + IP|compte) avant toute auth — pas de check/record séparé.
+    allowed, reason = consume_login_attempt(client_ip, account)
+    if not allowed:
+        log.warning(
+            "login rate-limited ip=%s account=%s reason=%s",
+            client_ip,
+            account or "-",
+            reason,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="trop de tentatives — réessaie plus tard",
+        )
+
     if count_users() == 0:
         boot = bootstrap_users()
         if not boot.get("ok"):
             raise HTTPException(status_code=503, detail=boot.get("error") or "bootstrap")
 
-    user = authenticate(body.user_id.strip(), body.password)
+    user = authenticate(account, body.password)
     if not user:
+        log.warning("login failed ip=%s account=%s", client_ip, account or "-")
         raise HTTPException(status_code=401, detail="identifiants invalides")
+    clear_login_failures(client_ip, account)
     token = issue_token(user["user_id"])
     response.set_cookie(
         key=COOKIE_NAME,

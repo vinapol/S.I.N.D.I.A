@@ -171,17 +171,17 @@ def test_parse_mail_prospection_site_pas_objet_email():
     """Ne pas coller « pour un site… @mail » comme objet ; ancrer le fallback."""
     msg = (
         "je dois écrire un mail de prospection pour un site personnalisées "
-        "à teckvinapol@gmail.com, tu peux en écrire un?"
+        "à prospect@example.com, tu peux en écrire un?"
     )
     p = assist_mod.parse_mail_request(msg)
-    assert p["to"] == "teckvinapol@gmail.com"
+    assert p["to"] == "prospect@example.com"
     assert "@" not in p["subject"]
-    assert "teckvinapol" not in p["subject"].casefold()
+    assert "prospect" not in p["subject"].casefold()
     assert "site" in p["subject"].casefold() or p["subject"] == "Proposition de site web"
     subj, body = assist_mod._fallback_mail(msg)
     assert "WordPress" in body or "site" in body.casefold()
     assert "meuble" not in body.casefold()
-    assert "teck" not in body.casefold()
+    assert "prospect@" not in body.casefold()
     assert "@" not in subj
 
 

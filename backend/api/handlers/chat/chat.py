@@ -55,5 +55,5 @@ async def chat(body: ChatRequest):
             "ok": False,
             "intent": "ERROR",
             "session_id": body.session_id,
-            "result": {"ok": False, "reply": err_reply, "error": str(exc)[:200]},
+            "result": {"ok": False, "reply": err_reply, "error": "internal_error"},
         }

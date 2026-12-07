@@ -8,6 +8,13 @@ from auth.config import BOOTSTRAP_PASSWORD, BOOTSTRAP_USER
 from auth.passwords import hash_password, verify_password
 from db import get_connection
 
+# Hash scrypt fixe : égalise le timing quand le compte est inconnu.
+_DUMMY_PASSWORD_HASH = (
+    "scrypt$"
+    "00112233445566778899aabbccddeeff$"
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
 
 def ensure_schema(conn: Any | None = None) -> None:
     own = conn is None
@@ -121,8 +128,15 @@ def create_user(
     *,
     display_name: str = "",
 ) -> dict:
+    from core.identity import is_valid_user_id
+
     uid = (user_id or "").strip()
-    if not uid or len(password or "") < 8:
+    if not is_valid_user_id(uid):
+        return {
+            "ok": False,
+            "error": "user_id invalide (1–64: lettres, chiffres, . _ @ + -)",
+        }
+    if len(password or "") < 8:
         return {"ok": False, "error": "user_id ou mot de passe trop court (min 8)"}
     conn = get_connection()
     try:
@@ -150,8 +164,11 @@ def create_user(
 
 
 def authenticate(user_id: str, password: str) -> dict | None:
-    user = get_user(user_id)
+    uid = (user_id or "").strip()
+    user = get_user(uid) if uid else None
     if not user or not user.get("active"):
+        # Même coût scrypt qu'un compte réel (anti-énumération par timing).
+        verify_password(password or "", _DUMMY_PASSWORD_HASH)
         return None
     if not verify_password(password or "", user.get("password_hash") or ""):
         return None
@@ -162,7 +179,7 @@ def authenticate(user_id: str, password: str) -> dict | None:
             UPDATE auth_users SET last_login_at = CURRENT_TIMESTAMP
             WHERE user_id = %s
             """,
-            (user_id,),
+            (uid,),
         )
         conn.commit()
     except Exception:
