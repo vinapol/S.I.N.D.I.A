@@ -211,7 +211,8 @@ make ide-image          # tag sindia-ide-base:0.1.0 (+ :latest), plafond 2,5 Go
 make ide-image-check    # pytest spec + contrôle taille sans rebuild
 ```
 
-Dans `backend/.env` : `IDE_IMAGE=sindia-ide-base:0.1.0` (voir `.env.example`).
+Dans `backend/.env` : `IDE_IMAGE=localhost/sindia-ide-base:0.1.0` (voir `.env.example`).
+Les `podman run` IDE passent `--pull=never` ; les short-names non qualifiés sont refusés.
 Spec : `backend/ide/ide.spec.json`. Toolchains rust/go/java : hors périmètre de cette base.
 
 ---

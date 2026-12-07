@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog/ConfirmDialog";
+import { IdeApprovalModal } from "./components/IdeApprovalModal/IdeApprovalModal";
 import { MondeProposalModal } from "./components/MondeProposalModal/MondeProposalModal";
 import { LoginScreen } from "./components/LoginScreen/LoginScreen";
 import { useAppController } from "./hooks/useAppController";
@@ -34,6 +35,7 @@ function AuthenticatedApp({
         <SindiaApp a={a} onLogout={onLogout} />
       </ShellBoundary>
       <MondeProposalModal userId={userId} />
+      <IdeApprovalModal userId={userId} />
       {a.actions.pending ? (
         <ConfirmDialog
           title={

@@ -273,7 +273,12 @@ def _spawn_podman(
     from ide.paths import ensure_workspace_dir
 
     ws = ensure_workspace_dir(slug)
-    image = getattr(backend, "image", None) or config.IDE_IMAGE
+    try:
+        image = config.resolve_ide_image(
+            getattr(backend, "image", None) or config.IDE_IMAGE
+        )
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     name = container_name or container_name_for(slug)
     if isinstance(backend, PodmanBackend):
         base = backend._base_run_args(str(ws), name=name)  # noqa: SLF001
@@ -281,6 +286,7 @@ def _spawn_podman(
         base = [
             "podman",
             "run",
+            "--pull=never",
             "--name",
             name,
             "--rm",
