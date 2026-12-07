@@ -25,6 +25,7 @@ Mémoire (Postgres · RAG · médias · Neo4j)
 - Python 3.12+
 - Node.js 20+
 - [Ollama](https://ollama.com) en local (hors Compose)
+- (optionnel IDE) [Podman](https://podman.io) rootless pour `make ide-image`
 
 Modèles utiles :
 
@@ -195,6 +196,23 @@ Auth : `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (et `EXPO_PUBLIC_DE
 L'app native n'envoie pas d'`Origin` : le CORS ne s'applique pas. Expo web
 (`expo start` puis w, origine `http://localhost:8081`) en est sujet et a
 besoin de `BACKEND_CORS_DEV=1`.
+
+---
+
+## IDE sandbox (image locale)
+
+Bac à sable code via Podman (`IDE_ENABLED`, `IDE_BACKEND=podman|auto`). L'image
+`sindia-ide-base` est **construite en local seulement** (aucun push registre) :
+
+```bash
+# Base Debian bookworm-slim épinglée par digest (voir backend/ide/image/Containerfile)
+podman pull docker.io/library/debian:bookworm-slim   # une fois, si absente
+make ide-image          # tag sindia-ide-base:0.1.0 (+ :latest), plafond 2,5 Go
+make ide-image-check    # pytest spec + contrôle taille sans rebuild
+```
+
+Dans `backend/.env` : `IDE_IMAGE=sindia-ide-base:0.1.0` (voir `.env.example`).
+Spec : `backend/ide/ide.spec.json`. Toolchains rust/go/java : hors périmètre de cette base.
 
 ---
 

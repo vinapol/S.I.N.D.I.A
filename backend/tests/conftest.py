@@ -115,7 +115,11 @@ class _Offline(RuntimeError):
 
 
 def _install_postgres_guard() -> None:
-    import db
+    try:
+        import db
+    except ImportError:
+        # Jobs légers (ex. ide-image) n'installent pas psycopg.
+        return
 
     def get_connection(retries: int = 3, delay: float = 0.35):
         _mark_hit("postgres")

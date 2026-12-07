@@ -79,6 +79,7 @@ jobs:
           PYTHONPATH=. python -m pytest \
             tests/test_ide_core.py \
             tests/test_ide_hardening.py \
+            tests/test_ide_image_spec.py \
             -q --tb=short
 
   desktop:

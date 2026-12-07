@@ -1,0 +1,52 @@
+# sindia-ide-base — image polyglotte IDE (construction locale uniquement, aucun push).
+#
+# Base épinglée par digest (tag Docker Hub `bookworm-slim`, relevé 2026-12-07 via
+# https://hub.docker.com/v2/repositories/library/debian/tags/bookworm-slim —
+# champ `digest` du tag / index multi-arch). Podman/Docker n'étaient pas
+# disponibles sur la machine d'auteur pour `podman pull` + inspect ; à rafraîchir
+# localement avec :
+#   podman pull docker.io/library/debian:bookworm-slim
+#   podman image inspect docker.io/library/debian:bookworm-slim --format '{{.Digest}}'
+#
+# Aligné sur backend/ide/ide.spec.json (paquets system + linters).
+# Hors périmètre : toolchains rust / go / java (images dérivées ultérieures).
+
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/ws/.home \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false
+
+# Versions linters épinglées (ide.spec.json → packages.linters_pinned)
+ARG RUFF_VERSION=0.17.6
+ARG ESLINT_VERSION=10.16.0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        ripgrep \
+        build-essential \
+        pkg-config \
+        python3 \
+        python3-pip \
+        python3-venv \
+        nodejs \
+        npm \
+        shellcheck \
+    && python3 -m pip install --break-system-packages "ruff==${RUFF_VERSION}" \
+    && npm install -g "eslint@${ESLINT_VERSION}" \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.npm /root/.cache
+
+RUN groupadd --gid 1000 ide \
+    && useradd --uid 1000 --gid 1000 --home-dir /ws/.home --create-home --shell /bin/bash ide \
+    && mkdir -p /ws/.home \
+    && chown -R 1000:1000 /ws
+
+USER 1000:1000
+WORKDIR /ws
+# Pas d'ENTRYPOINT réseau ; le runtime Podman impose --network none / internal.
