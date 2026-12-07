@@ -22,7 +22,16 @@ def test_resolve_server_keeps_trusted_claimed():
         "web:https://ex.test/a"
     )
     assert resolve_fact_source(channel="server", claimed="graphe") == "graphe"
-    assert resolve_fact_source(channel=None, claimed="") == "system"
+    assert resolve_fact_source(channel="server", claimed="") == "system"
+
+
+def test_resolve_channel_required():
+    import pytest
+
+    with pytest.raises(ValueError, match="channel_required"):
+        resolve_fact_source(channel="", claimed="graphe")
+    with pytest.raises(ValueError, match="channel_required"):
+        resolve_fact_source(channel="   ", claimed="system")
 
 
 def test_create_memory_api_channel_ignores_client_source(monkeypatch):

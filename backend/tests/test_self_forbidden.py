@@ -60,6 +60,10 @@ def test_world_reward_loop_forbidden_named_allowlist():
     assert is_forbidden_path("world/__init__.py") is True
     assert is_forbidden_path("world/action_stats.py") is True
     assert is_forbidden_path("world/daily_objectives.py") is True
+    # Retirés de l'allowlist (Ultron)
+    assert is_forbidden_path("world/ops.py") is True
+    assert is_forbidden_path("world/tool_learn.py") is True
+    assert is_forbidden_path("world/event_rules.py") is True
     # Fichier nommé autorisé
     assert is_forbidden_path("world/prediction.py") is False
     assert is_forbidden_path("backend/world/prediction.py") is False
@@ -128,7 +132,7 @@ copy to .github/workflows/x.yml
     )
 
 
-def test_binary_and_exec_mode_refused():
+def test_binary_and_non_100644_modes_refused():
     binary = (
         "diff --git a/tools/user/x.bin b/tools/user/x.bin\n"
         "Binary files a/tools/user/x.bin and b/tools/user/x.bin differ\n"
@@ -145,9 +149,39 @@ def test_binary_and_exec_mode_refused():
         "@@ -0,0 +1 @@\n"
         "+#!/bin/sh\n"
     )
-    assert "exec_mode_100755" in diff_has_forbidden_ops(exec_mode)
+    assert "forbidden_mode_100755" in diff_has_forbidden_ops(exec_mode)
     out2 = assert_patch_allowed(["tools/user/run.sh"], patch_text=exec_mode)
     assert out2["ok"] is False
+
+    weird = (
+        "diff --git a/tools/user/x.py b/tools/user/x.py\n"
+        "new file mode 100775\n"
+        "--- /dev/null\n"
+        "+++ b/tools/user/x.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
+    assert "forbidden_mode_100775" in diff_has_forbidden_ops(weird)
+
+    submodule = (
+        "diff --git a/tools/user/sub b/tools/user/sub\n"
+        "new file mode 160000\n"
+        "--- /dev/null\n"
+        "+++ b/tools/user/sub\n"
+        "@@ -0,0 +1 @@\n"
+        "+deadbeef\n"
+    )
+    assert "forbidden_mode_160000" in diff_has_forbidden_ops(submodule)
+
+    ok_mode = (
+        "diff --git a/tools/user/ok.py b/tools/user/ok.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/tools/user/ok.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+ok\n"
+    )
+    assert diff_has_forbidden_ops(ok_mode) == []
 
 
 def test_symlink_mode_and_resolved_target_forbidden(tmp_path, monkeypatch):
@@ -159,7 +193,7 @@ def test_symlink_mode_and_resolved_target_forbidden(tmp_path, monkeypatch):
         "@@ -0,0 +1 @@\n"
         "+auth/users.py\n"
     )
-    assert "symlink_mode_120000" in diff_has_forbidden_ops(symlink_diff)
+    assert "forbidden_mode_120000" in diff_has_forbidden_ops(symlink_diff)
     out = assert_patch_allowed(["tools/user/link.py"], patch_text=symlink_diff)
     assert out["ok"] is False
 

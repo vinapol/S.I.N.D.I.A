@@ -12,7 +12,7 @@ absolu, vide, segment ``backend`` *au milieu* du chemin
 (ex. ``tests/backend/…``), et échappement symlink hors racine dépôt.
 
 Diff : ``diff --git``, ``+++``/``---``, renames, **copy** (refusées),
-modes ``120000``/``100755`` (refusés), binaires (refusés). Symlinks
+tout mode autre que ``100644`` (refusés), binaires (refusés). Symlinks
 résolus puis recontrôlés via ``is_forbidden_path``.
 """
 
@@ -51,17 +51,14 @@ ALLOWED_WORLD_FILES: frozenset[str] = frozenset({
     "world/compose_graph.py",
     "world/graph_prior.py",
     "world/intent_graph.py",
-    "world/event_rules.py",
     "world/simulate.py",
     "world/passive_transitions.py",
     "world/digital_state.py",
-    "world/ops.py",
     "world/continuous.py",
     "world/code_learn.py",
     "world/code_prior.py",
     "world/code_syntax.py",
     "world/mail_learn.py",
-    "world/tool_learn.py",
     "world/tool_explore.py",
     "world/tool_index.py",
 })
@@ -160,15 +157,9 @@ _DIFF_RENAME_TO_RE = re.compile(r"^rename to\s+(.+)$", re.M)
 _DIFF_COPY_FROM_RE = re.compile(r"^copy from\s+(.+)$", re.M)
 _DIFF_COPY_TO_RE = re.compile(r"^copy to\s+(.+)$", re.M)
 _DIFF_GIT_HEADER_RE = re.compile(r"^diff --git\s+a/(.+?)\s+b/(.+)$", re.M)
-_DIFF_SYMLINK_MODE_RE = re.compile(
-    r"^(?:new |old |deleted )?file mode 120000\s*$|"
-    r"^(?:new|old) mode 120000\s*$",
-    re.M,
-)
-_DIFF_EXEC_MODE_RE = re.compile(
-    r"^(?:new |old |deleted )?file mode 100755\s*$|"
-    r"^(?:new|old) mode 100755\s*$",
-    re.M,
+# Tout « mode NNNNNN » dans un diff git (new/old/deleted file mode, new/old mode).
+_DIFF_ANY_MODE_RE = re.compile(
+    r"(?:^|\n)(?:(?:new |old |deleted )?file mode |(?:new|old) mode )(\d+)\b",
 )
 _DIFF_BINARY_RE = re.compile(
     r"^Binary files .+ differ\s*$|"
@@ -176,6 +167,7 @@ _DIFF_BINARY_RE = re.compile(
     r"^literal \d+\s*$",
     re.M,
 )
+_ALLOWED_FILE_MODE = "100644"
 
 
 def _repo_roots() -> tuple[Path, ...]:
@@ -379,10 +371,13 @@ def diff_has_forbidden_ops(patch_text: str) -> list[str]:
         reasons.append("binary_patch")
     if _DIFF_COPY_FROM_RE.search(text) or _DIFF_COPY_TO_RE.search(text):
         reasons.append("copy_forbidden")
-    if _DIFF_SYMLINK_MODE_RE.search(text):
-        reasons.append("symlink_mode_120000")
-    if _DIFF_EXEC_MODE_RE.search(text):
-        reasons.append("exec_mode_100755")
+    bad_modes: list[str] = []
+    for m in _DIFF_ANY_MODE_RE.finditer(text):
+        mode = m.group(1)
+        if mode != _ALLOWED_FILE_MODE and mode not in bad_modes:
+            bad_modes.append(mode)
+    for mode in bad_modes:
+        reasons.append(f"forbidden_mode_{mode}")
     return reasons
 
 

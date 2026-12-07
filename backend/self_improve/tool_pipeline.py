@@ -102,7 +102,49 @@ def export_patch_safe(
 ) -> dict[str, Any]:
     """Export HITL : refuse si chemins déclarés OU extraits du diff sont interdits."""
     declared = list(paths or [])
-    from_diff = paths_from_unified_diff(patch_text)
+    text = patch_text or ""
+    from_diff = paths_from_unified_diff(text)
+
+    # Patch non vide sans chemins extractibles → refus (évasion / diff opaque).
+    if text.strip() and not from_diff:
+        refused = {
+            "ok": False,
+            "error": "empty_diff_paths",
+            "forbidden": ["empty_diff_paths"],
+            "paths": declared,
+        }
+        append_audit(
+            "hitl_decision",
+            user_id=user_id or "unknown",
+            payload={"kind": "export_refused", "forbidden": refused["forbidden"]},
+        )
+        return refused
+
+    # Chemins déclarés absents du diff → refus (déclaration mensongère).
+    if from_diff and declared:
+        def _bare(p: str) -> str:
+            s = str(p).replace("\\", "/").casefold().lstrip("./")
+            return s[len("backend/") :] if s.startswith("backend/") else s
+
+        diff_bare = {_bare(p) for p in from_diff}
+        missing = [p for p in declared if _bare(p) not in diff_bare]
+        if missing:
+            refused = {
+                "ok": False,
+                "error": "declared_paths_absent_from_diff",
+                "forbidden": [f"declared_missing:{p}" for p in missing],
+                "paths": declared,
+            }
+            append_audit(
+                "hitl_decision",
+                user_id=user_id or "unknown",
+                payload={
+                    "kind": "export_refused",
+                    "forbidden": refused["forbidden"],
+                },
+            )
+            return refused
+
     union: list[str] = []
     seen: set[str] = set()
     for p in [*declared, *from_diff]:
@@ -111,7 +153,7 @@ def export_patch_safe(
             seen.add(key)
             union.append(str(p))
 
-    gate = assert_patch_allowed(union, patch_text=patch_text)
+    gate = assert_patch_allowed(union, patch_text=text)
     if not gate.get("ok"):
         append_audit(
             "hitl_decision",
@@ -125,7 +167,7 @@ def export_patch_safe(
         "needs_hitl": True,
         "kind": "export_patch",
         "paths": gate.get("paths"),
-        "patch": patch_text or "# stub patch\n",
+        "patch": text or "# stub patch\n",
         "message": "export prêt — validation HITL requise avant PR Cursor",
     }
 

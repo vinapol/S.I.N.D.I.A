@@ -94,7 +94,15 @@ def test_proof_never_in_preview_or_run_payload():
     assert "_proof" not in (preview.get("payload") or {})
     assert "_proof" not in (preview.get("threshold") or {})
 
-    # Activer avec valeur hors pas → bornée
+    # Current serveur (ignore payload.old mensonger)
+    thr.activate_param(
+        "u-t",
+        "lancer_tests",
+        "ram_max",
+        slot="machine.ram_pct",
+        cmp="lt",
+        value=50.0,
+    )
     run = _run_threshold(
         {
             "user_id": "u-t",
@@ -104,18 +112,18 @@ def test_proof_never_in_preview_or_run_payload():
                 "tunable_key": "ram_max",
                 "slot": "machine.ram_pct",
                 "cmp": "lt",
-                "old": 50.0,
+                "old": 99.0,  # spoof client — ignoré
                 "new": 5.0,  # hors min et hors pas
                 "_proof": "leak",
             },
-            "threshold": {"old": 50.0, "new": 5.0, "_proof": "leak"},
+            "threshold": {"old": 99.0, "new": 5.0, "_proof": "leak"},
         }
     )
     assert run["ok"] is True
     assert "_proof" not in run
     param = run.get("param") or {}
     assert "_proof" not in param
-    # min=10, current=50, max_step≈21.25 → floor around 28.75 or min path
+    # min=10, current serveur=50, max_step≈21.25 → floor around 28.75 or min path
     val = float(param["value"])
     assert 10.0 <= val <= 95.0
     assert val >= 50.0 - get_model("lancer_tests").tunables[0].max_step - 1e-6
