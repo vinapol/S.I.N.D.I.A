@@ -144,6 +144,11 @@ OUTPUT_DIR = Path(
 )
 
 _FILENAME_RE = re.compile(r"^[a-f0-9-]{36}\.(wav|mp3)$")
+# Voix Piper : alphanum / _ / - uniquement (pas de path traversal ni flags CLI).
+_PIPER_VOICE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_CLIENT_ERR_XTTS_PIPER = (
+    "référence voix absente et modèle piper introuvable (pas de fallback edge)"
+)
 
 _MARKDOWN_RE = re.compile(r"[*_`#>|]")
 _FENCE_RE = re.compile(r"```[\s\S]*?```")
@@ -158,6 +163,8 @@ _SYMBOL_RE = re.compile(r"[∈∉⊆⊇∪∩∖×→]")
 
 _pipelines: dict[str, object] = {}
 _piper_voices: dict[str, object] = {}
+# Un seul warning si xtts sans TTS_VOICE_REF → fallback piper (jamais edge).
+_xtts_missing_ref_warned = False
 
 _PUNCT_EXCL_RE = re.compile(r"[!¡]+")
 _PUNCT_ELLIPSIS_RE = re.compile(r"…|\.\.\.+")
@@ -296,21 +303,77 @@ def _resolve_voice(voice: str | None) -> str:
     return chosen
 
 
-def _ensure_piper_model(voice: str) -> Path:
-    """Garantit .onnx (+ .json) sous PIPER_MODELS_DIR (chemin relatif validé)."""
-    name = _safe_piper_voice_name(voice)
-    models_root = PIPER_MODELS_DIR.resolve()
-    onnx = (PIPER_MODELS_DIR / f"{name}.onnx").resolve()
+def _piper_voice_default() -> str:
+    return _PROF.get("voice_piper") or "fr_FR-siwis-medium"
+
+
+def _piper_voice_basename(voice: str) -> str:
+    """Nom de voix Piper sûr : pas de `..`, `/`, ni flag CLI (`-…`)."""
+    raw = (voice or "").strip()
+    if raw.endswith(".onnx"):
+        raw = raw[:-5]
+    if (
+        not raw
+        or raw.startswith("-")
+        or ".." in raw
+        or not _PIPER_VOICE_NAME_RE.fullmatch(raw)
+    ):
+        raise ValueError("voix piper invalide")
+    return raw
+
+
+def _piper_model_path(voice: str) -> Path:
+    """Chemin .onnx résolu, confiné sous PIPER_MODELS_DIR."""
+    name = _piper_voice_basename(voice)
+    models_dir = PIPER_MODELS_DIR.resolve()
+    onnx = (models_dir / f"{name}.onnx").resolve()
+    if not onnx.is_relative_to(models_dir):
+        raise ValueError("voix piper hors répertoire modèles")
+    return onnx
+
+
+def _piper_onnx_ready(voice: str) -> bool:
+    """True si .onnx + .json locaux existent (sans téléchargement)."""
     try:
-        if not onnx.is_relative_to(models_root):
-            raise ValueError("invalid_voice_path")
-    except AttributeError:
-        # Python < 3.9 fallback
-        if models_root not in onnx.parents and onnx != models_root / onnx.name:
-            raise ValueError("invalid_voice_path") from None
-    if onnx.is_file() and onnx.with_suffix(".onnx.json").is_file():
+        onnx = _piper_model_path(voice)
+    except ValueError:
+        return False
+    return onnx.is_file() and Path(str(onnx) + ".json").is_file()
+
+
+def _warn_xtts_fallback_once() -> None:
+    """Un seul message au premier fallback xtts → piper (chemin côté serveur)."""
+    global _xtts_missing_ref_warned
+    if _xtts_missing_ref_warned:
+        return
+    _xtts_missing_ref_warned = True
+    print(
+        f"[tts] WARNING: TTS_VOICE_REF absent ({TTS_VOICE_REF}) — "
+        "fallback piper local (jamais edge).",
+        file=sys.stderr,
+    )
+
+
+def _effective_tts_engine() -> str:
+    """Si TTS_ENGINE=xtts et TTS_VOICE_REF manquant → piper (jamais edge)."""
+    if TTS_ENGINE != "xtts":
+        return TTS_ENGINE
+    if TTS_VOICE_REF.is_file():
+        return "xtts"
+    _warn_xtts_fallback_once()
+    return "piper"
+
+
+def _ensure_piper_model(voice: str) -> Path:
+    """Garantit .onnx (+ .json) sous PIPER_MODELS_DIR (voix validée, chemin confiné)."""
+    name = _piper_voice_basename(voice)
+    onnx = _piper_model_path(name)
+    json_sidecar = Path(str(onnx) + ".json")
+    if onnx.is_file() and json_sidecar.is_file():
         return onnx
-    PIPER_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    models_dir = PIPER_MODELS_DIR.resolve()
+    models_dir.mkdir(parents=True, exist_ok=True)
+    # `name` déjà validé : jamais `..` ni leading `-` vers download_voices.
     subprocess.run(
         [
             sys.executable,
@@ -318,13 +381,13 @@ def _ensure_piper_model(voice: str) -> Path:
             "piper.download_voices",
             name,
             "--download-dir",
-            str(PIPER_MODELS_DIR),
+            str(models_dir),
         ],
         check=True,
         capture_output=True,
         text=True,
     )
-    if not onnx.is_file():
+    if not onnx.is_file() or not onnx.is_relative_to(models_dir):
         raise FileNotFoundError("voix Piper introuvable après download")
     return onnx
 
@@ -597,9 +660,33 @@ def speak(text: str, voice: str | None = None) -> dict:
     if not text:
         return {"ok": False, "error": "texte vide après nettoyage"}
 
+    engine = _effective_tts_engine()
     chosen = _resolve_voice(voice)
+
+    # xtts sans ref → piper local ; jamais edge. Modèle piper absent → erreur propre.
+    if TTS_ENGINE == "xtts" and engine == "piper":
+        if not voice or chosen in ("friday_clone",) or chosen == TTS_VOICE:
+            chosen = _resolve_voice(_piper_voice_default())
+        try:
+            chosen = _piper_voice_basename(chosen)
+        except ValueError:
+            return {"ok": False, "error": "voix piper invalide"}
+        if not _piper_onnx_ready(chosen):
+            _warn_xtts_fallback_once()
+            print(
+                f"[tts] ERROR: TTS_VOICE_REF={TTS_VOICE_REF} piper={chosen} "
+                f"dir={PIPER_MODELS_DIR}",
+                file=sys.stderr,
+            )
+            return {"ok": False, "error": _CLIENT_ERR_XTTS_PIPER}
+    elif engine == "piper":
+        try:
+            chosen = _piper_voice_basename(chosen)
+        except ValueError:
+            return {"ok": False, "error": "voix piper invalide"}
+
     try:
-        if TTS_ENGINE == "edge":
+        if engine == "edge":
             path = _generate_edge(text, chosen)
             return {
                 "ok": True,
@@ -611,9 +698,9 @@ def speak(text: str, voice: str | None = None) -> dict:
                 "lang_code": lang_code_for_voice(chosen),
             }
         # piper / xtts / kokoro : libs natives → subprocess isolé
-        if TTS_ENGINE in ("piper", "xtts", "kokoro"):
-            return _speak_isolated(TTS_ENGINE, text, chosen)
-        return {"ok": False, "error": f"moteur TTS inconnu: {TTS_ENGINE}"}
+        if engine in ("piper", "xtts", "kokoro"):
+            return _speak_isolated(engine, text, chosen)
+        return {"ok": False, "error": f"moteur TTS inconnu: {engine}"}
     except Exception as e:
         return {"ok": False, "error": f"tts failed: {e}"}
 
