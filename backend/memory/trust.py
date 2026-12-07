@@ -189,11 +189,13 @@ def external_source_label(
 
 def resolve_fact_source(
     *,
-    channel: str | None,
+    channel: str,
     claimed: str | None = None,
     url: str | None = None,
 ) -> str:
     """Fixe ``source`` selon le canal serveur réel ; ignore les claims client/LLM.
+
+    ``channel`` est **obligatoire** (pas de défaut ``None`` → trust claim).
 
     Canaux :
       - ``user_api`` / ``http`` / ``chat`` → toujours ``user``
@@ -201,9 +203,11 @@ def resolve_fact_source(
       - ``ide`` → ``ide``
       - ``self_improve`` → ``self_improve``
       - ``web`` / ``doc`` → labels serveur
-      - ``server`` / ``None`` → code de confiance peut poser ``claimed``
+      - ``server`` → code de confiance peut poser ``claimed``
     """
-    ch = (channel or "server").strip().casefold()
+    ch = (channel or "").strip().casefold()
+    if not ch:
+        raise ValueError("channel_required")
     claimed_s = (claimed or "").strip()
 
     if ch in {"user_api", "http", "api", "chat", "user"}:
@@ -220,6 +224,9 @@ def resolve_fact_source(
         if claimed_s.startswith("doc:"):
             return claimed_s
         return f"doc:{claimed_s}" if claimed_s else "doc:upload"
+    if ch != "server":
+        # Canal inconnu → fail-closed (jamais faire confiance au claim)
+        return "user"
     # server / internal : le code de confiance pose la source
     if not claimed_s:
         return "system"

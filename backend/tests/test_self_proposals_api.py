@@ -27,6 +27,8 @@ def _setup(monkeypatch):
     weak.clear_memory()
     monkeypatch.setenv("SELF_IMPROVE_ENABLED", "1")
     monkeypatch.setenv("SELF_IMPROVE_MAX_CYCLES_PER_DAY", "1")
+    monkeypatch.setenv("SELF_IMPROVE_INTERVAL_S", "0")
+    monkeypatch.setenv("SELF_IMPROVE_USER_ID", UID)
     monkeypatch.setenv("AUTH_ENABLED", "0")
     monkeypatch.setattr("auth.middleware.AUTH_ENABLED", False)
     monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
@@ -151,6 +153,18 @@ def test_cycle_run_budget_once():
     assert r2.json().get("error") == "budget_exceeded"
 
 
+def test_cycle_run_owner_only(monkeypatch):
+    client = _client()
+    r = client.post(
+        "/self/cycle/run",
+        json={"user_id": "attacker", "max_research": 0},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("ok") is False
+    assert body.get("error") == "owner_required"
+
+
 def test_audit_and_weakness_statut():
     created = weak.create_faiblesse(
         UID, module="decision", symptom="hésitations"
@@ -190,9 +204,11 @@ def test_eval_validate_exports_file_not_frozen(tmp_path, monkeypatch):
     out = validate_candidate(UID, "cand-p7")
     assert out["ok"] is True
     export_path = out["export_path"]
-    assert export_path
+    assert export_path == "cand-p7.json"
     assert str(EVAL_SETS_DIR) not in export_path
+    assert "/" not in export_path  # pas de chemin absolu côté client
     assert (tmp_path / "cand-p7.json").is_file()
+    assert out["candidate"]["case"]["validated_by_owner"] is True
 
     client = _client()
     listed = client.get(f"/self/eval/candidates?user_id={UID}")

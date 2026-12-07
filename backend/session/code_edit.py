@@ -288,11 +288,12 @@ def apply_pending(
         try:
             from world.compose_graph import learn_recipe
 
+            # Pas de glue/hypothesis LLM → Neo4j (injection indirecte).
             learn_recipe(
                 user_id,
                 ok=True,
-                glue=str(prop.get("new_content") or ""),
-                hypothesis=str(prop.get("message") or ""),
+                glue="",
+                hypothesis="",
                 langage="python",
             )
         except Exception:
@@ -339,8 +340,8 @@ def discard_pending(user_id: str) -> dict[str, Any]:
             learn_recipe(
                 user_id,
                 ok=False,
-                glue=str(prop.get("new_content") or ""),
-                hypothesis=str(prop.get("message") or ""),
+                glue="",
+                hypothesis="",
                 langage="python",
             )
         except Exception:

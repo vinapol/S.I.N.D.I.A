@@ -12,8 +12,15 @@ class SelfProposalDecideBody(BaseModel):
 
 
 def self_proposals_accept(proposal_id: str, body: SelfProposalDecideBody):
+    from self_improve.config import is_owner_user, owner_user_id
     from self_improve.proposals import decide_proposal
 
+    if not is_owner_user(body.user_id):
+        return {
+            "ok": False,
+            "error": "owner_required",
+            "owner": owner_user_id(),
+        }
     return decide_proposal(
         body.user_id,
         proposal_id,
@@ -23,8 +30,15 @@ def self_proposals_accept(proposal_id: str, body: SelfProposalDecideBody):
 
 
 def self_proposals_reject(proposal_id: str, body: SelfProposalDecideBody):
+    from self_improve.config import is_owner_user, owner_user_id
     from self_improve.proposals import decide_proposal
 
+    if not is_owner_user(body.user_id):
+        return {
+            "ok": False,
+            "error": "owner_required",
+            "owner": owner_user_id(),
+        }
     return decide_proposal(
         body.user_id,
         proposal_id,

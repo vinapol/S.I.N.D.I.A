@@ -23,13 +23,19 @@ UID = "test-threshold-user"
 
 
 @pytest.fixture(autouse=True)
-def _iso():
+def _iso(monkeypatch):
     thr.set_backend("memory")
     thr.clear_memory()
     st.set_stats_backend("memory")
     st.clear_memory()
     set_queue_backend("memory")
     clear_proposals()
+
+    # Tests : simuler assemble_live via la prediction fournie (prod ignore client).
+    def _from_prediction(user_id, slot, prediction=None):
+        return thr._before_slot(prediction, slot)
+
+    monkeypatch.setattr(thr, "_trial_slot_value", _from_prediction)
     yield
     thr.clear_memory()
     st.clear_memory()

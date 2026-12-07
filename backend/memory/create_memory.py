@@ -35,7 +35,7 @@ def create_memory(
     if not content:
         return {"ok": False, "error": "content vide"}
 
-    # #45 — provenance serveur uniquement
+    # #45 — provenance serveur uniquement ; channel requis (pas de None→server)
     try:
         from memory.trust import (
             is_external_source,
@@ -43,7 +43,12 @@ def create_memory(
             resolve_fact_source,
         )
 
-        source = resolve_fact_source(channel=channel, claimed=source)
+        ch = (channel or "").strip()
+        if not ch:
+            # Fail-closed : sans canal explicite, jamais élever un claim client
+            source = resolve_fact_source(channel="user", claimed=source)
+        else:
+            source = resolve_fact_source(channel=ch, claimed=source)
     except Exception:
         from memory.trust import is_external_source, neutralize_authority_markers
 

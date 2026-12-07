@@ -108,8 +108,18 @@ def _row_public(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def content_hash_of(payload: dict[str, Any] | None) -> str:
-    return proposal_hash(payload or {})
+def content_hash_of(
+    payload: dict[str, Any] | None,
+    *,
+    summary: str = "",
+) -> str:
+    """Hash du payload complet + summary (pas seulement le sous-objet proposal)."""
+    return proposal_hash(
+        {
+            "payload": payload or {},
+            "summary": summary or "",
+        }
+    )
 
 
 def persist_proposal(
@@ -128,12 +138,8 @@ def persist_proposal(
         return {"ok": False, "error": "user_id_required"}
 
     body = dict(payload or {})
-    # Prefer nested proposal if present (HITL wrapper)
-    if "proposal" in body and isinstance(body["proposal"], dict):
-        hashed = body["proposal"]
-    else:
-        hashed = body
-    ch = content_hash_of(hashed)
+    summary_s = (summary or body.get("summary") or body.get("title") or "")[:500]
+    ch = content_hash_of(body, summary=summary_s)
     pid = str(uuid.uuid4())
     now = _now()
     row = {
@@ -143,7 +149,7 @@ def persist_proposal(
         "statut": "pending",
         "content_hash": ch,
         "payload": body,
-        "summary": (summary or body.get("summary") or body.get("title") or "")[:500],
+        "summary": summary_s,
         "decided_by": None,
         "decided_at": None,
         "created_at": now,
@@ -299,7 +305,12 @@ def decide_proposal(
     accept: bool,
     content_hash: str,
 ) -> dict[str, Any]:
-    """Accepte ou refuse. Lié au hash + user_id. Aucun export_patch."""
+    """Accepte ou refuse. Lié au hash + user_id. Aucun export_patch.
+
+    Postgres est la source de vérité quand disponible
+    (``UPDATE … WHERE pending AND content_hash RETURNING``) ;
+    le cache mémoire / l'audit ne sont mis à jour qu'après succès.
+    """
     if not is_enabled():
         return {"ok": False, "error": "self_improve_disabled"}
     try:
@@ -317,19 +328,6 @@ def decide_proposal(
     new_statut = "accepted" if accept else "rejected"
     now = _now()
 
-    def _apply(row: dict[str, Any]) -> dict[str, Any]:
-        if row.get("user_id") != uid:
-            return {"ok": False, "error": "user_mismatch"}
-        if row.get("statut") != "pending":
-            return {"ok": False, "error": "already_decided", "statut": row.get("statut")}
-        stored = (row.get("content_hash") or "").strip().lower()
-        if stored != expected.lower():
-            return {"ok": False, "error": "hash_mismatch"}
-        row["statut"] = new_statut
-        row["decided_by"] = uid
-        row["decided_at"] = now
-        return {"ok": True, "proposal": _row_public(row)}
-
     def _audit(row: dict[str, Any]) -> None:
         append_audit(
             "hitl_decision",
@@ -344,73 +342,100 @@ def decide_proposal(
             },
         )
 
-    with _LOCK:
-        mem = _memory.get(pid)
-        if mem is not None:
+    # Mémoire pure (tests) — toujours sous lock local.
+    if _backend == "memory" or _use_memory():
+        with _LOCK:
+            mem = _memory.get(pid)
+            if mem is None:
+                return {"ok": False, "error": "not_found"}
             if mem.get("user_id") != uid:
                 return {"ok": False, "error": "user_mismatch"}
-            result = _apply(mem)
-            if result.get("ok"):
-                _audit(mem)
-                # Best-effort sync Postgres if not memory-only
-                if not _use_memory():
-                    try:
-                        conn = _pg()
-                        try:
-                            _ensure(conn)
-                            conn.execute(
-                                """
-                                UPDATE self_proposals
-                                SET statut = %s, decided_by = %s, decided_at = %s
-                                WHERE id = %s::uuid AND user_id = %s
-                                  AND statut = 'pending' AND content_hash = %s
-                                """,
-                                (new_statut, uid, now, pid, uid, expected),
-                            )
-                            conn.commit()
-                        finally:
-                            conn.close()
-                    except Exception:
-                        pass
-            return result
+            if mem.get("statut") != "pending":
+                return {
+                    "ok": False,
+                    "error": "already_decided",
+                    "statut": mem.get("statut"),
+                }
+            stored = (mem.get("content_hash") or "").strip().lower()
+            if stored != expected.lower():
+                return {"ok": False, "error": "hash_mismatch"}
+            mem["statut"] = new_statut
+            mem["decided_by"] = uid
+            mem["decided_at"] = now
+            out_row = dict(mem)
+        _audit(out_row)
+        return {"ok": True, "proposal": _row_public(out_row), "store": "memory"}
 
-    if _use_memory():
-        return {"ok": False, "error": "not_found"}
-
+    # PG source de vérité
     try:
         conn = _pg()
     except Exception:
-        return {"ok": False, "error": "db_unavailable"}
+        # Fallback mémoire si PG down et entrée déjà en cache
+        with _LOCK:
+            mem = _memory.get(pid)
+            if mem is None:
+                return {"ok": False, "error": "db_unavailable"}
+            if mem.get("user_id") != uid:
+                return {"ok": False, "error": "user_mismatch"}
+            if mem.get("statut") != "pending":
+                return {
+                    "ok": False,
+                    "error": "already_decided",
+                    "statut": mem.get("statut"),
+                }
+            stored = (mem.get("content_hash") or "").strip().lower()
+            if stored != expected.lower():
+                return {"ok": False, "error": "hash_mismatch"}
+            mem["statut"] = new_statut
+            mem["decided_by"] = uid
+            mem["decided_at"] = now
+            out_row = dict(mem)
+        _audit(out_row)
+        return {"ok": True, "proposal": _row_public(out_row), "store": "memory"}
 
     try:
         _ensure(conn)
+        updated = conn.execute(
+            """
+            UPDATE self_proposals
+            SET statut = %s, decided_by = %s, decided_at = %s
+            WHERE id = %s::uuid AND user_id = %s
+              AND statut = 'pending' AND content_hash = %s
+            RETURNING *
+            """,
+            (new_statut, uid, now, pid, uid, expected),
+        ).fetchone()
+        if updated:
+            conn.commit()
+            row = dict(updated)
+            with _LOCK:
+                _memory[pid] = row
+            _audit(row)
+            return {
+                "ok": True,
+                "proposal": _row_public(row),
+                "store": "postgres",
+            }
+
+        # Diagnostiquer sans muter
         found = conn.execute(
             "SELECT * FROM self_proposals WHERE id = %s::uuid AND user_id = %s",
             (pid, uid),
         ).fetchone()
+        conn.rollback()
         if not found:
             return {"ok": False, "error": "not_found"}
         row = dict(found)
-        result = _apply(row)
-        if not result.get("ok"):
-            return result
-        conn.execute(
-            """
-            UPDATE self_proposals
-            SET statut = %s, decided_by = %s, decided_at = %s
-            WHERE id = %s::uuid AND user_id = %s AND statut = 'pending'
-              AND content_hash = %s
-            """,
-            (new_statut, uid, now, pid, uid, expected),
-        )
-        if conn.rowcount == 0:
-            conn.rollback()
-            return {"ok": False, "error": "already_decided"}
-        conn.commit()
-        with _LOCK:
-            _memory[pid] = row
-        _audit(row)
-        return {"ok": True, "proposal": _row_public(row), "store": "postgres"}
+        if row.get("statut") != "pending":
+            return {
+                "ok": False,
+                "error": "already_decided",
+                "statut": row.get("statut"),
+            }
+        stored = (row.get("content_hash") or "").strip().lower()
+        if stored != expected.lower():
+            return {"ok": False, "error": "hash_mismatch"}
+        return {"ok": False, "error": "already_decided"}
     except Exception as exc:
         try:
             conn.rollback()

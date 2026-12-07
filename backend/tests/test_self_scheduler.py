@@ -25,7 +25,8 @@ def _setup(monkeypatch):
     monkeypatch.setenv("SELF_IMPROVE_ENABLED", "0")
     monkeypatch.setenv("SELF_IMPROVE_SCHEDULER", "0")
     monkeypatch.setenv("SELF_IMPROVE_MAX_CYCLES_PER_DAY", "1")
-    monkeypatch.setenv("SELF_IMPROVE_INTERVAL_S", "86400")
+    monkeypatch.setenv("SELF_IMPROVE_INTERVAL_S", "0")
+    monkeypatch.setenv("SELF_IMPROVE_USER_ID", "sched-u")
     cfg.refresh()
     yield
     sched.stop_scheduler()

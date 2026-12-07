@@ -272,6 +272,21 @@ def _edge_rate(tempo: float) -> str:
     return f"{pct:+d}%"
 
 
+_PIPER_VOICE_SAFE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _safe_piper_voice_name(voice: str) -> str:
+    """Nom de voix Piper uniquement (pas de ``..``, slash, leading ``-``)."""
+    raw = (voice or "").strip()
+    if raw.endswith(".onnx"):
+        raw = raw[:-5]
+    # Ne garder que le basename — refuse path traversal
+    name = Path(raw).name
+    if name.startswith("-") or not _PIPER_VOICE_SAFE.match(name):
+        raise ValueError("invalid_voice")
+    return name
+
+
 def _resolve_voice(voice: str | None) -> str:
     chosen = voice or TTS_VOICE
     if TTS_ENGINE == "piper" and chosen in _VOICE_TO_PIPER:
@@ -282,9 +297,17 @@ def _resolve_voice(voice: str | None) -> str:
 
 
 def _ensure_piper_model(voice: str) -> Path:
-    """Garantit .onnx (+ .json) sous PIPER_MODELS_DIR."""
-    name = voice[:-5] if voice.endswith(".onnx") else voice
-    onnx = PIPER_MODELS_DIR / f"{name}.onnx"
+    """Garantit .onnx (+ .json) sous PIPER_MODELS_DIR (chemin relatif validé)."""
+    name = _safe_piper_voice_name(voice)
+    models_root = PIPER_MODELS_DIR.resolve()
+    onnx = (PIPER_MODELS_DIR / f"{name}.onnx").resolve()
+    try:
+        if not onnx.is_relative_to(models_root):
+            raise ValueError("invalid_voice_path")
+    except AttributeError:
+        # Python < 3.9 fallback
+        if models_root not in onnx.parents and onnx != models_root / onnx.name:
+            raise ValueError("invalid_voice_path") from None
     if onnx.is_file() and onnx.with_suffix(".onnx.json").is_file():
         return onnx
     PIPER_MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -302,7 +325,7 @@ def _ensure_piper_model(voice: str) -> Path:
         text=True,
     )
     if not onnx.is_file():
-        raise FileNotFoundError(f"voix Piper introuvable après download : {onnx}")
+        raise FileNotFoundError("voix Piper introuvable après download")
     return onnx
 
 

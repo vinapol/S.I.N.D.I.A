@@ -696,6 +696,7 @@ def _better(cand: dict[str, Any], best: dict[str, Any], current: float | None) -
 # --------------------------------------------------------------------------
 
 def _before_slot(prediction: dict | None, slot: str) -> float | None:
+    """Legacy : lit une prédiction client. Préférer ``_live_slot_value``."""
     for row in (prediction or {}).get("before") or []:
         if not isinstance(row, dict):
             continue
@@ -710,6 +711,47 @@ def _before_slot(prediction: dict | None, slot: str) -> float | None:
             return float(str(row.get("value")).replace(",", "."))
         except (TypeError, ValueError):
             return None
+    return None
+
+
+def _live_slot_value(user_id: str, slot: str) -> float | None:
+    """Valeur d'essai depuis ``assemble_live`` — ignore digital/graph client."""
+    try:
+        from world.monde import assemble_live
+
+        monde = assemble_live(user_id)
+    except Exception:
+        return None
+    digital = getattr(monde, "digital", None) or {}
+    slots = digital.get("slots") if isinstance(digital, dict) else None
+    if isinstance(slots, dict):
+        row = slots.get(slot)
+        if isinstance(row, dict) and row.get("value") is not None:
+            try:
+                return float(str(row["value"]).replace(",", "."))
+            except (TypeError, ValueError):
+                pass
+    for atom in getattr(monde, "atoms", ()) or ():
+        if (
+            getattr(atom, "domain", None) == "digital"
+            and getattr(atom, "pred", None) == "slot"
+            and getattr(atom, "args", None) == (slot,)
+            and getattr(atom, "value", None) is not None
+        ):
+            try:
+                return float(str(atom.value).replace(",", "."))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _trial_slot_value(user_id: str, slot: str, prediction: dict | None = None) -> float | None:
+    """Source de vérité : assemble_live. Ne pas faire confiance au client."""
+    live = _live_slot_value(user_id, slot)
+    if live is not None:
+        return live
+    # Fail-closed : ignorer prediction client (digital/graph spoofable).
+    _ = prediction
     return None
 
 
@@ -863,7 +905,8 @@ def maybe_propose_thresholds(
     ok = klass == "confirmed"
     recorded = 0
     for tunable in model.tunables:
-        value = _before_slot(prediction, tunable.slot)
+        # Essais : assemble_live uniquement (ignorer digital/graph client).
+        value = _trial_slot_value(user_id, tunable.slot, prediction)
         if value is None:
             continue
         record_trial(

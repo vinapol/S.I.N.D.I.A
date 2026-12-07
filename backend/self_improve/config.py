@@ -56,7 +56,8 @@ def scheduler_enabled() -> bool:
 
 
 def interval_s() -> int:
-    return max(1, _int("SELF_IMPROVE_INTERVAL_S", 86400))
+    """Secondes entre cycles. ``0`` = pas d'attente (tests)."""
+    return max(0, _int("SELF_IMPROVE_INTERVAL_S", 86400))
 
 
 class UserIdRequired(ValueError):
@@ -102,6 +103,22 @@ def max_queries_per_weakness() -> int:
 
 def max_pages_per_weakness() -> int:
     return _int("SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS", 6)
+
+
+def owner_user_id() -> str:
+    """Propriétaire autorisé pour cycle run / decide (SELF_IMPROVE_USER_ID)."""
+    return (
+        (os.getenv("SELF_IMPROVE_USER_ID") or "").strip()
+        or (os.getenv("CONSOLIDATION_USER_ID") or "").strip()
+        or "moise"
+    )
+
+
+def is_owner_user(user_id: str | None) -> bool:
+    try:
+        return require_user_id(user_id) == owner_user_id()
+    except UserIdRequired:
+        return False
 
 
 def refresh() -> None:

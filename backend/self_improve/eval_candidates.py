@@ -119,9 +119,12 @@ def validate_candidate(user_id: str, candidate_id: str) -> dict[str, Any]:
                 "export_path": row.get("export_path"),
             }
 
+        from self_improve.config import owner_user_id
+
+        owner = owner_user_id()
         case = dict(row.get("case") or {})
         case["id"] = cid
-        case["validated_by_moise"] = True
+        case["validated_by_owner"] = uid == owner
         case["validated_at"] = _now().isoformat()
         case["validated_by"] = uid
 
@@ -139,13 +142,16 @@ def validate_candidate(user_id: str, candidate_id: str) -> dict[str, Any]:
             )
         except Exception as exc:
             _LOG.warning("eval export failed: %s", type(exc).__name__)
-            return {"ok": False, "error": "export_failed", "detail": str(exc)}
+            # Message générique — pas de chemin absolu côté client
+            return {"ok": False, "error": "export_failed"}
 
+        rel_export = f"{cid}.json"
         row["statut"] = "validated"
         row["validated_at"] = case["validated_at"]
-        row["export_path"] = str(target)
+        row["export_path"] = rel_export
         row["case"] = case
         out = dict(row)
+        audit_path = str(target)
 
     append_audit(
         "result",
@@ -153,8 +159,9 @@ def validate_candidate(user_id: str, candidate_id: str) -> dict[str, Any]:
         payload={
             "kind": "eval_candidate_validated",
             "candidate_id": cid,
-            "export_path": out["export_path"],
+            "export_path": audit_path,
             "mutated_frozen_set": False,
+            "validated_by_owner": out["case"].get("validated_by_owner"),
         },
     )
     return {"ok": True, "candidate": out, "export_path": out["export_path"]}

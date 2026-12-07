@@ -8,17 +8,16 @@ from api._deps import *  # noqa: F403
 
 
 def memory_ingest(req: MemoryIngestRequest):
-    # #45 — ne pas faire confiance à une source « graphe » / élevée côté client
+    # #45 — ingest = doc/upload ; ``user`` réservé à ``POST /memory/facts``
     from memory.trust import resolve_fact_source
 
     claimed = (req.source or "").strip()
     low = claimed.casefold()
     if low.startswith("web:") or low == "web":
         source = resolve_fact_source(channel="web", claimed=claimed)
-    elif low.startswith("doc:") or low == "doc":
-        source = resolve_fact_source(channel="doc", claimed=claimed)
     else:
-        source = resolve_fact_source(channel="user_api", claimed=claimed)
+        # Défaut ``doc:upload`` (y compris claim vide / élevé)
+        source = resolve_fact_source(channel="doc", claimed=claimed or "upload")
     return ingest_text(
         user_id=req.user_id,
         texte=req.text,

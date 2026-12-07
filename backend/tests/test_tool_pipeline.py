@@ -130,7 +130,12 @@ def test_fake_metrics_outside_pytest_refused(monkeypatch):
     """Hors contexte pytest, un kw fake_metrics ne force pas le score."""
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     paths = ["tools/user/rank_helper.py"]
-    patch = "+x\n"
+    patch = (
+        "--- a/tools/user/rank_helper.py\n"
+        "+++ b/tools/user/rank_helper.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
     approved = approve_decision(
         "test-pipe", PROPOSAL, patch_text=patch, patch_paths=paths, human_channel=True
     )
@@ -190,6 +195,31 @@ def test_export_uses_forbidden_check():
     )
     assert good["ok"] is True
     assert good["needs_hitl"] is True
+
+
+def test_export_refuses_empty_diff_paths():
+    out = export_patch_safe(
+        ["tools/user/ok_tool.py"],
+        user_id="test-pipe",
+        patch_text="not a unified diff at all\njust noise\n",
+    )
+    assert out["ok"] is False
+    assert out["error"] == "empty_diff_paths"
+
+
+def test_export_refuses_declared_absent_from_diff():
+    out = export_patch_safe(
+        ["tools/user/declared.py", "tools/user/other.py"],
+        user_id="test-pipe",
+        patch_text=(
+            "--- a/tools/user/declared.py\n"
+            "+++ b/tools/user/declared.py\n"
+            "@@ -1 +1 @@\n"
+            "+only one file\n"
+        ),
+    )
+    assert out["ok"] is False
+    assert out["error"] == "declared_paths_absent_from_diff"
 
 
 def test_mark_weakness_verified_requires_gain():

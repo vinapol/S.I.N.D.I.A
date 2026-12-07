@@ -1338,7 +1338,11 @@ def _preview_threshold(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
 
 
 def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
-    from world.threshold_learning import activate_param, clamp_threshold
+    from world.threshold_learning import (
+        activate_param,
+        clamp_threshold,
+        get_active_param,
+    )
 
     payload = dict(plan.get("payload") or {})
     payload.pop("_proof", None)
@@ -1355,6 +1359,9 @@ def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
     if not action or not tunable_key or new is None:
         return {"ok": False, "error": "seuil incomplet"}
     user_id = str(plan.get("user_id") or payload.get("user_id") or "")
+    # Current toujours serveur — ne jamais faire confiance à payload/detail ``old``.
+    active = get_active_param(user_id, action, tunable_key) if user_id else None
+    current = float(active["value"]) if active is not None else None
     # Bornes serveur (ignore une valeur client hors plage / pas trop grand)
     from world.action_models import get_model
 
@@ -1364,6 +1371,11 @@ def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
         for tun in model.tunables:
             if tun.key == tunable_key:
                 min_v, max_v, max_step = tun.min_value, tun.max_value, tun.max_step
+                if current is None and tun.default is not None:
+                    try:
+                        current = float(tun.default)
+                    except (TypeError, ValueError):
+                        current = None
                 break
     bounded = float(new)
     if min_v is not None and max_v is not None:
@@ -1371,7 +1383,7 @@ def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
             bounded,
             min_value=min_v,
             max_value=max_v,
-            current=detail.get("old") if detail.get("old") is not None else payload.get("old"),
+            current=current,
             max_step=max_step,
         )
     res = activate_param(
@@ -1385,7 +1397,7 @@ def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
         min_value=min_v,
         max_value=max_v,
         max_step=max_step,
-        current=detail.get("old") if detail.get("old") is not None else payload.get("old"),
+        current=current,
     )
     out = {"ok": True, "param": res.get("param"), "store": res.get("store")}
     out.pop("_proof", None)
