@@ -32,8 +32,9 @@ jobs:
 
       - name: Spec / Containerfile unit tests
         working-directory: backend
+        # --noconftest : tests purs (Containerfile/spec), sans deps auth/db.
         run: |
-          PYTHONPATH=. python -m pytest tests/test_ide_image_spec.py -q --tb=short
+          PYTHONPATH=. python -m pytest tests/test_ide_image_spec.py -q --tb=short --noconftest
 
       - name: Install Podman
         run: |
