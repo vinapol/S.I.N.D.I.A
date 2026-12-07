@@ -31,10 +31,18 @@ def test_atom_confidence_roundtrip_dict():
     atom = Atom("symbolic", "in", ("platon", "humain"), confidence=0.85)
     raw = atom_to_dict(atom)
     assert raw["confidence"] == pytest.approx(0.85)
+    # P6b : la confiance du dict (client / sérialisation) est ignorée
     back = atom_from_dict(raw)
-    assert back.confidence == pytest.approx(0.85)
-    assert back.domain == "symbolic" and back.pred == "in"
-    # Sans clé : reste None (compat callers existants)
+    assert back.confidence is None
+    # Recalcul serveur explicite (prior du modèle d'action)
+    from world.prediction import prior_for
+
+    server = atom_from_dict(raw, action="creer_note")
+    assert server.confidence == pytest.approx(prior_for("creer_note"))
+    assert server.domain == "symbolic" and server.pred == "in"
+    # Override serveur explicite
+    forced = atom_from_dict(raw, confidence=0.85)
+    assert forced.confidence == pytest.approx(0.85)
     plain = atom_from_dict({"domain": "digital", "pred": "slot", "args": ["x"]})
     assert plain.confidence is None
     assert "confidence" not in atom_to_dict(plain)
@@ -89,8 +97,20 @@ def test_atom_sequence_joint_confidence():
     assert dumped["joint_confidence"] == pytest.approx(0.55)
     assert dumped["length"] == 3
 
+    # Sans contexte serveur : confiances client ignorées → joint None
     restored = sequence_from_dicts(dumped["atoms"])
-    assert restored.joint_confidence == pytest.approx(0.55)
+    assert restored.joint_confidence is None
+    # Confiances serveur fournies explicitement
+    restored_srv = sequence_from_dicts(
+        [
+            {**atom_to_dict(a), "confidence": 1.0}
+            for a in seq.atoms
+        ],
+        action="creer_note",
+    )
+    from world.prediction import prior_for
+
+    assert restored_srv.joint_confidence == pytest.approx(prior_for("creer_note"))
 
 
 def test_predict_attaches_sequence_metadata():

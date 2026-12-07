@@ -77,7 +77,8 @@ def test_unverifiable_and_model_only_do_not_touch_model():
     assert st.action_stats(UID, "reduire_cpu", now=T0)["has_data"] is False
 
 
-def test_run_failed_lowers_priority_not_model():
+def test_run_failed_lowers_exec_not_planning_score():
+    """P6b : échecs d'exécution baissent le diagnostic, pas le score de planif."""
     for _ in range(3):
         st.record_outcome(UID, "lancer_tests", _outcome("confirmed"), now=T0)
     clean = st.planning_priority(UID, "lancer_tests", now=T0)
@@ -89,7 +90,8 @@ def test_run_failed_lowers_priority_not_model():
     assert top["model_mean"] == before_model
     failing = st.planning_priority(UID, "lancer_tests", now=T0)
     assert failing["execution"] < clean["execution"]
-    assert failing["score"] < clean["score"]
+    # Score = préférence (refus) uniquement — inchangé sans décision humaine
+    assert failing["score"] == pytest.approx(clean["score"])
     assert failing["model"] == clean["model"]
 
 
