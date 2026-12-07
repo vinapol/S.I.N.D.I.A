@@ -51,6 +51,20 @@ MCP_INDEX_PROBE = os.getenv("MCP_INDEX_PROBE", "0").strip().lower() in (
     "on",
 )
 
+# État du boot d'index (lecture seule côté API) — building | ready | error
+_BOOT_STATE = "ready"
+
+
+def get_boot_state() -> str:
+    """État du boot d'index outils : building | ready | error."""
+    return _BOOT_STATE
+
+
+def set_boot_state(state: str) -> None:
+    """Met à jour l'état du boot (appelé depuis le lifespan)."""
+    global _BOOT_STATE
+    _BOOT_STATE = state if state in ("building", "ready", "error") else "error"
+
 
 def _uid(user_id: str | None = None) -> str:
     return (user_id or os.getenv("DEFAULT_USER_ID") or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID

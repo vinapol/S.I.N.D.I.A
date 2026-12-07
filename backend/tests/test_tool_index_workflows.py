@@ -2,6 +2,129 @@
 
 from __future__ import annotations
 
+import time
+
+
+def _stub_lifespan_side_effects(monkeypatch):
+    """Évite schedulers / seeds lourds pour chronométrer le boot index seul."""
+    import app.lifespan as lf
+
+    for attr in (
+        "perception_scheduler",
+        "exploration_scheduler",
+        "consolidation_scheduler",
+    ):
+        sched = getattr(lf, attr)
+        monkeypatch.setattr(sched, "start", lambda: None)
+        monkeypatch.setattr(sched, "stop", lambda: None)
+
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setenv("CAUSAL_MANUAL_SEED", "0")
+    monkeypatch.setenv("INTENT_GRAPH_SEED", "0")
+    monkeypatch.setenv("WORKFLOW_GRAPH_SEED", "0")
+    monkeypatch.setenv("DIGEST_SCHEDULER", "0")
+    monkeypatch.setenv("DECIDE_SCHEDULER", "0")
+    monkeypatch.setenv("SELF_IMPROVE_SCHEDULER", "0")
+    monkeypatch.setenv("WEB_SEARCH_SEED_AUTO", "0")
+
+    monkeypatch.setattr(
+        "exploration.search_seed.bootstrap_auto",
+        lambda: {"started": False},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "causality.graph_causal.seed_causal_taxonomy",
+        lambda: {"ok": True, "written": 0},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "world.intent_graph.refresh_route_cache",
+        lambda: {"ok": True, "size": 0},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "auth.users.bootstrap_users",
+        lambda: {"created": False},
+        raising=False,
+    )
+    monkeypatch.setattr("auth.middleware.AUTH_ENABLED", False)
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
+    monkeypatch.setattr("app.startup_guard.check_startup_security", lambda: None)
+
+
+def test_lifespan_non_bloquant(monkeypatch):
+    """boot_tool_index lent → lifespan/TestClient entre en <1 s ; building→ready."""
+    from fastapi.testclient import TestClient
+
+    from world import tool_index as ti
+
+    _stub_lifespan_side_effects(monkeypatch)
+
+    def slow_boot(*_a, **_k):
+        time.sleep(5)
+        return {
+            "ok": True,
+            "index": {"n_native": 1, "n_mcp": 0, "n_total": 1},
+        }
+
+    monkeypatch.setattr(ti, "boot_tool_index", slow_boot)
+    ti.set_boot_state("ready")
+
+    from app.factory import create_app
+
+    t0 = time.perf_counter()
+    with TestClient(create_app()) as client:
+        entered = time.perf_counter() - t0
+        assert entered < 1.0, f"lifespan bloqué {entered:.2f}s"
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert r.json()["tool_index"] == "building"
+
+        deadline = time.time() + 8
+        state = "building"
+        while time.time() < deadline:
+            state = ti.get_boot_state()
+            if state == "ready":
+                break
+            time.sleep(0.05)
+        assert state == "ready"
+        assert client.get("/health").json()["tool_index"] == "ready"
+
+
+def test_boot_erreur_isolee(monkeypatch, capsys):
+    """Exception dans le thread de boot : journalisée, API intacte."""
+    from fastapi.testclient import TestClient
+
+    from world import tool_index as ti
+
+    _stub_lifespan_side_effects(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boot index simulé en échec")
+
+    monkeypatch.setattr(ti, "boot_tool_index", boom)
+    ti.set_boot_state("ready")
+
+    from app.factory import create_app
+
+    with TestClient(create_app()) as client:
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+
+        deadline = time.time() + 3
+        state = ti.get_boot_state()
+        while time.time() < deadline:
+            state = ti.get_boot_state()
+            if state == "error":
+                break
+            time.sleep(0.05)
+        assert state == "error"
+        assert client.get("/health").json()["tool_index"] == "error"
+
+    captured = capsys.readouterr()
+    assert "boot index simulé en échec" in captured.out
+
 
 def test_build_tool_index_includes_natives(tmp_path, monkeypatch):
     from world import tool_index as ti
