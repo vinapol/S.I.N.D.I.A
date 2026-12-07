@@ -12,6 +12,9 @@ if [[ ! -f "${EXAMPLE}" ]]; then
   exit 1
 fi
 
+# Défauts post-test changés : les installs existantes peuvent encore avoir =1.
+echo "NOTE: installations existantes — fixer HITL_AUTO_ACCEPT=0 et WORLD_PREDICT_ACTIVE=0 (défauts changés)." >&2
+
 # Extraire les noms de clés (lignes KEY=…, hors commentaires).
 # cut -d= -f1 → nom seul, jamais la valeur.
 extract_keys() {

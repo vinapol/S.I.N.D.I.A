@@ -15,6 +15,7 @@ def main() -> int:
     voice = str(req.get("voice") or "")
     try:
         if engine == "piper":
+            voice = t._piper_voice_basename(voice)
             audio, sr = t._generate_piper(text, voice)
             out = t._write_wav_processed(audio, sr, "piper", voice)
         elif engine == "kokoro":
@@ -28,14 +29,17 @@ def main() -> int:
                 if not pvoice or pvoice in ("friday_clone",) or pvoice == t.TTS_VOICE:
                     pvoice = t._piper_voice_default()
                 pvoice = t._resolve_voice(pvoice)
-                if not t._piper_onnx_ready(pvoice):
-                    out = {
-                        "ok": False,
-                        "error": (
-                            f"référence voix absente ({t.TTS_VOICE_REF}) et modèle "
-                            f"piper introuvable : {pvoice} (pas de fallback edge)"
-                        ),
-                    }
+                try:
+                    pvoice = t._piper_voice_basename(pvoice)
+                except ValueError:
+                    out = {"ok": False, "error": "voix piper invalide"}
+                elif not t._piper_onnx_ready(pvoice):
+                    print(
+                        f"[tts] ERROR: TTS_VOICE_REF={t.TTS_VOICE_REF} "
+                        f"piper={pvoice} dir={t.PIPER_MODELS_DIR}",
+                        file=sys.stderr,
+                    )
+                    out = {"ok": False, "error": t._CLIENT_ERR_XTTS_PIPER}
                 else:
                     audio, sr = t._generate_piper(text, pvoice)
                     out = t._write_wav_processed(audio, sr, "piper", pvoice)
@@ -61,7 +65,6 @@ def main() -> int:
                     "profile": t.TTS_PROFILE,
                     "engine": "xtts",
                     "lang_code": t.TTS_XTTS_LANG,
-                    "voice_ref": str(t.TTS_VOICE_REF),
                 }
         else:
             out = {"ok": False, "error": f"engine non isolé: {engine}"}

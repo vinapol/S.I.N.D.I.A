@@ -102,6 +102,8 @@ make env-diff   # noms des clés de backend/.env.example absentes de backend/.en
 Recopie manuellement les clés manquantes depuis `backend/.env.example` vers
 `backend/.env` (ne jamais committer `.env`). Points d'attention récents :
 
+- `HITL_AUTO_ACCEPT=0` et `WORLD_PREDICT_ACTIVE=0` — **défauts changés** ; les
+  installs existantes doivent les fixer explicitement à `0` si encore à `1`
 - `SELF_IMPROVE_*` — kill switch et budgets d'auto-amélioration (défaut off)
 - `IDE_*` — bac à sable IDE (désactivé par défaut)
 - `PLAN_NEXT_AUTO_REMEMBER` — mémorisation auto des plans
