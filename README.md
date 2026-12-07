@@ -95,6 +95,25 @@ make down
 make up
 ```
 
+### Après un pull
+
+Après un `git pull`, vérifie les nouvelles clés d'environnement sans toucher aux
+valeurs secrètes :
+
+```bash
+make env-diff   # noms des clés de backend/.env.example absentes de backend/.env
+```
+
+Recopie manuellement les clés manquantes depuis `backend/.env.example` vers
+`backend/.env` (ne jamais committer `.env`). Points d'attention récents :
+
+- `HITL_AUTO_ACCEPT=0` et `WORLD_PREDICT_ACTIVE=0` — **défauts changés** ; les
+  installs existantes doivent les fixer explicitement à `0` si encore à `1`
+- `SELF_IMPROVE_*` — kill switch et budgets d'auto-amélioration (défaut off)
+- `IDE_*` — bac à sable IDE (désactivé par défaut)
+- `PLAN_NEXT_AUTO_REMEMBER` — mémorisation auto des plans
+- `LEVEL2_ENABLED` a été **retiré** — ne plus l'ajouter
+
 ---
 
 ## Lancer

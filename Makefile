@@ -66,7 +66,7 @@ define SINDIA_LAN_WARN
 endef
 
 .PHONY: help dev setup backend backend-watch backend-restart frontend mobile mobile-env desktop banner speak test test-fast clean-tts up down restart ps logs logs-postgres logs-qdrant logs-neo4j \
-	env reset-db shell-postgres health pull
+	env env-diff reset-db shell-postgres health pull
 
 help: ## Affiche cette aide
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | \
@@ -215,6 +215,9 @@ env: ## Crée backend/.env depuis .env.example si absent (secrets aléatoires ; 
 			"$$_pg" "$$_redis" "$$_qdrant" >> "$(ENV_FILE)"; \
 		echo "→ $(ENV_FILE) créé (AUTH_BOOTSTRAP_PASSWORD, POSTGRES_PASSWORD, NEO4J_PASSWORD, REDIS_PASSWORD, QDRANT_API_KEY aléatoires)"; \
 	fi
+
+env-diff: ## Clés de .env.example absentes de .env (noms seuls, jamais les valeurs)
+	@./scripts/env-diff.sh
 
 reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique schema.sql)
 	@echo "Suppression du volume Postgres SINDIA…"
