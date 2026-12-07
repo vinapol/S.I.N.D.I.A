@@ -1,20 +1,41 @@
 #!/usr/bin/env bash
+# Remonte la stack données + backend-watch.
+# ENGINE/COMPOSE : docker en priorité (défaut) ; surcharge ENGINE=podman /
+# COMPOSE="podman compose". Pour Podman : paquet `podman-compose`
+# (Debian/Ubuntu : sudo apt install podman-compose).
+# Les volumes Docker ne sont pas visibles par Podman — pas de migration.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "== 1. Docker daemon =="
-if ! docker info >/dev/null 2>&1; then
-  echo "Docker down → sudo systemctl start docker"
-  sudo systemctl start docker
-  sleep 2
+if [[ -z "${ENGINE:-}" ]]; then
+  if command -v docker >/dev/null 2>&1; then
+    ENGINE=docker
+  else
+    ENGINE=podman
+  fi
 fi
-docker info >/dev/null
-echo "OK docker"
+COMPOSE="${COMPOSE:-$ENGINE compose}"
+
+echo "== 1. $ENGINE =="
+if ! "$ENGINE" info >/dev/null 2>&1; then
+  if [[ "$ENGINE" == "docker" ]]; then
+    echo "Docker down → sudo systemctl start docker"
+    sudo systemctl start docker
+    sleep 2
+  else
+    echo "KO — $ENGINE info a échoué (pas de systemctl start docker sous Podman)"
+    exit 1
+  fi
+fi
+"$ENGINE" info >/dev/null
+echo "OK $ENGINE"
 
 echo "== 2. Compose up =="
-docker compose up -d
-docker compose ps -a
+# shellcheck disable=SC2086
+$COMPOSE up -d
+# shellcheck disable=SC2086
+$COMPOSE ps -a
 
 echo "== 3. Attente healthy =="
 for i in $(seq 1 30); do
