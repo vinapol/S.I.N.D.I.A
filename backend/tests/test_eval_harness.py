@@ -80,7 +80,6 @@ def test_run_eval_dry_run():
     report = run_eval(
         "test-eval",
         fake_metrics={"score": 0.8, "pass_rate": 0.8},
-        _testing={"allow_fake_metrics": True},
     )
     assert report["ok"] is True
     assert report["mode"] == "dry_run"

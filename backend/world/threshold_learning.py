@@ -148,7 +148,15 @@ def record_trial(
     ok: bool,
     *,
     now: float | None = None,
+    server_side: bool = False,
 ) -> dict[str, Any]:
+    """Enregistre un essai. Seuls les essais ``server_side=True`` comptent (#47)."""
+    if not server_side:
+        return {
+            "ok": False,
+            "error": "server_trials_only",
+            "ignored": True,
+        }
     uid = _uid(user_id)
     row = {
         "user_id": uid,
@@ -326,6 +334,29 @@ def _param_row(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def clamp_threshold(
+    value: float,
+    *,
+    min_value: float,
+    max_value: float,
+    current: float | None = None,
+    max_step: float | None = None,
+) -> float:
+    """Borne un seuil : [min, max] et pas maximal par mise à jour (#47)."""
+    v = float(value)
+    lo = float(min_value)
+    hi = float(max_value)
+    if lo > hi:
+        lo, hi = hi, lo
+    v = min(hi, max(lo, v))
+    if current is not None and max_step is not None and float(max_step) >= 0:
+        cur = float(current)
+        step = float(max_step)
+        v = min(cur + step, max(cur - step, v))
+        v = min(hi, max(lo, v))
+    return v
+
+
 def write_param(
     user_id: str,
     action: str,
@@ -338,17 +369,30 @@ def write_param(
     high: float | None = None,
     source_proposal_id: str | None = None,
     now: float | None = None,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    max_step: float | None = None,
+    current: float | None = None,
 ) -> dict[str, Any]:
     if status not in {"active", "rejected"}:
         raise ValueError("status ∈ {active, rejected}")
     uid = _uid(user_id)
+    bounded = float(value)
+    if min_value is not None and max_value is not None:
+        bounded = clamp_threshold(
+            bounded,
+            min_value=min_value,
+            max_value=max_value,
+            current=current,
+            max_step=max_step,
+        )
     row = {
         "user_id": uid,
         "action": action,
         "tunable_key": tunable_key,
         "slot": slot,
         "cmp": cmp,
-        "value": float(value),
+        "value": bounded,
         "high": None if high is None else float(high),
         "status": status,
         "source_proposal_id": source_proposal_id,
@@ -368,7 +412,33 @@ def activate_param(
     value: float,
     source_proposal_id: str | None = None,
     now: float | None = None,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    max_step: float | None = None,
+    current: float | None = None,
 ) -> dict[str, Any]:
+    # Bornes depuis le catalogue si non fournies
+    if min_value is None or max_value is None or max_step is None:
+        try:
+            from world.action_models import get_model
+
+            model = get_model(action)
+            if model is not None:
+                for tun in model.tunables:
+                    if tun.key == tunable_key:
+                        if min_value is None:
+                            min_value = tun.min_value
+                        if max_value is None:
+                            max_value = tun.max_value
+                        if max_step is None:
+                            max_step = tun.max_step
+                        break
+        except Exception:
+            pass
+    if current is None:
+        active = get_active_param(user_id, action, tunable_key)
+        if active is not None:
+            current = float(active["value"])
     return write_param(
         user_id,
         action,
@@ -379,6 +449,10 @@ def activate_param(
         status="active",
         source_proposal_id=source_proposal_id,
         now=now,
+        min_value=min_value,
+        max_value=max_value,
+        max_step=max_step,
+        current=current,
     )
 
 
@@ -534,9 +608,10 @@ def find_threshold(
     max_value: float,
     unit_fr: str = "",
     current: float | None = None,
+    max_step: float | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Stump à un seuil. Identique à chaque appel (pas d'aléa)."""
+    """Stump à un seuil. Identique à chaque appel (pas d'aléa). Borné (#47)."""
     t = now_ts(now)
     weighted: list[tuple[float, float, bool]] = []
     for row in trials:
@@ -559,7 +634,13 @@ def find_threshold(
 
     best: dict[str, Any] | None = None
     for raw in candidates:
-        thr = min(max_value, max(min_value, _round_threshold(raw, unit_fr)))
+        thr = clamp_threshold(
+            _round_threshold(raw, unit_fr),
+            min_value=min_value,
+            max_value=max_value,
+            current=current,
+            max_step=max_step,
+        )
         if thr < min_value or thr > max_value:
             continue
         side_w = other_w = side_ok = other_ok = 0.0
@@ -615,6 +696,7 @@ def _better(cand: dict[str, Any], best: dict[str, Any], current: float | None) -
 # --------------------------------------------------------------------------
 
 def _before_slot(prediction: dict | None, slot: str) -> float | None:
+    """Legacy : lit une prédiction client. Préférer ``_live_slot_value``."""
     for row in (prediction or {}).get("before") or []:
         if not isinstance(row, dict):
             continue
@@ -629,6 +711,47 @@ def _before_slot(prediction: dict | None, slot: str) -> float | None:
             return float(str(row.get("value")).replace(",", "."))
         except (TypeError, ValueError):
             return None
+    return None
+
+
+def _live_slot_value(user_id: str, slot: str) -> float | None:
+    """Valeur d'essai depuis ``assemble_live`` — ignore digital/graph client."""
+    try:
+        from world.monde import assemble_live
+
+        monde = assemble_live(user_id)
+    except Exception:
+        return None
+    digital = getattr(monde, "digital", None) or {}
+    slots = digital.get("slots") if isinstance(digital, dict) else None
+    if isinstance(slots, dict):
+        row = slots.get(slot)
+        if isinstance(row, dict) and row.get("value") is not None:
+            try:
+                return float(str(row["value"]).replace(",", "."))
+            except (TypeError, ValueError):
+                pass
+    for atom in getattr(monde, "atoms", ()) or ():
+        if (
+            getattr(atom, "domain", None) == "digital"
+            and getattr(atom, "pred", None) == "slot"
+            and getattr(atom, "args", None) == (slot,)
+            and getattr(atom, "value", None) is not None
+        ):
+            try:
+                return float(str(atom.value).replace(",", "."))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _trial_slot_value(user_id: str, slot: str, prediction: dict | None = None) -> float | None:
+    """Source de vérité : assemble_live. Ne pas faire confiance au client."""
+    live = _live_slot_value(user_id, slot)
+    if live is not None:
+        return live
+    # Fail-closed : ignorer prediction client (digital/graph spoofable).
+    _ = prediction
     return None
 
 
@@ -716,7 +839,10 @@ def _set_proof(detail: dict[str, Any] | None) -> None:
 
 
 def take_proof() -> dict[str, Any] | None:
-    """Preuve en cours pour ``preview`` d'``ajuster_seuil`` (un coup)."""
+    """Preuve en cours pour ``preview`` d'``ajuster_seuil`` (un coup).
+
+    Interne uniquement — ne jamais sérialiser sous la clé ``_proof`` (#47).
+    """
     global _proof
     detail = _proof
     _proof = None
@@ -724,7 +850,29 @@ def take_proof() -> dict[str, Any] | None:
 
 
 def peek_proof() -> dict[str, Any] | None:
+    """Lecture interne pour preview. Jamais exposée brute au client/LLM."""
     return None if _proof is None else dict(_proof)
+
+
+def public_threshold_detail(detail: dict[str, Any] | None) -> dict[str, Any]:
+    """Vue client-safe d'un détail de seuil (sans ``_proof`` ni champs internes)."""
+    if not isinstance(detail, dict):
+        return {}
+    allowed = {
+        "action",
+        "tunable_key",
+        "slot",
+        "cmp",
+        "old",
+        "new",
+        "n_ok_side",
+        "k_ok_side",
+        "n_other",
+        "k_other",
+        "n_trials",
+        "unit_fr",
+    }
+    return {k: detail[k] for k in allowed if k in detail}
 
 
 def maybe_propose_thresholds(
@@ -757,7 +905,8 @@ def maybe_propose_thresholds(
     ok = klass == "confirmed"
     recorded = 0
     for tunable in model.tunables:
-        value = _before_slot(prediction, tunable.slot)
+        # Essais : assemble_live uniquement (ignorer digital/graph client).
+        value = _trial_slot_value(user_id, tunable.slot, prediction)
         if value is None:
             continue
         record_trial(
@@ -768,6 +917,7 @@ def maybe_propose_thresholds(
             value,
             ok,
             now=t,
+            server_side=True,
         )
         recorded += 1
 
@@ -783,11 +933,18 @@ def maybe_propose_thresholds(
             max_value=tunable.max_value,
             unit_fr=tunable.unit_fr,
             current=current,
+            max_step=tunable.max_step,
             now=t,
         )
         if found is None:
             continue
-        new_val = float(found["value"])
+        new_val = clamp_threshold(
+            float(found["value"]),
+            min_value=tunable.min_value,
+            max_value=tunable.max_value,
+            current=current,
+            max_step=tunable.max_step,
+        )
         if active is not None and abs(float(active["value"]) - new_val) < 1e-9:
             continue
         if _pending_same(user_id, action, tunable.key, new_val, tunable.cmp):
@@ -829,8 +986,11 @@ def maybe_propose_thresholds(
                 entry = _fetch(queued["proposal"]["id"])
                 if entry is not None:
                     execution = dict(entry.get("execution") or {})
-                    execution["threshold"] = detail
+                    safe_detail = public_threshold_detail(detail)
+                    execution["threshold"] = safe_detail
+                    execution.pop("_proof", None)
                     payload = dict(execution.get("payload") or {})
+                    payload.pop("_proof", None)
                     payload.update(
                         {
                             "action": action,
@@ -838,13 +998,13 @@ def maybe_propose_thresholds(
                             "tunable_key": tunable.key,
                             "slot": tunable.slot,
                             "cmp": tunable.cmp,
-                            "old": detail["old"],
+                            "old": safe_detail.get("old"),
                             "new": new_val,
-                            "n_ok_side": detail["n_ok_side"],
-                            "k_ok_side": detail["k_ok_side"],
-                            "n_other": detail["n_other"],
-                            "k_other": detail["k_other"],
-                            "n_trials": detail["n_trials"],
+                            "n_ok_side": safe_detail.get("n_ok_side"),
+                            "k_ok_side": safe_detail.get("k_ok_side"),
+                            "n_other": safe_detail.get("n_other"),
+                            "k_other": safe_detail.get("k_other"),
+                            "n_trials": safe_detail.get("n_trials"),
                             "unit_fr": tunable.unit_fr,
                         }
                     )
@@ -907,6 +1067,7 @@ def models_overview(user_id: str, *, now: float | None = None) -> dict[str, Any]
                     "default": tun.default,
                     "min_value": tun.min_value,
                     "max_value": tun.max_value,
+                    "max_step": tun.max_step,
                     "unit_fr": tun.unit_fr,
                     "active": None
                     if active_row is None

@@ -17,9 +17,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from memory.create_memory import create_memory
+from memory.create_memory import create_memory as _create_memory_impl
 from memory.conflicts import resolve_conflict
 from memory.recall_memory import recall_memory
+
+
+def create_memory(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Outil LLM : canal forcé ``llm`` — la source client/LLM est ignorée (#45)."""
+    kwargs.pop("channel", None)
+    return _create_memory_impl(*args, **kwargs, channel="llm")
 from documents.structured import (
     apply_structured_document_actions,
     approve_structured_document,

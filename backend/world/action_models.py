@@ -33,6 +33,7 @@ class Tunable:
     default: float | None = None
     min_value: float = 0.0
     max_value: float = 100.0
+    max_step: float = 25.0
     unit_fr: str = ""
 
 
@@ -76,7 +77,10 @@ def _t(
     min_value: float,
     max_value: float,
     unit_fr: str,
+    max_step: float | None = None,
 ) -> Tunable:
+    span = float(max_value) - float(min_value)
+    step = float(max_step) if max_step is not None else min(25.0, max(1.0, span * 0.25))
     return Tunable(
         key=key,
         slot=slot,
@@ -84,6 +88,7 @@ def _t(
         default=None,
         min_value=min_value,
         max_value=max_value,
+        max_step=step,
         unit_fr=unit_fr,
     )
 

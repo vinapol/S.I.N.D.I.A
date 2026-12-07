@@ -16,9 +16,25 @@ _GRAPH_SOURCES = frozenset({"graphe", "graph"})
 _GRAPH_PROVENANCES = frozenset({"graphe", "graph", "walk_profile"})
 
 # Préfixes / valeurs de source externes (web, plan_next, docs…).
-_EXTERNAL_SOURCE_EXACT = frozenset({"web", "doc", "external", "untrusted"})
-_EXTERNAL_SOURCE_PREFIXES = ("web:", "plan_next:", "doc:", "external:")
-_EXTERNAL_TAGS = frozenset({"web", "external", "untrusted", "plan_next"})
+_EXTERNAL_SOURCE_EXACT = frozenset({
+    "web",
+    "doc",
+    "external",
+    "untrusted",
+    "llm",
+    "ide",
+    "self_improve",
+})
+_EXTERNAL_SOURCE_PREFIXES = (
+    "web:",
+    "plan_next:",
+    "doc:",
+    "external:",
+    "llm:",
+    "ide:",
+    "self_improve:",
+)
+_EXTERNAL_TAGS = frozenset({"web", "external", "untrusted", "plan_next", "llm"})
 
 # Marqueurs d'autorité / balises que le contenu externe ne doit pas pouvoir
 # usurpater pour s'élever en « source de vérité » ou casser le wrapper.
@@ -169,3 +185,49 @@ def external_source_label(
     if kind.startswith("plan_next"):
         return kind if ":" in kind else f"plan_next:{kind}"
     return fallback
+
+
+def resolve_fact_source(
+    *,
+    channel: str,
+    claimed: str | None = None,
+    url: str | None = None,
+) -> str:
+    """Fixe ``source`` selon le canal serveur réel ; ignore les claims client/LLM.
+
+    ``channel`` est **obligatoire** (pas de défaut ``None`` → trust claim).
+
+    Canaux :
+      - ``user_api`` / ``http`` / ``chat`` → toujours ``user``
+      - ``llm`` / ``tool`` → toujours ``llm`` (externe)
+      - ``ide`` → ``ide``
+      - ``self_improve`` → ``self_improve``
+      - ``web`` / ``doc`` → labels serveur
+      - ``server`` → code de confiance peut poser ``claimed``
+    """
+    ch = (channel or "").strip().casefold()
+    if not ch:
+        raise ValueError("channel_required")
+    claimed_s = (claimed or "").strip()
+
+    if ch in {"user_api", "http", "api", "chat", "user"}:
+        return "user"
+    if ch in {"llm", "tool", "assistant"}:
+        return "llm"
+    if ch in {"ide"}:
+        return "ide"
+    if ch in {"self_improve", "self-improve"}:
+        return "self_improve"
+    if ch in {"web"}:
+        return external_source_label(url=url, kind="web", fallback="web:untrusted")
+    if ch in {"doc"}:
+        if claimed_s.startswith("doc:"):
+            return claimed_s
+        return f"doc:{claimed_s}" if claimed_s else "doc:upload"
+    if ch != "server":
+        # Canal inconnu → fail-closed (jamais faire confiance au claim)
+        return "user"
+    # server / internal : le code de confiance pose la source
+    if not claimed_s:
+        return "system"
+    return claimed_s

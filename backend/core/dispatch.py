@@ -16,6 +16,7 @@ from input.chitchat import chitchat
 from input.narrate import _plage, narrate
 from memory.recall_memory import recall_memory
 from tools.inference_tools import derive_graph
+from memory.create_memory import create_memory as create_memory_server
 from tools.registry import get_tool, is_enabled
 from core.identity import DEFAULT_USER_ID
 
@@ -176,16 +177,17 @@ def _chain_auto_remember_pages(result: dict, args: dict) -> dict:
     step = steps[0]
     if step.get("task") != "create_memory" or not is_enabled("create_memory"):
         return result
-    fn = get_tool("create_memory")
-    if fn is None:
-        return result
     # Identité session en dernier : un user_id dans step.args ne doit jamais
     # remplacer l'identité authentifiée (isolation workspaces / IDOR).
+    # Canal serveur : plan_next a déjà fixé source web:/doc: (#45).
     step_args = dict(step.get("args") or {})
     step_args.pop("user_id", None)
+    step_args.pop("channel", None)
     sargs = {**step_args, "user_id": args.get("user_id", DEFAULT_USER_ID)}
     try:
-        res = fn(**prepare_args("create_memory", sargs))
+        call_args = prepare_args("create_memory", sargs)
+        call_args.pop("channel", None)
+        res = create_memory_server(**call_args, channel="server")
     except Exception as e:
         result.setdefault("chain", []).append(
             {"tool": "create_memory", "ok": False, "error": str(e)}
@@ -239,12 +241,20 @@ def _run_chain(task: str, result: dict, args: dict) -> dict:
             seen.add((step["task"], json.dumps(step.get("args") or {}, sort_keys=True)))
             continue
         fn = get_tool(step["task"])
-        if fn is None:
+        if fn is None and step["task"] != "create_memory":
             break
         step_args = dict(step.get("args") or {})
         step_args.pop("user_id", None)
         sargs = {**step_args, "user_id": args.get("user_id", DEFAULT_USER_ID)}
-        res = fn(**prepare_args(step["task"], sargs))
+        call_args = prepare_args(step["task"], sargs)
+        if step["task"] == "create_memory":
+            # plan_next fixe source web:/doc: — canal serveur (#45)
+            call_args.pop("channel", None)
+            res = create_memory_server(**call_args, channel="server")
+        else:
+            if fn is None:
+                break
+            res = fn(**call_args)
         seen.add((step["task"], json.dumps(step.get("args") or {}, sort_keys=True)))
 
         entry: dict = {"tool": step["task"], "ok": bool(res.get("ok"))}

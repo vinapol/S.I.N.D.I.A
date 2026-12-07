@@ -1243,14 +1243,23 @@ def _fmt_count(n: float) -> str:
 def _preview_threshold(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
     del name
     from world.action_models import cmp_symbol, get_model, slot_label_fr
-    from world.threshold_learning import peek_proof
+    from world.threshold_learning import peek_proof, public_threshold_detail
 
     proof = peek_proof()
     if proof:
+        safe = public_threshold_detail(proof)
         ctx = dict(ctx)
-        ctx["payload"] = {**(ctx.get("payload") or {}), **proof, "tunable": proof.get("tunable_key")}
-        ctx["threshold"] = proof
+        ctx["payload"] = {
+            **(ctx.get("payload") or {}),
+            **safe,
+            "tunable": safe.get("tunable_key"),
+        }
+        ctx["payload"].pop("_proof", None)
+        ctx["threshold"] = safe
     detail = _threshold_detail(ctx)
+    # #47 — jamais exposer la clé interne _proof
+    if isinstance(ctx.get("payload"), dict):
+        ctx["payload"].pop("_proof", None)
     action = str(detail.get("action") or "")
     tunable_key = str(detail.get("tunable_key") or "")
     model = get_model(action)
@@ -1329,10 +1338,17 @@ def _preview_threshold(name: str, user_id: str, ctx: dict) -> dict[str, Any]:
 
 
 def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
-    from world.threshold_learning import activate_param
+    from world.threshold_learning import (
+        activate_param,
+        clamp_threshold,
+        get_active_param,
+    )
 
     payload = dict(plan.get("payload") or {})
+    payload.pop("_proof", None)
     detail = plan.get("threshold") if isinstance(plan.get("threshold"), dict) else {}
+    if isinstance(detail, dict):
+        detail = {k: v for k, v in detail.items() if k != "_proof"}
     action = str(payload.get("action") or detail.get("action") or "")
     tunable_key = str(
         payload.get("tunable") or payload.get("tunable_key") or detail.get("tunable_key") or ""
@@ -1343,16 +1359,49 @@ def _run_threshold(plan: dict[str, Any]) -> dict[str, Any]:
     if not action or not tunable_key or new is None:
         return {"ok": False, "error": "seuil incomplet"}
     user_id = str(plan.get("user_id") or payload.get("user_id") or "")
+    # Current toujours serveur — ne jamais faire confiance à payload/detail ``old``.
+    active = get_active_param(user_id, action, tunable_key) if user_id else None
+    current = float(active["value"]) if active is not None else None
+    # Bornes serveur (ignore une valeur client hors plage / pas trop grand)
+    from world.action_models import get_model
+
+    min_v = max_v = max_step = None
+    model = get_model(action)
+    if model is not None:
+        for tun in model.tunables:
+            if tun.key == tunable_key:
+                min_v, max_v, max_step = tun.min_value, tun.max_value, tun.max_step
+                if current is None and tun.default is not None:
+                    try:
+                        current = float(tun.default)
+                    except (TypeError, ValueError):
+                        current = None
+                break
+    bounded = float(new)
+    if min_v is not None and max_v is not None:
+        bounded = clamp_threshold(
+            bounded,
+            min_value=min_v,
+            max_value=max_v,
+            current=current,
+            max_step=max_step,
+        )
     res = activate_param(
         user_id,
         action,
         tunable_key,
         slot=slot,
         cmp=cmp,
-        value=float(new),
+        value=bounded,
         source_proposal_id=str(plan.get("proposal_id") or "") or None,
+        min_value=min_v,
+        max_value=max_v,
+        max_step=max_step,
+        current=current,
     )
-    return {"ok": True, "param": res.get("param"), "store": res.get("store")}
+    out = {"ok": True, "param": res.get("param"), "store": res.get("store")}
+    out.pop("_proof", None)
+    return out
 
 
 def _observe_threshold(plan: dict[str, Any]) -> dict[str, Any]:
