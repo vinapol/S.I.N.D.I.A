@@ -56,15 +56,36 @@ class FakeConn:
 
 # ---------------------------------------------------------------- signatures
 
-def test_signature_copule_positive_normalise_pluriel_et_article():
+def test_signature_copule_appartenance_est_un():
+    """Article → appartenance (`est_un`), pas attribut à valeur unique."""
     assert signature("les dauphins sont des poissons") == {
-        "sujet": "dauphin", "verbe": "est", "objet": "poisson", "polarite": True,
+        "sujet": "dauphin", "verbe": "est_un", "objet": "poisson", "polarite": True,
     }
+    assert signature("Paris est une ville") == {
+        "sujet": "paris", "verbe": "est_un", "objet": "ville", "polarite": True,
+    }
+    # « la » aligné positivement / négativement (revue Friday).
+    assert signature("Paris est la capitale")["verbe"] == "est_un"
+    assert signature("Paris n'est pas la capitale") == {
+        "sujet": "paris", "verbe": "est_un", "objet": "capitale", "polarite": False,
+    }
+
+
+def test_signature_copule_attribut_est():
+    """Sans article → attribut (`est`), ex. langage préféré / port."""
+    assert signature("mon langage préféré est TypeScript") == {
+        "sujet": "mon langage prefere", "verbe": "est",
+        "objet": "typescript", "polarite": True,
+    }
+    assert signature("le port est 8000")["verbe"] == "est"
 
 
 def test_signature_negation_copule():
     assert signature("les dauphins ne sont pas des poissons") == {
-        "sujet": "dauphin", "verbe": "est", "objet": "poisson", "polarite": False,
+        "sujet": "dauphin", "verbe": "est_un", "objet": "poisson", "polarite": False,
+    }
+    assert signature("Paris n'est pas une ville") == {
+        "sujet": "paris", "verbe": "est_un", "objet": "ville", "polarite": False,
     }
 
 
@@ -100,10 +121,50 @@ def test_conflit_polarite_opposee_meme_triplet():
     )
 
 
-def test_conflit_copule_objets_differents():
-    assert _conflict_between(
+def test_pas_de_conflit_appartenance_objets_differents():
+    """Ville + capitale (2.4) : multi-appartenance autorisée, pas de rival."""
+    assert not _conflict_between(
+        signature("Paris est une ville"),
+        signature("Paris est une capitale"),
+    )
+    assert not _conflict_between(
         signature("les dauphins sont des poissons"),
         signature("les dauphins sont des mammifères"),
+    )
+
+
+def test_conflit_appartenance_polarite_opposee():
+    assert _conflict_between(
+        signature("Paris est une ville"),
+        signature("Paris n'est pas une ville"),
+    )
+    assert _conflict_between(
+        signature("Paris est la capitale"),
+        signature("Paris n'est pas la capitale"),
+    )
+
+
+def test_conflit_appartenance_si_source_externe():
+    """User vs web/doc : objets différents → conflit (anti-poison RAG)."""
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="user",
+        source_b="doc:encyclo.txt",
+    )
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="web",
+        source_b="user",
+    )
+
+
+def test_conflit_attribut_objets_differents():
+    """Langage préféré TypeScript vs Python (2.1) : toujours un rival."""
+    assert _conflict_between(
+        signature("mon langage préféré est TypeScript"),
+        signature("mon langage préféré est Python"),
     )
 
 
@@ -124,14 +185,35 @@ def test_pas_de_conflit_sujets_differents():
 # ---------------------------------------------------------------- écriture
 
 def test_detect_and_mark_marque_nouveau_et_rivaux():
-    rival = {"id": "r1", "content": "les dauphins sont des poissons",
+    """Attribut à valeur unique : TypeScript vs Python marque les deux."""
+    rival = {"id": "r1", "content": "mon langage préféré est TypeScript",
              "source": "user", "confiance": 1.0}
     conn = FakeConn(rivals=[rival])
-    out = detect_and_mark(conn, "moise", "les dauphins sont des mammifères", "n1")
+    out = detect_and_mark(conn, "moise", "mon langage préféré est Python", "n1")
     assert [r["id"] for r in out] == ["r1"]
     update_sql, update_params = conn.queries[-1]
     assert "conflit = TRUE" in update_sql
     assert {"n1", "r1"} <= set(update_params[0])
+
+
+def test_detect_and_mark_appartenance_multi_sans_rival():
+    """Dauphins poissons puis mammifères (user↔user) : pas de marquage."""
+    rival = {"id": "r1", "content": "les dauphins sont des poissons",
+             "source": "user", "confiance": 1.0}
+    conn = FakeConn(rivals=[rival])
+    assert detect_and_mark(
+        conn, "moise", "les dauphins sont des mammifères", "n1", source="user"
+    ) == []
+
+
+def test_detect_and_mark_appartenance_vs_web():
+    rival = {"id": "r1", "content": "les dauphins sont des poissons",
+             "source": "web", "confiance": 0.6}
+    conn = FakeConn(rivals=[rival])
+    out = detect_and_mark(
+        conn, "moise", "les dauphins sont des mammifères", "n1", source="user"
+    )
+    assert [r["id"] for r in out] == ["r1"]
 
 
 def test_detect_and_mark_ne_branche_rien_si_pas_de_rival():
@@ -151,14 +233,25 @@ def test_find_rivals_exclut_le_fait_lui_meme():
 
 def test_filter_winners_garde_la_meilleure_confiance():
     rows = [
-        {"id": "a", "content": "les dauphins sont des poissons",
+        {"id": "a", "content": "mon langage préféré est TypeScript",
          "source": "web", "confiance": 0.6, "updated_at": datetime(2026, 11, 21, 10)},
-        {"id": "b", "content": "les dauphins sont des mammifères",
+        {"id": "b", "content": "mon langage préféré est Python",
          "source": "user", "confiance": 1.0, "updated_at": datetime(2026, 11, 20, 10)},
     ]
     out = filter_winners(rows)
     assert len(out) == 1
     assert out[0]["id"] == "b"
+
+
+def test_filter_winners_garde_appartenances_multiples():
+    rows = [
+        {"id": "a", "content": "Paris est une ville",
+         "source": "user", "confiance": 1.0, "updated_at": datetime(2026, 11, 20)},
+        {"id": "b", "content": "Paris est une capitale",
+         "source": "user", "confiance": 1.0, "updated_at": datetime(2026, 11, 21)},
+    ]
+    out = filter_winners(rows)
+    assert {r["id"] for r in out} == {"a", "b"}
 
 
 def test_filter_winners_recence_degage_sinon():
@@ -181,12 +274,12 @@ def test_filter_winners_sans_conflit_ne_touche_rien():
 # ---------------------------------------------------------------- trancher
 
 def test_resolve_fact_retracte_les_perdants_et_baisse_la_source():
-    winner = {"id": "g1", "content": "les dauphins sont des mammifères",
+    winner = {"id": "g1", "content": "mon langage préféré est Python",
               "user_id": "moise", "source": "user"}
-    losera = {"id": "p1", "content": "les dauphins sont des poissons",
+    losera = {"id": "p1", "content": "mon langage préféré est TypeScript",
               "user_id": "moise", "valid_from": datetime(2026, 11, 1),
               "valid_until": None, "source": "web", "confiance": 0.6}
-    loserb = {"id": "p2", "content": "le dauphin n'est pas un mammifère",
+    loserb = {"id": "p2", "content": "mon langage préféré n'est pas Python",
               "user_id": "moise", "valid_from": datetime(2026, 11, 2),
               "valid_until": None, "source": "web", "confiance": 0.6}
     conn = FakeConn(rivals=[losera, loserb], winner=winner)

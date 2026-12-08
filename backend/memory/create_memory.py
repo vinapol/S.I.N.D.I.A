@@ -90,7 +90,9 @@ def create_memory(
 
         ensure_source(conn, source)
         try:
-            rivals = detect_and_mark(conn, user_id, content, fact_id)
+            rivals = detect_and_mark(
+                conn, user_id, content, fact_id, source=source
+            )
         except Exception:
             rivals = []
 

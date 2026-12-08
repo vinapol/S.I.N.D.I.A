@@ -7,7 +7,9 @@ import memory.conflicts as conflicts_mod
 from input.parse_guard import correct_intent
 from memory.conflicts import resolve_conflict
 
-MAMMI = {"id": "f1", "content": "les penguins sont des mammifères", "source": "user", "confiance": 1.0}
+# Source externe : multi-appartenance user↔user n'est plus un conflit ;
+# le tranchage cible surtout les faits web/doc concurrents.
+MAMMI = {"id": "f1", "content": "les penguins sont des mammifères", "source": "web", "confiance": 1.0}
 OISEAU = {"id": "f2", "content": "les penguins sont des oiseaux", "source": "user", "confiance": 1.0}
 
 
