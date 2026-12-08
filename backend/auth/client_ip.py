@@ -37,8 +37,27 @@ def _is_trusted(peer: str) -> bool:
     return False
 
 
+def _parse_xff_hops(xff: str) -> list[str]:
+    hops: list[str] = []
+    for part in (xff or "").split(","):
+        cand = part.strip()
+        if not cand:
+            continue
+        try:
+            ipaddress.ip_address(cand)
+        except ValueError:
+            continue
+        hops.append(cand)
+    return hops
+
+
 def client_ip_from_request(request: Any) -> str:
-    """IP pour rate-limit : X-Forwarded-For seulement si le pair est de confiance."""
+    """IP pour rate-limit : X-Forwarded-For seulement si le pair est de confiance.
+
+    Ne jamais prendre la valeur la plus à gauche (contrôlée par le client).
+    On prend le hop le plus à droite ajouté par le reverse proxy de confiance,
+    en ignorant les proxies de confiance déjà présents dans la chaîne.
+    """
     peer = ""
     try:
         if request is not None and getattr(request, "client", None) is not None:
@@ -54,13 +73,13 @@ def client_ip_from_request(request: Any) -> str:
             )
         except Exception:
             xff = None
-        if xff:
-            # Première IP client (chaîne gauche)
-            first = xff.split(",")[0].strip()
-            if first:
-                try:
-                    ipaddress.ip_address(first)
-                    return first
-                except ValueError:
-                    pass
+        hops = _parse_xff_hops(xff or "")
+        # Parcours droite → gauche : saute les hops encore de confiance
+        # (chaîne de proxies), garde le premier non-trusté = client vu
+        # par le proxy de bord.
+        for hop in reversed(hops):
+            if not _is_trusted(hop):
+                return hop
+        if hops:
+            return hops[-1]
     return peer

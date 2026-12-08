@@ -24,7 +24,7 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
     from auth.login_limit import (
         clear_login_failures,
         consume_login_attempt,
-        record_account_failure,
+        record_combo_failure,
     )
     from auth.tokens import issue_token
     from auth.users import authenticate, bootstrap_users, count_users
@@ -34,7 +34,8 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
 
     client_ip = client_ip_from_request(request)
     account = (body.user_id or "").strip()
-    # Consommation atomique (IP + IP|compte + backoff compte) avant toute auth.
+    # Consommation atomique (IP + IP|compte + backoff IP|compte) avant auth.
+    # Pas de lock compte global : un tiers ne peut pas bloquer Moïse/owner.
     allowed, reason = consume_login_attempt(client_ip, account)
     if not allowed:
         log.warning(
@@ -55,7 +56,7 @@ def auth_login(body: AuthLoginBody, request: Request, response: Response):
 
     user = authenticate(account, body.password)
     if not user:
-        record_account_failure(account)
+        record_combo_failure(client_ip, account)
         log.warning("login failed ip=%s account=%s", client_ip, account or "-")
         raise HTTPException(status_code=401, detail="identifiants invalides")
     clear_login_failures(client_ip, account)
