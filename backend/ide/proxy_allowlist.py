@@ -1,8 +1,10 @@
 """Proxy HTTP(S) à liste blanche pour la phase d'installation IDE.
 
-Réseau réel (podman) : ``--network internal`` + proxy qui n'autorise que
-ces hôtes. Aucune redirection hors liste ne doit être suivie — chaque
-``Location`` doit repasser par ``is_url_allowed``.
+Réseau réel (podman, choix B) : ``--network pasta`` + variables de proxy
+vers ce filtre. Ce n'est **pas** une isolation kernel : seul le trafic
+qui honore ``HTTP(S)_PROXY`` est inspecté. Aucune redirection hors liste
+ne doit être suivie — chaque ``Location`` doit repasser par
+``is_url_allowed``.
 
 Refuse : IP littérales, 127/8, RFC1918, link-local, host.containers.internal.
 """

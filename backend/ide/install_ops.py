@@ -9,10 +9,12 @@ Politique :
   avec une proposition (packages, versions, manager). Après acceptation :
   ``install_execute_approved(token)``.
 
-Phase réseau (podman réel, hors stub) :
-  conteneur dédié avec ``--network internal`` dont la seule sortie est un
-  proxy HTTP(S) à liste blanche (voir ``proxy_allowlist``). Runtime normal :
-  ``--network none``.
+Phase réseau install (podman réel, hors stub) — **choix B (Ultron)** :
+  ``--network pasta`` + variables ``HTTP(S)_PROXY`` vers un proxy allowlist
+  sur l'hôte. Ce n'est **pas** un filtrage kernel : un outil qui ignore le
+  proxy conserve l'egress pasta (hôte/LAN). Risque résiduel accepté et
+  réduit par ``--ignore-scripts``, validation des ``resolved``, ignore
+  ``.npmrc``, HITL SHA-256. Runtime hors install : ``--network none``.
 """
 
 from __future__ import annotations
@@ -109,11 +111,13 @@ def install(
                 "created_at": time.time(),
                 "expires_at": time.time() + DEFAULT_HITL_TTL_S,
                 "network": {
-                    "mode": "internal_allowlist_proxy",
+                    "mode": "pasta_proxy_env",
+                    "residual_risk": "pasta_full_egress_if_proxy_ignored",
                     "note": (
-                        "Phase install podman : --network internal + proxy HTTP(S) "
-                        "à liste blanche (IDE_INSTALL_ALLOWLIST / proxy_allowlist). "
-                        "Runtime hors install : --network none."
+                        "Phase install podman : pasta + proxy HTTP(S) env "
+                        "allowlist (IDE_INSTALL_ALLOWLIST / proxy_allowlist). "
+                        "Pas de filtrage kernel. Runtime hors install : "
+                        "--network none."
                     ),
                 },
             }
@@ -158,9 +162,11 @@ def npm_ci(
 ) -> dict[str, Any]:
     """``npm ci`` depuis package-lock.json, HITL obligatoire si configuré.
 
-    Egress : proxy filtrant ``registry.npmjs.org`` uniquement (pas pasta libre).
-    Chaque ``resolved`` du lockfile est validé. ``.npmrc`` workspace ignoré.
-    Runtime hors install : ``--network none``.
+    Egress (choix B) : ``pasta`` + proxy env filtrant ``registry.npmjs.org``.
+    Risque résiduel si un outil ignore le proxy — atténué par
+    ``--ignore-scripts``, ``resolved`` registry-only, ignore ``.npmrc``,
+    HITL SHA-256. Pas de prétention « network none » ni « filtré kernel »
+    pendant l'install. Runtime hors install : ``--network none``.
     """
     t0 = time.monotonic()
     try:
@@ -225,12 +231,15 @@ def npm_ci(
                 "created_at": time.time(),
                 "expires_at": time.time() + DEFAULT_HITL_TTL_S,
                 "network": {
-                    "mode": "filtering_proxy",
+                    "mode": "pasta_proxy_env",
                     "egress": ["registry.npmjs.org"],
                     "runtime": "none",
+                    "residual_risk": "pasta_full_egress_if_proxy_ignored",
                     "note": (
-                        "npm ci via proxy filtrant (registry.npmjs.org seulement). "
-                        "Pas de pasta/LAN libre. .npmrc workspace ignoré. "
+                        "npm ci : pasta + HTTP(S)_PROXY allowlist "
+                        "(registry.npmjs.org). Pas de filtrage kernel — "
+                        "risque résiduel si proxy ignoré, réduit par "
+                        "--ignore-scripts + resolved validés + .npmrc ignoré. "
                         "Hors install : --network none."
                     ),
                 },
@@ -760,6 +769,8 @@ def _execute_npm_ci(
                 "env_userconfig": env["npm_config_userconfig"],
                 "egress": egress,
                 "proxy": "filtering_proxy",
+                "network_install_mode": "pasta_proxy_env",
+                "network_residual_risk": "pasta_full_egress_if_proxy_ignored",
                 "runtime_network": "none",
                 "lockfile_sha256": lock_summary["sha256"],
                 "hosts": lock_summary.get("hosts") or egress,
@@ -792,6 +803,8 @@ def _execute_npm_ci(
         out["install_egress"] = egress
         out["network_runtime"] = "none"
         out["network_install"] = "filtering_proxy"
+        out["network_install_mode"] = "pasta_proxy_env"
+        out["network_residual_risk"] = "pasta_full_egress_if_proxy_ignored"
         out["lockfile_sha256"] = lock_summary["sha256"]
         out["hosts"] = lock_summary.get("hosts") or egress
         out["argv"] = argv
@@ -909,7 +922,7 @@ def _execute_install(
     argv = _build_install_argv(manager, packages)
     note = (
         "Install réelle non exécutée dans ce stub : phase réseau podman "
-        "(--network internal + proxy allowlist) non branchée. "
+        "(pasta + proxy env allowlist, choix B) non branchée ici. "
         "Utiliser backend fake pour tests offline."
     )
     return make_result(
@@ -921,7 +934,7 @@ def _execute_install(
         manager=manager,
         argv=argv,
         offline_stub=True,
-        network="deferred_internal_allowlist",
+        network="deferred_pasta_proxy_env",
         proposal_id=proposal_id,
     )
 

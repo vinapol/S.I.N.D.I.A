@@ -268,6 +268,28 @@ _SAFE_LOCK = """\
 }
 """
 
+_SAFE_LOCK_V2 = """\
+{
+  "name": "mini",
+  "lockfileVersion": 2,
+  "packages": {
+    "": {"name": "mini", "version": "1.0.0"},
+    "node_modules/left-pad": {
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+      "integrity": "sha512-abc"
+    }
+  },
+  "dependencies": {
+    "left-pad": {
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+      "integrity": "sha512-abc"
+    }
+  }
+}
+"""
+
 _TRAP_LOCK = """\
 {
   "name": "trap",
@@ -277,6 +299,34 @@ _TRAP_LOCK = """\
     "node_modules/evil": {
       "version": "1.0.0",
       "resolved": "http://10.0.0.5:11434/evil.tgz",
+      "integrity": "sha512-evil"
+    }
+  }
+}
+"""
+
+# Ultron : v1 peut omettre resolved et cacher git+ssh / link-local.
+_V1_GIT_SSH_LOCK = """\
+{
+  "name": "v1-git",
+  "lockfileVersion": 1,
+  "dependencies": {
+    "evil": {
+      "version": "git+ssh://git@evil.example/pkg.git#deadbeef",
+      "from": "evil@git+ssh://git@evil.example/pkg.git"
+    }
+  }
+}
+"""
+
+_V1_LINK_LOCAL_LOCK = """\
+{
+  "name": "v1-ll",
+  "lockfileVersion": 1,
+  "dependencies": {
+    "evil": {
+      "version": "1.0.0",
+      "resolved": "http://169.254.169.254/latest/meta-data/evil.tgz",
       "integrity": "sha512-evil"
     }
   }
@@ -488,10 +538,40 @@ def test_podman_runtime_stays_network_none():
     args = PodmanBackend()._base_run_args("/tmp/ws-test", name="c1")
     idx = args.index("--network")
     assert args[idx + 1] == "none"
-    # pasta n'est plus un egress libre : réservé à exec_npm_ci + proxy
+    # pasta réservé à exec_npm_ci + proxy env (choix B — pas kernel-filtered)
     ci = PodmanBackend()._base_run_args("/tmp/ws-test", name="c2", network="pasta")
     idx2 = ci.index("--network")
     assert ci[idx2 + 1] == "pasta"
+
+
+def test_npm_ci_network_residual_risk_documented(svc, ide_root):
+    """Revue Ultron choix B : ne pas prétendre à un réseau kernel-filtered.
+
+    L'install utilise pasta + HTTP(S)_PROXY ; un outil qui ignore le proxy
+    conserve l'egress. Atténuations : ignore-scripts + resolved + .npmrc.
+    """
+    _seed_lockfile(svc, "netrisk")
+    pending = svc.npm_ci("netrisk", user_id=UID)
+    assert pending["status"] == "needs_hitl"
+    proposal = pending.get("proposal") or {}
+    net = proposal.get("network") or {}
+    assert net.get("mode") == "pasta_proxy_env"
+    assert net.get("residual_risk") == "pasta_full_egress_if_proxy_ignored"
+    note = (net.get("note") or "").lower()
+    assert "kernel" in note or "résiduel" in note
+    approved = svc.approve_install(pending["proposal_id"], user_id=UID)
+    done = svc.install_execute(
+        "netrisk", token=approved["approval_token"], user_id=UID
+    )
+    assert done["status"] == "ok", done
+    assert done.get("network_install") == "filtering_proxy"
+    assert done.get("network_install_mode") == "pasta_proxy_env"
+    assert done.get("network_residual_risk") == "pasta_full_egress_if_proxy_ignored"
+    assert done.get("network_runtime") == "none"
+    marker = next(ide_root.rglob("npm-ci.json"))
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["network_install_mode"] == "pasta_proxy_env"
+    assert data["network_residual_risk"] == "pasta_full_egress_if_proxy_ignored"
 
 
 def test_lockfile_validate_units(tmp_path):
@@ -503,11 +583,60 @@ def test_lockfile_validate_units(tmp_path):
     assert summary["sha256"]
     assert summary["hosts"] == ["registry.npmjs.org"]
     assert summary["packages"][0]["name"] == "left-pad"
+    assert summary["lockfileVersion"] == 3
+
+    good_v2 = tmp_path / "package-lock-v2.json"
+    good_v2.write_text(_SAFE_LOCK_V2, encoding="utf-8")
+    summary_v2 = validate_lockfile(good_v2)
+    assert summary_v2["lockfileVersion"] == 2
+    assert summary_v2["hosts"] == ["registry.npmjs.org"]
 
     bad = tmp_path / "bad-lock.json"
     bad.write_text(_TRAP_LOCK, encoding="utf-8")
     try:
         validate_lockfile(bad)
         assert False, "expected LockfileError"
-    except LockfileError:
-        pass
+    except LockfileError as exc:
+        assert "resolved" in str(exc).lower() or "registry" in str(exc).lower()
+
+
+def test_lockfile_v1_git_ssh_rejected(tmp_path):
+    from ide.npm_lock_validate import LockfileError, validate_lockfile
+
+    path = tmp_path / "package-lock.json"
+    path.write_text(_V1_GIT_SSH_LOCK, encoding="utf-8")
+    try:
+        validate_lockfile(path)
+        assert False, "expected LockfileError for v1 git+ssh"
+    except LockfileError as exc:
+        msg = str(exc).lower()
+        assert "lockfileversion" in msg or "minimum 2" in msg
+
+
+def test_lockfile_v1_link_local_rejected(tmp_path):
+    from ide.npm_lock_validate import LockfileError, validate_lockfile
+
+    path = tmp_path / "package-lock.json"
+    path.write_text(_V1_LINK_LOCAL_LOCK, encoding="utf-8")
+    try:
+        validate_lockfile(path)
+        assert False, "expected LockfileError for v1 link-local"
+    except LockfileError as exc:
+        msg = str(exc).lower()
+        assert "lockfileversion" in msg or "minimum 2" in msg
+
+
+def test_lockfile_v2_v3_non_registry_resolved_rejected(tmp_path):
+    from ide.npm_lock_validate import LockfileError, validate_lockfile
+
+    for ver, name in ((2, "v2-trap.json"), (3, "v3-trap.json")):
+        path = tmp_path / name
+        path.write_text(
+            _TRAP_LOCK.replace('"lockfileVersion": 3', f'"lockfileVersion": {ver}'),
+            encoding="utf-8",
+        )
+        try:
+            validate_lockfile(path)
+            assert False, f"expected LockfileError for lockfileVersion {ver}"
+        except LockfileError as exc:
+            assert "resolved" in str(exc).lower() or "registry" in str(exc).lower()

@@ -1,5 +1,7 @@
 """Validation package-lock.json pour ``npm ci`` (Ultron).
 
+- Refuse ``lockfileVersion`` < 2 (v1 peut omettre ``resolved`` et cacher
+  ``git+ssh://…`` / HTTP link-local dans ``version`` / ``from``)
 - SHA-256 du lockfile (proposition HITL + revérif avant exec)
 - Chaque ``resolved`` doit être ``https://registry.npmjs.org/…``
 - Extraction paquets + hôtes pour l'affichage HITL (pas « (lockfile) »)
@@ -51,6 +53,7 @@ def validate_lockfile(path: Path) -> dict[str, Any]:
     Clés : ``sha256``, ``packages`` (name/version/resolved/host), ``hosts``.
     """
     data = load_lockfile(path)
+    _require_lockfile_version(data)
     digest = sha256_file(path)
     packages, hosts = _extract_packages_and_hosts(data)
     return {
@@ -58,7 +61,27 @@ def validate_lockfile(path: Path) -> dict[str, Any]:
         "packages": packages,
         "hosts": sorted(hosts),
         "package_count": len(packages),
+        "lockfileVersion": int(data["lockfileVersion"]),
     }
+
+
+def _require_lockfile_version(data: dict[str, Any]) -> None:
+    """Refuse tout lockfile npm format 1 (et absents / non-entiers).
+
+    En v1, une dépendance peut n'avoir que ``version`` / ``from``
+    (``git+ssh://…``, ``http://169.254.169.254/…``) sans ``resolved`` —
+    le walk ne la verrait pas et ``npm ci`` l'installerait quand même.
+    """
+    raw = data.get("lockfileVersion")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise LockfileError(
+            f"lockfileVersion invalide ou absent: {raw!r} (minimum 2)"
+        )
+    if raw < 2:
+        raise LockfileError(
+            f"lockfileVersion {raw} refusé (minimum 2 ; format v1 contourne "
+            "la validation des resolved)"
+        )
 
 
 def assert_lockfile_unchanged(path: Path, expected_sha256: str) -> dict[str, Any]:
@@ -80,82 +103,47 @@ def _extract_packages_and_hosts(
     hosts: set[str] = set()
     seen: set[tuple[str, str]] = set()
 
-    # lockfileVersion 2/3 : packages{"":…, "node_modules/x":…}
+    # lockfileVersion ≥ 2 : packages{"":…, "node_modules/x":…}
+    # (v1 déjà refusé par _require_lockfile_version — pas de walk dependencies)
     pkgs = data.get("packages")
-    if isinstance(pkgs, dict):
-        for key, meta in pkgs.items():
-            if not isinstance(meta, dict):
-                continue
-            if key in ("", ".") or not str(key).startswith("node_modules/"):
-                # Racine : pas de resolved attendu
-                if meta.get("resolved"):
-                    _check_resolved(str(meta["resolved"]), hosts)
-                continue
-            name = _name_from_node_modules_key(str(key))
-            version = str(meta.get("version") or "").strip()
-            resolved = meta.get("resolved")
-            if resolved is None:
-                # Lien workspace / bundled sans resolved : refuse (fail-closed).
-                if meta.get("link") or meta.get("extraneous"):
-                    continue
-                raise LockfileError(
-                    f"entrée sans resolved refusée: {key!r}"
-                )
-            host = _check_resolved(str(resolved), hosts)
-            if name:
-                item_key = (name, version)
-                if item_key not in seen:
-                    seen.add(item_key)
-                    packages.append(
-                        {
-                            "name": name,
-                            "version": version or "?",
-                            "resolved": str(resolved),
-                            "host": host,
-                            "raw": f"{name}@{version}" if version else name,
-                        }
-                    )
+    if not isinstance(pkgs, dict):
+        # Lock v2/v3 sans clé packages : refuse (fail-closed).
+        raise LockfileError("lockfile v2+ sans objet packages")
 
-    # lockfileVersion 1 : dependencies imbriquées
-    deps = data.get("dependencies")
-    if isinstance(deps, dict):
-        _walk_v1_deps(deps, packages, hosts, seen)
-
-    if not packages and not isinstance(pkgs, dict) and not isinstance(deps, dict):
-        # Lock vide (packages: {}) — OK pour mini projet sans deps.
-        return [], hosts
-
-    return packages, hosts
-
-
-def _walk_v1_deps(
-    deps: dict[str, Any],
-    packages: list[dict[str, str]],
-    hosts: set[str],
-    seen: set[tuple[str, str]],
-) -> None:
-    for name, meta in deps.items():
+    for key, meta in pkgs.items():
         if not isinstance(meta, dict):
             continue
+        if key in ("", ".") or not str(key).startswith("node_modules/"):
+            # Racine : pas de resolved attendu
+            if meta.get("resolved"):
+                _check_resolved(str(meta["resolved"]), hosts)
+            continue
+        name = _name_from_node_modules_key(str(key))
         version = str(meta.get("version") or "").strip()
         resolved = meta.get("resolved")
-        if resolved is not None:
-            host = _check_resolved(str(resolved), hosts)
-            key = (str(name), version)
-            if key not in seen:
-                seen.add(key)
+        if resolved is None:
+            # Lien workspace / bundled sans resolved : ignore (pas d'egress).
+            if meta.get("link") or meta.get("extraneous"):
+                continue
+            raise LockfileError(
+                f"entrée sans resolved refusée: {key!r}"
+            )
+        host = _check_resolved(str(resolved), hosts)
+        if name:
+            item_key = (name, version)
+            if item_key not in seen:
+                seen.add(item_key)
                 packages.append(
                     {
-                        "name": str(name),
+                        "name": name,
                         "version": version or "?",
                         "resolved": str(resolved),
                         "host": host,
-                        "raw": f"{name}@{version}" if version else str(name),
+                        "raw": f"{name}@{version}" if version else name,
                     }
                 )
-        nested = meta.get("dependencies")
-        if isinstance(nested, dict):
-            _walk_v1_deps(nested, packages, hosts, seen)
+
+    return packages, hosts
 
 
 def _name_from_node_modules_key(key: str) -> str:

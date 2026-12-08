@@ -271,15 +271,23 @@ class PodmanBackend(ExecBackend):
         env: dict[str, str] | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
-        """Phase install : proxy filtrant registry.npmjs.org (pas pasta libre).
+        """Phase install : proxy filtrant registry.npmjs.org via env HTTP(S)_PROXY.
 
-        Architecture (Ultron) :
+        Architecture (Ultron / choix B — risque résiduel accepté) :
         - proxy HTTP(S) allowlist sur 127.0.0.1 (hôte) ;
-        - conteneur via pasta **uniquement** pour joindre ce proxy (gateway) ;
+        - conteneur en ``--network pasta`` pour joindre ce proxy (gateway) ;
+          **pas** de filtrage kernel / CNI : pasta conserve une route hôte/LAN ;
         - ``HTTPS_PROXY`` / ``npm_config_*_proxy`` forcés ; ``NO_PROXY`` vide ;
         - runtime hors install : ``--network none`` (``exec`` par défaut).
 
-        Le proxy refuse tout hôte hors ``registry.npmjs.org`` (CONNECT/GET).
+        Risque résiduel : un binaire qui **ignore** les variables de proxy
+        peut sortir librement via pasta. Atténuations : ``npm ci
+        --ignore-scripts``, validation des ``resolved`` (registry.npmjs.org),
+        ignore ``.npmrc`` workspace, HITL lié au SHA-256 du lockfile.
+        Ne pas prétendre à un réseau « none » ou « filtré au kernel » ici.
+
+        Le proxy refuse tout hôte hors ``registry.npmjs.org`` (CONNECT/GET)
+        **uniquement** pour le trafic qui le traverse.
         """
         from ide.filtering_proxy import FilteringProxy
         from ide.proxy_allowlist import NPM_CI_ALLOWLIST, is_npm_ci_url_allowed
@@ -344,6 +352,11 @@ class PodmanBackend(ExecBackend):
             )
             out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
             out["network_install"] = "filtering_proxy"
+            # Choix B : pasta + proxy env — pas de isolation kernel.
+            out["network_install_mode"] = "pasta_proxy_env"
+            out["network_residual_risk"] = (
+                "pasta_full_egress_if_proxy_ignored"
+            )
             out["proxy_url_host"] = proxy_url
             out["proxy_denied"] = list(proxy.denied)
             out["proxy_allowed_count"] = len(proxy.allowed)

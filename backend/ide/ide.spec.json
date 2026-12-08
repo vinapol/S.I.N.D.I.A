@@ -43,8 +43,9 @@
       "Pas de réseau au runtime (--network none)",
       "Workspace monté en rw sur /ws ; HOME=/ws/.home ; USER 1000",
       "Construction locale seulement (make ide-image) — aucun push registre",
-      "Phase install (ide.install) : conteneur dédié --network internal + proxy HTTP(S) allowlist (pypi/npm/crates/go/debian + IDE_INSTALL_ALLOWLIST)",
-      "Proxy refuse IP littérales, 127/8, RFC1918, link-local, host.containers.internal ; redirections hors liste rejetées",
+      "Phase install : pasta + proxy HTTP(S) allowlist (env) — PAS un filtrage kernel ; risque résiduel si un outil ignore le proxy (choix B Ultron)",
+      "Atténuations npm ci : --ignore-scripts, resolved registry.npmjs.org only, lockfileVersion>=2, ignore .npmrc, HITL SHA-256",
+      "Proxy refuse IP littérales, 127/8, RFC1918, link-local, host.containers.internal ; redirections hors liste rejetées (trafic passant par le proxy)",
       "HITL obligatoire (IDE_REQUIRE_HITL) avant toute install ; versions épinglées (IDE_REQUIRE_PACKAGE_PINS)",
       "Postinstall npm désactivés (--ignore-scripts) quand possible ; scripts d'install VCS/URL/chemins locaux refusés",
       "Images rust/go/java hors périmètre de cette base"
@@ -54,8 +55,10 @@
     "managers": ["pip", "npm", "cargo", "apt", "go"],
     "network": {
       "runtime_default": "none",
-      "install_phase": "internal",
-      "egress": "http_https_allowlist_proxy"
+      "install_phase": "pasta_proxy_env",
+      "egress": "http_https_allowlist_proxy",
+      "residual_risk": "pasta_full_egress_if_proxy_ignored",
+      "kernel_filtered": false
     },
     "hitl": true,
     "require_pins": true
