@@ -320,13 +320,17 @@ def update_faiblesse(
         conn.close()
 
 
-# Limites connues (écriture code — Q2) quand le registre est vide / désactivé.
-KNOWN_STATIC_LIMITS: tuple[str, ...] = (
-    "modèle local 3B : raisonnement et rédaction limités",
-    "pas d'IDE depuis le chat",
-    "OCR faible sur documents / images",
-    "plans limités à 2 étapes",
-)
+def _known_static_limits(user_id: str | None = None) -> tuple[str, ...]:
+    from core.lexicons import get_lexicon
+
+    return get_lexicon("known_limits", user_id).group_list("static")
+
+
+def __getattr__(name: str):
+    if name == "KNOWN_STATIC_LIMITS":
+        return _known_static_limits(None)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 _CHAT_ACTIVE_STATUTS = frozenset({"ouverte", "etudiee", "proposee"})
 
@@ -361,7 +365,7 @@ def format_weaknesses_chat_reply(user_id: str, *, limit: int = 8) -> str:
         "Ça ne veut pas dire que je n'en ai pas."
     )
     lines.append("Limites connues (hors registre) :")
-    for lim in KNOWN_STATIC_LIMITS:
+    for lim in _known_static_limits(user_id):
         lines.append(f"• {lim}")
     lines.append("Pour le détail et les preuves : ouvre l'écran Auto-amélioration.")
     return "\n".join(lines)

@@ -2,48 +2,65 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-# Destinations hors de portée humaine immédiate.
-_CELESTIAL = re.compile(
-    r"(?i)\b(?:"
-    r"mars|lune|v[eé]nus|soleil|mercure|jupiter|saturne|uranus|neptune|"
-    r"(?:une?\s+)?autre\s+plan[eè]te|plan[eè]te\s+\w+"
-    r")\b"
-)
-_SPACE = re.compile(r"(?i)\b(?:espace|orbite|station\s+spatiale)\b")
-_TRAVEL = re.compile(
-    r"(?i)\b(?:"
-    r"voyage|voyager|aller|rendez[- ]vous|mission|visite|exp[eé]dition|"
-    r"colonis(?:er|ation)|atterrir|d[eé]coller|survol"
-    r")\b"
-)
-_TIME_TRAVEL = re.compile(
-    r"(?i)\b(?:"
-    r"voyage\s+dans\s+le\s+temps|"
-    r"machine\s+[àa]\s+(?:voyager\s+dans\s+le\s+temps|remonter\s+le\s+temps)|"
-    r"retour(?:ner)?\s+dans\s+le\s+pass[eé]|"
-    r"remonter\s+le\s+temps"
-    r")\b"
-)
-_ABSURD_DELAY = re.compile(
-    r"(?i)\b(?:"
-    r"demain|aujourd['’]?hui|dans\s+une\s+heure|tout\s+de\s+suite|ce\s+soir"
-    r")\b"
-)
-
-_ALT_SPACE = (
-    "Je peux te préparer un plan pour suivre une mission spatiale "
-    "(actualité, docs, agenda de veille)."
-)
-_ALT_TIME = (
-    "Je peux te préparer un plan réaliste pour un projet d'écriture "
-    "ou de recherche sur le voyage dans le temps (fiction)."
-)
+from core.lexicons import get_group_pattern, get_lexicon
 
 
-def assess_feasibility(goal: str) -> dict[str, Any]:
+def _alts(user_id: str | None = None) -> dict[str, str]:
+    texts = get_lexicon("plan_infeasible", user_id).texts
+    return {
+        "alt_space": texts.get(
+            "alt_space",
+            "Je peux te préparer un plan pour suivre une mission spatiale "
+            "(actualité, docs, agenda de veille).",
+        ),
+        "alt_time": texts.get(
+            "alt_time",
+            "Je peux te préparer un plan réaliste pour un projet d'écriture "
+            "ou de recherche sur le voyage dans le temps (fiction).",
+        ),
+    }
+
+
+# Compat : aliases module-level (rechargés via lexique / tests).
+def _celestial(user_id: str | None = None):
+    return get_group_pattern("plan_infeasible", "celestial", user_id)
+
+
+def _space(user_id: str | None = None):
+    return get_group_pattern("plan_infeasible", "space", user_id)
+
+
+def _travel(user_id: str | None = None):
+    return get_group_pattern("plan_infeasible", "travel", user_id)
+
+
+def _time_travel(user_id: str | None = None):
+    return get_group_pattern("plan_infeasible", "time_travel", user_id)
+
+
+def _absurd_delay(user_id: str | None = None):
+    return get_group_pattern("plan_infeasible", "absurd_delay", user_id)
+
+
+# Exposition lazy via __getattr__ pour imports ``from … import _CELESTIAL``.
+def __getattr__(name: str):
+    mapping = {
+        "_CELESTIAL": lambda: _celestial(),
+        "_SPACE": lambda: _space(),
+        "_TRAVEL": lambda: _travel(),
+        "_TIME_TRAVEL": lambda: _time_travel(),
+        "_ABSURD_DELAY": lambda: _absurd_delay(),
+        "_ALT_SPACE": lambda: _alts()["alt_space"],
+        "_ALT_TIME": lambda: _alts()["alt_time"],
+    }
+    if name in mapping:
+        return mapping[name]()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def assess_feasibility(goal: str, user_id: str | None = None) -> dict[str, Any]:
     """Évalue si un objectif de plan est faisable (lexique fermé).
 
     Retour : ``{feasible, reason, alternative}``.
@@ -56,24 +73,26 @@ def assess_feasibility(goal: str) -> dict[str, Any]:
             "alternative": "Précise un but concret et réaliste à planifier.",
         }
 
-    if _TIME_TRAVEL.search(g):
+    alts = _alts(user_id)
+
+    if _time_travel(user_id).search(g):
         return {
             "feasible": False,
             "reason": "le voyage dans le temps n'est pas réalisable",
-            "alternative": _ALT_TIME,
+            "alternative": alts["alt_time"],
         }
 
-    celestial = bool(_CELESTIAL.search(g))
-    space = bool(_SPACE.search(g))
-    travel = bool(_TRAVEL.search(g))
-    soon = bool(_ABSURD_DELAY.search(g))
+    celestial = bool(_celestial(user_id).search(g))
+    space = bool(_space(user_id).search(g))
+    travel = bool(_travel(user_id).search(g))
+    soon = bool(_absurd_delay(user_id).search(g))
 
     # Astre / planète hors portée + intention de voyage (ou délai absurde).
     if celestial and (travel or soon):
         return {
             "feasible": False,
             "reason": "cette destination céleste est hors de portée",
-            "alternative": _ALT_SPACE,
+            "alternative": alts["alt_space"],
         }
 
     # « voyage dans l'espace / en orbite » hors mission réelle.
@@ -81,7 +100,7 @@ def assess_feasibility(goal: str) -> dict[str, Any]:
         return {
             "feasible": False,
             "reason": "un voyage spatial n'est pas planifiable ici",
-            "alternative": _ALT_SPACE,
+            "alternative": alts["alt_space"],
         }
 
     return {"feasible": True, "reason": "", "alternative": ""}

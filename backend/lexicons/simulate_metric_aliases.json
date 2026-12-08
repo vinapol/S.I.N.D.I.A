@@ -1,0 +1,25 @@
+{
+  "lexicon": "simulate_metric_aliases",
+  "version": 1,
+  "groups": {
+    "cpu_pct": ["cpu", "processeur", "charge cpu"],
+    "ram_pct": ["ram", "mémoire vive", "memoire vive"],
+    "swap_pct": ["swap"],
+    "disk_pct": ["disque", "disk"],
+    "load5": ["load", "charge système", "charge systeme"],
+    "latence_ms": ["latence", "réseau", "reseau"],
+    "nuit": ["nuit"],
+    "weekend": ["weekend", "week-end", "week end"],
+    "messages_10m": ["message", "messages", "chat", "session"],
+    "candidates_pending": ["candidate", "candidates"]
+  },
+  "texts": {},
+  "golden": {
+    "must_block": [],
+    "must_pass": [
+      "et si le cpu dépasse 90 %",
+      "simule la ram sous 50",
+      "disque à 92 % et RAM à 50 %"
+    ]
+  }
+}

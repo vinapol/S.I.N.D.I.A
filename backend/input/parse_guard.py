@@ -1751,7 +1751,7 @@ def _nulled(**keep) -> dict:
     return out
 
 
-def fast_path(message: str) -> tuple[str, dict] | None:
+def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | None:
     """Chemin déterministe PRÉ-LLM (Phase 6).
 
     Reconnaît les messages reconnables à 100 % par pattern (ancrés, haute
@@ -2452,11 +2452,11 @@ def fast_path(message: str) -> tuple[str, dict] | None:
         # « Est-ce que Pingu vole ? » — uniquement verbes du lexique fermé
         m = _QUESTION_VERBE_RE.match(msg.strip())
         if m and not m.group(1).lower().startswith(_INTERROGATIVES):
-            from memory.conflicts import _VERB_PLURIEL
+            from core.lexicons import get_group_set
 
             verbe_raw = (m.group(2) or "").strip()
             set_name = _sing_verbe(verbe_raw)
-            if set_name in frozenset(_VERB_PLURIEL.values()):
+            if set_name in get_group_set("deduce_verbs", "singulier", user_id):
                 element = _strip_deduce_noise(m.group(1))
                 if element and set_name:
                     return "DEDUCE", _nulled(element=element, set_name=set_name)

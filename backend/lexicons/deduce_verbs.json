@@ -1,0 +1,45 @@
+{
+  "lexicon": "deduce_verbs",
+  "version": 1,
+  "groups": {
+    "singulier": [
+      "mange",
+      "aime",
+      "habite",
+      "boit",
+      "vole",
+      "chasse",
+      "court",
+      "utilise",
+      "contient",
+      "mesure",
+      "fonctionne",
+      "porte"
+    ]
+  },
+  "maps": {
+    "pluriel": {
+      "mangent": "mange",
+      "aiment": "aime",
+      "habitent": "habite",
+      "boivent": "boit",
+      "volent": "vole",
+      "chassent": "chasse",
+      "courent": "court",
+      "utilisent": "utilise",
+      "contiennent": "contient",
+      "mesurent": "mesure",
+      "fonctionnent": "fonctionne",
+      "portent": "porte"
+    }
+  },
+  "texts": {},
+  "golden": {
+    "must_block": [
+      "Est-ce que Pingu vole ?"
+    ],
+    "must_pass": [
+      "Est-ce que Paul vient ?"
+    ]
+  }
+}

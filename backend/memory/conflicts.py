@@ -11,19 +11,26 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from core.lexicons import get_group_set, get_verb_pluriel
 from db import get_connection
 from input.parse_guard import singularize
 
-# Verbe au pluriel → forme singulière normalisée (signature stable)
-_VERB_PLURIEL = {
-    "mangent": "mange", "aiment": "aime", "habitent": "habite",
-    "boivent": "boit", "volent": "vole", "chassent": "chasse",
-    "courent": "court", "utilisent": "utilise", "contiennent": "contient",
-    "mesurent": "mesure", "fonctionnent": "fonctionne", "portent": "porte",
-}
 
-# Lexique fermé de verbes pleins reconnus (singulier) — hors copule
-_VERBES = frozenset(set(_VERB_PLURIEL.values()) | {"est", "sont"})
+def _verb_pluriel_map(user_id: str | None = None) -> dict[str, str]:
+    return get_verb_pluriel(user_id)
+
+
+def _verbes_set(user_id: str | None = None) -> frozenset[str]:
+    return get_group_set("deduce_verbs", "singulier", user_id) | {"est", "sont"}
+
+
+def __getattr__(name: str):
+    """Compat imports : ``_VERB_PLURIEL`` / ``_VERBES`` depuis le lexique."""
+    if name == "_VERB_PLURIEL":
+        return _verb_pluriel_map(None)
+    if name == "_VERBES":
+        return _verbes_set(None)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _ARTICLE_RE = re.compile(r"^(?:les?|la|l'|un|une|des|de\s+la|du|de\s+l')\s+", re.I)
 
@@ -48,13 +55,16 @@ def _norm_entity(s: str) -> str:
     return singularize(_ARTICLE_RE.sub("", (s or "").strip()).lower().strip())
 
 
-def signature(content: str) -> dict | None:
+def signature(content: str, user_id: str | None = None) -> dict | None:
     """(sujet, verbe, objet, polarité) normalisé, ou None si non structuré."""
     text = (content or "").strip().rstrip(".!? ")
     # élision « n'est » → « ne est » pour passer dans le moule de la négation
     text = re.sub(r"(?i)\bn['’](est|es)\b", r"ne \1", text)
     if not text:
         return None
+
+    verb_map = _verb_pluriel_map(user_id)
+    verbes = _verbes_set(user_id)
 
     # « X ≠ Y » : copule à polarité négative
     if "≠" in text:
@@ -66,7 +76,7 @@ def signature(content: str) -> dict | None:
     m = _NEG_RE.match(text)
     if m:
         verbe = m.group(2).lower()
-        verbe = _VERB_PLURIEL.get(verbe, verbe)
+        verbe = verb_map.get(verbe, verbe)
         if verbe == "sont":
             verbe = "est"
         objet = m.group(4) or m.group(3) or ""
@@ -84,8 +94,8 @@ def signature(content: str) -> dict | None:
     m = _VERBE_RE.match(text)
     if m:
         verbe = m.group(2).lower()
-        verbe = _VERB_PLURIEL.get(verbe, verbe)
-        if verbe not in _VERBES:
+        verbe = verb_map.get(verbe, verbe)
+        if verbe not in verbes:
             return None
         return {"sujet": _norm_entity(m.group(1)),
                 "verbe": verbe,

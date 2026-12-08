@@ -1,0 +1,76 @@
+{
+  "lexicon": "plan_infeasible",
+  "version": 1,
+  "groups": {
+    "celestial": [
+      "mars",
+      "lune",
+      "vénus",
+      "venus",
+      "soleil",
+      "mercure",
+      "jupiter",
+      "saturne",
+      "uranus",
+      "neptune",
+      "autre planète",
+      "autre planete"
+    ],
+    "space": [
+      "espace",
+      "orbite",
+      "station spatiale"
+    ],
+    "travel": [
+      "voyage",
+      "voyager",
+      "aller",
+      "rendez-vous",
+      "rendez vous",
+      "mission",
+      "visite",
+      "expédition",
+      "expedition",
+      "coloniser",
+      "colonisation",
+      "atterrir",
+      "décoller",
+      "decoller",
+      "survol"
+    ],
+    "time_travel": [
+      "voyage dans le temps",
+      "voyager dans le temps",
+      "remonter le temps",
+      "retour dans le passé",
+      "retourner dans le passé",
+      "retour dans le passe",
+      "retourner dans le passe"
+    ],
+    "absurd_delay": [
+      "demain",
+      "aujourd'hui",
+      "aujourd’hui",
+      "aujourdhui",
+      "dans une heure",
+      "tout de suite",
+      "ce soir"
+    ]
+  },
+  "texts": {
+    "alt_space": "Je peux te préparer un plan pour suivre une mission spatiale (actualité, docs, agenda de veille).",
+    "alt_time": "Je peux te préparer un plan réaliste pour un projet d'écriture ou de recherche sur le voyage dans le temps (fiction)."
+  },
+  "golden": {
+    "must_block": [
+      "un voyage sur Mars demain",
+      "voyage dans l'espace",
+      "retourner dans le passé"
+    ],
+    "must_pass": [
+      "un voyage à Lyon",
+      "apprendre Rust en 3 mois",
+      "une mission client demain"
+    ]
+  }
+}

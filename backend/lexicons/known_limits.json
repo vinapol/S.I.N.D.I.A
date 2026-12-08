@@ -1,0 +1,20 @@
+{
+  "lexicon": "known_limits",
+  "version": 1,
+  "groups": {
+    "static": [
+      "modèle local 3B : raisonnement et rédaction limités",
+      "pas d'IDE depuis le chat",
+      "OCR faible sur documents / images",
+      "plans limités à 2 étapes"
+    ]
+  },
+  "texts": {},
+  "golden": {
+    "must_block": [],
+    "must_pass": [
+      "Quelles sont tes faiblesses actuelles ?",
+      "tes limites"
+    ]
+  }
+}
