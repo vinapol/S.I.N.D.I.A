@@ -1,0 +1,66 @@
+"""IP client réelle derrière un proxy de confiance (F13)."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+from typing import Any
+
+
+def _trusted_proxies() -> set[str]:
+    raw = (os.getenv("AUTH_TRUSTED_PROXIES") or "127.0.0.1,::1").strip()
+    out: set[str] = set()
+    for part in raw.split(","):
+        p = part.strip()
+        if p:
+            out.add(p)
+    return out
+
+
+def _is_trusted(peer: str) -> bool:
+    trusted = _trusted_proxies()
+    if peer in trusted:
+        return True
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    for entry in trusted:
+        try:
+            if "/" in entry:
+                if ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif ip == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def client_ip_from_request(request: Any) -> str:
+    """IP pour rate-limit : X-Forwarded-For seulement si le pair est de confiance."""
+    peer = ""
+    try:
+        if request is not None and getattr(request, "client", None) is not None:
+            peer = (request.client.host or "").strip()
+    except Exception:
+        peer = ""
+    peer = peer or "unknown"
+
+    if peer != "unknown" and _is_trusted(peer):
+        try:
+            xff = request.headers.get("x-forwarded-for") or request.headers.get(
+                "X-Forwarded-For"
+            )
+        except Exception:
+            xff = None
+        if xff:
+            # Première IP client (chaîne gauche)
+            first = xff.split(",")[0].strip()
+            if first:
+                try:
+                    ipaddress.ip_address(first)
+                    return first
+                except ValueError:
+                    pass
+    return peer

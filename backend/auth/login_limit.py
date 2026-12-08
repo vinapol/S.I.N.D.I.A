@@ -1,6 +1,7 @@
 """Limitation de débit login — Redis si disponible, sinon mémoire processus.
 
-Limites : plafond IP global + fenêtre composite IP+compte (pas de lock compte global).
+F13 : plafond IP + IP|compte, délai progressif **par compte**, IP réelle via
+proxy de confiance, purge périodique du store mémoire.
 """
 
 from __future__ import annotations
@@ -15,12 +16,23 @@ log = logging.getLogger("sindia.auth.login")
 
 _LOCK = threading.Lock()
 _MEMORY: dict[str, list[float]] = {}
+# Échecs récents par compte (pour backoff progressif), indépendants de l'IP.
+_ACCOUNT_FAILS: dict[str, list[float]] = {}
+_LAST_PURGE = 0.0
+_PURGE_EVERY_S = 60.0
 
 # Fenêtre glissante + seuils (surchargeables via env).
 _WINDOW_S = max(10, int(os.getenv("AUTH_LOGIN_WINDOW_S", "300") or "300"))
 _MAX_IP = max(1, int(os.getenv("AUTH_LOGIN_MAX_PER_IP", "20") or "20"))
 _MAX_IP_ACCOUNT = max(
     1, int(os.getenv("AUTH_LOGIN_MAX_PER_ACCOUNT", "10") or "10")
+)
+# Backoff compte : délai = min(cap, base * 2^(n-1)) après n échecs dans la fenêtre.
+_ACCOUNT_BACKOFF_BASE_S = max(
+    0.0, float(os.getenv("AUTH_LOGIN_BACKOFF_BASE_S", "1") or "1")
+)
+_ACCOUNT_BACKOFF_CAP_S = max(
+    1.0, float(os.getenv("AUTH_LOGIN_BACKOFF_CAP_S", "60") or "60")
 )
 
 # Lua : prune + check + incrément atomiques (IP + composite IP|compte).
@@ -79,13 +91,64 @@ def _prune(timestamps: list[float], now: float) -> list[float]:
     return [t for t in timestamps if t >= cutoff]
 
 
+def _maybe_purge(now: float) -> None:
+    """Purge périodique des clés mémoire expirées (F13)."""
+    global _LAST_PURGE
+    if now - _LAST_PURGE < _PURGE_EVERY_S:
+        return
+    _LAST_PURGE = now
+    dead_mem = [k for k, stamps in _MEMORY.items() if not _prune(stamps, now)]
+    for k in dead_mem:
+        _MEMORY.pop(k, None)
+    dead_acc = [
+        k for k, stamps in _ACCOUNT_FAILS.items() if not _prune(stamps, now)
+    ]
+    for k in dead_acc:
+        _ACCOUNT_FAILS.pop(k, None)
+
+
 def clear_memory_for_tests() -> None:
     with _LOCK:
         _MEMORY.clear()
+        _ACCOUNT_FAILS.clear()
+        global _LAST_PURGE
+        _LAST_PURGE = 0.0
+
+
+def account_backoff_seconds(account: str, *, now: float | None = None) -> float:
+    """Délai progressif par compte (indépendant de l'IP)."""
+    acc = (account or "").strip().lower() or "unknown"
+    t = now if now is not None else time.time()
+    with _LOCK:
+        stamps = _prune(_ACCOUNT_FAILS.get(acc, []), t)
+        _ACCOUNT_FAILS[acc] = stamps
+        n = len(stamps)
+    if n <= 0 or _ACCOUNT_BACKOFF_BASE_S <= 0:
+        return 0.0
+    delay = _ACCOUNT_BACKOFF_BASE_S * (2 ** max(0, n - 1))
+    return min(_ACCOUNT_BACKOFF_CAP_S, delay)
+
+
+def record_account_failure(account: str) -> None:
+    """Enregistre un échec auth pour le backoff compte."""
+    acc = (account or "").strip().lower() or "unknown"
+    now = time.time()
+    with _LOCK:
+        _maybe_purge(now)
+        stamps = _prune(_ACCOUNT_FAILS.get(acc, []), now)
+        stamps.append(now)
+        _ACCOUNT_FAILS[acc] = stamps
+
+
+def clear_account_failures(account: str) -> None:
+    acc = (account or "").strip().lower() or "unknown"
+    with _LOCK:
+        _ACCOUNT_FAILS.pop(acc, None)
 
 
 def _memory_consume(ip_key: str, combo_key: str, now: float) -> tuple[bool, str | None]:
     with _LOCK:
+        _maybe_purge(now)
         ip_stamps = _prune(_MEMORY.get(ip_key, []), now)
         combo_stamps = _prune(_MEMORY.get(combo_key, []), now)
         if len(ip_stamps) >= _MAX_IP:
@@ -139,8 +202,21 @@ def _redis_clear_combo(client: Any, combo_key: str) -> None:
 
 
 def consume_login_attempt(ip: str, account: str) -> tuple[bool, str | None]:
-    """Consomme atomiquement une tentative (IP + IP|compte). (allowed, reason)."""
+    """Consomme atomiquement une tentative (IP + IP|compte). (allowed, reason).
+
+    Applique aussi le backoff progressif par compte (F13).
+    """
     now = time.time()
+    delay = account_backoff_seconds(account, now=now)
+    if delay > 0:
+        # Dernier échec trop récent → refuse (pas de sleep bloquant le worker).
+        acc = (account or "").strip().lower() or "unknown"
+        with _LOCK:
+            stamps = _ACCOUNT_FAILS.get(acc) or []
+            last = stamps[-1] if stamps else 0.0
+        if now - last < delay:
+            return False, "backoff"
+
     ip_key = _key("ip", ip)
     combo_key = _key("ipacc", _combo_value(ip, account))
     client = _redis()
@@ -153,8 +229,9 @@ def consume_login_attempt(ip: str, account: str) -> tuple[bool, str | None]:
 
 
 def clear_login_failures(ip: str, account: str) -> None:
-    """Succès : efface la fenêtre composite IP+compte (le plafond IP reste)."""
+    """Succès : efface la fenêtre composite IP+compte + backoff compte."""
     combo_key = _key("ipacc", _combo_value(ip, account))
+    clear_account_failures(account)
     client = _redis()
     try:
         if client is not None:
@@ -169,6 +246,14 @@ def clear_login_failures(ip: str, account: str) -> None:
 def check_login_allowed(ip: str, account: str) -> tuple[bool, str | None]:
     """Lecture seule (non atomique) — déprécié ; utiliser consume_login_attempt."""
     now = time.time()
+    if account_backoff_seconds(account, now=now) > 0:
+        acc = (account or "").strip().lower() or "unknown"
+        with _LOCK:
+            stamps = _ACCOUNT_FAILS.get(acc) or []
+            last = stamps[-1] if stamps else 0.0
+        delay = account_backoff_seconds(account, now=now)
+        if now - last < delay:
+            return False, "backoff"
     ip_key = _key("ip", ip)
     combo_key = _key("ipacc", _combo_value(ip, account))
     client = _redis()
@@ -201,8 +286,9 @@ def check_login_allowed(ip: str, account: str) -> tuple[bool, str | None]:
 
 
 def record_login_failure(ip: str, account: str) -> None:
-    """Déprécié : l'incrément est fait dans consume_login_attempt."""
-    del ip, account
+    """Compat : enregistre l'échec compte (backoff)."""
+    del ip
+    record_account_failure(account)
 
 
 def record_login_success(ip: str, account: str) -> None:
