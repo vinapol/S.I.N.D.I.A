@@ -92,7 +92,13 @@ class PodmanBackend(ExecBackend):
             # Conservé pour status/probe ; exec refusera via resolve.
             self.image = (image or config.IDE_IMAGE or config.DEFAULT_IDE_IMAGE).strip()
 
-    def _base_run_args(self, ws_host: str, *, name: str | None = None) -> list[str]:
+    def _base_run_args(
+        self,
+        ws_host: str,
+        *,
+        name: str | None = None,
+        network: str = "none",
+    ) -> list[str]:
         mem = f"{int(config.IDE_MEMORY_MB)}m"
         args = [
             "podman",
@@ -100,7 +106,7 @@ class PodmanBackend(ExecBackend):
             "--pull=never",
             "--rm",
             "--network",
-            "none",
+            network if network else "none",
             "--read-only",
             "--cap-drop",
             "ALL",
@@ -140,6 +146,7 @@ class PodmanBackend(ExecBackend):
         stdin: str | None = None,
         timeout_s: float | None = None,
         env: dict[str, str] | None = None,
+        network: str = "none",
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         name = container_name_for(slug)
@@ -160,7 +167,8 @@ class PodmanBackend(ExecBackend):
                 return error_result(str(exc), duration_ms=_ms(t0))
 
             container_cwd = "/ws" if (cwd or ".") in (".", "", "/") else f"/ws/{cwd.lstrip('/')}"
-            cmd = self._base_run_args(str(ws.resolve()), name=name)
+            net = network if network in {"none", "pasta"} else "none"
+            cmd = self._base_run_args(str(ws.resolve()), name=name, network=net)
             if env:
                 for k, v in env.items():
                     cmd.extend(["-e", f"{k}={v}"])
@@ -176,6 +184,8 @@ class PodmanBackend(ExecBackend):
             runtime_timeout = max(1, int(math.ceil(timeout)) + 1)
             cmd.extend(["--timeout", str(runtime_timeout)])
             cmd.extend(["-w", container_cwd, self.image, *([str(a) for a in argv])])
+            # Le chemin ci-dessus reste --network none (défaut). npm ci passe
+            # par exec_npm_ci, jamais par cet exec runtime.
 
             run_kwargs: dict[str, Any] = {
                 "capture_output": True,
@@ -245,6 +255,33 @@ class PodmanBackend(ExecBackend):
             rel,
         ]
         return self.exec(slug, argv, cwd=".")
+
+    def exec_npm_ci(
+        self,
+        slug: str,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Phase install : réseau pasta + registre npm uniquement.
+
+        ``exec`` runtime reste ``--network none``.
+        """
+        from ide.proxy_allowlist import is_npm_ci_url_allowed
+
+        registry = str((env or {}).get("npm_config_registry") or "")
+        if not is_npm_ci_url_allowed(registry):
+            return error_result(
+                "egress npm ci refusé (seul registry.npmjs.org est autorisé)"
+            )
+        return self.exec(
+            slug,
+            argv,
+            env=env,
+            timeout_s=timeout_s,
+            network="pasta",
+        )
 
 
 def _ms(t0: float) -> int:

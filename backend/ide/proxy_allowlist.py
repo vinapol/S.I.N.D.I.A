@@ -85,6 +85,22 @@ def is_url_allowed(url: str) -> bool:
     return False
 
 
+# Phase ``npm ci`` : uniquement le registre npm (pas pypi, crates, debian…).
+NPM_CI_ALLOWLIST: frozenset[str] = frozenset({"registry.npmjs.org"})
+
+
+def is_npm_ci_url_allowed(url: str) -> bool:
+    """True seulement pour https://registry.npmjs.org/… (pas d'autre hôte)."""
+    raw = (url or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in _BLOCKED_HOSTNAMES or _is_literal_or_private_ip(host):
+        return False
+    return host in NPM_CI_ALLOWLIST
+
+
 def is_redirect_chain_allowed(urls: list[str]) -> bool:
     """Chaque hop (URL initiale + Locations) doit être autorisé."""
     if not urls:

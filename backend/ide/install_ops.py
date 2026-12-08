@@ -149,6 +149,88 @@ def install(
         return error_result("install_failed", duration_ms=_ms(t0))
 
 
+def npm_ci(
+    backend: ExecBackend,
+    slug: str,
+    *,
+    timeout_s: float | None = None,
+    user_id: str = "",
+) -> dict[str, Any]:
+    """``npm ci`` depuis package-lock.json, HITL obligatoire si configuré.
+
+    L'egress de cette phase est limité à ``registry.npmjs.org``.
+    Le runtime hors install reste ``--network none``.
+    """
+    t0 = time.monotonic()
+    try:
+        from ide.paths import PathError, workspace_dir
+
+        try:
+            ws = workspace_dir(slug)
+        except PathError as exc:
+            return error_result(str(exc), duration_ms=_ms(t0))
+        if not (ws / "package-lock.json").is_file():
+            return error_result(
+                "package-lock.json absent — npm ci refusé",
+                duration_ms=_ms(t0),
+                rejected=True,
+            )
+        display = [
+            {
+                "name": "(lockfile)",
+                "version": "package-lock.json",
+                "raw": "npm ci --ignore-scripts",
+            }
+        ]
+        if config.IDE_REQUIRE_HITL:
+            proposal_id = str(uuid.uuid4())
+            uid = (user_id or "").strip()
+            proposal = {
+                "proposal_id": proposal_id,
+                "kind": "ide_npm_ci",
+                "status": "pending",
+                "slug": slug,
+                "user_id": uid,
+                "manager": "npm_ci",
+                "packages": display,
+                "versions": ["package-lock.json"],
+                "created_at": time.time(),
+                "expires_at": time.time() + DEFAULT_HITL_TTL_S,
+                "network": {
+                    "mode": "npm_registry_proxy",
+                    "egress": ["registry.npmjs.org"],
+                    "runtime": "none",
+                    "note": (
+                        "npm ci via proxy limité à registry.npmjs.org. "
+                        "Hors install : --network none."
+                    ),
+                },
+            }
+            _proposals[proposal_id] = {
+                **proposal,
+                "backend_name": getattr(backend, "name", "unknown"),
+            }
+            public = {k: v for k, v in proposal.items() if k != "backend_name"}
+            return make_result(
+                status="needs_hitl",
+                exit_code=None,
+                duration_ms=_ms(t0),
+                proposal=public,
+                proposal_id=proposal_id,
+                manager="npm_ci",
+                packages=display,
+                hitl_pending=True,
+                installed=False,
+                stdout=_format_hitl_summary("npm_ci", display),
+            )
+        return _execute_npm_ci(
+            backend, slug, timeout_s=timeout_s, t0=t0, proposal_id=None
+        )
+    except Exception as exc:  # noqa: BLE001
+        _LOG.warning("npm_ci error: %s", type(exc).__name__)
+        return error_result("npm_ci_failed", duration_ms=_ms(t0))
+
+
 def approve_install_proposal(
     proposal_id: str,
     *,
@@ -269,15 +351,24 @@ def install_execute_approved(
         mgr = str(prop.get("manager") or "")
         ws_slug = str(prop.get("slug") or slug)
 
-        result = _execute_install(
-            backend,
-            ws_slug,
-            mgr,
-            packages,
-            timeout_s=timeout_s,
-            t0=t0,
-            proposal_id=key,
-        )
+        if mgr == "npm_ci":
+            result = _execute_npm_ci(
+                backend,
+                ws_slug,
+                timeout_s=timeout_s,
+                t0=t0,
+                proposal_id=key,
+            )
+        else:
+            result = _execute_install(
+                backend,
+                ws_slug,
+                mgr,
+                packages,
+                timeout_s=timeout_s,
+                t0=t0,
+                proposal_id=key,
+            )
         if result.get("status") == "ok":
             prop["status"] = "executed"
             prop["executed_at"] = time.time()
@@ -461,6 +552,123 @@ def _format_hitl_summary(manager: str, packages: list[dict[str, str]]) -> str:
 # ---------------------------------------------------------------------------
 # Exécution (stub offline-safe)
 # ---------------------------------------------------------------------------
+
+
+def _npm_ci_argv() -> list[str]:
+    return ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+
+
+def _npm_ci_env() -> dict[str, str]:
+    return {
+        "npm_config_registry": "https://registry.npmjs.org/",
+        "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
+        "npm_config_ignore_scripts": "true",
+    }
+
+
+def _node_modules_quota(slug: str) -> tuple[bool, dict[str, Any]]:
+    """True si le workspace (dont node_modules) tient dans IDE_DISK_MB."""
+    from ide.paths import workspace_dir
+    from ide.quota import quota_snapshot
+
+    ws = workspace_dir(slug)
+    snap = quota_snapshot(ws)
+    return (not bool(snap.get("over_soft"))), snap
+
+
+def _execute_npm_ci(
+    backend: ExecBackend,
+    slug: str,
+    *,
+    timeout_s: float | None,
+    t0: float,
+    proposal_id: str | None,
+) -> dict[str, Any]:
+    """Exécute npm ci. Fake : marqueur local, aucun réseau."""
+    argv = _npm_ci_argv()
+    env = _npm_ci_env()
+    backend_name = getattr(backend, "name", "")
+    egress = ["registry.npmjs.org"]
+
+    if backend_name == "fake":
+        marker_rel = ".ide/npm-ci.json"
+        payload = json.dumps(
+            {
+                "manager": "npm_ci",
+                "argv": argv,
+                "env_registry": env["npm_config_registry"],
+                "egress": egress,
+                "runtime_network": "none",
+                "proposal_id": proposal_id,
+            },
+            ensure_ascii=False,
+        )
+        script = (
+            "import pathlib, sys\n"
+            f"p = pathlib.Path({marker_rel!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_text(sys.stdin.read(), encoding='utf-8')\n"
+            "nm = pathlib.Path('node_modules')\n"
+            "nm.mkdir(exist_ok=True)\n"
+            "(nm / '.installed').write_text('ok', encoding='utf-8')\n"
+            "print(p.as_posix())\n"
+        )
+        result = backend.exec(
+            slug,
+            ["python3", "-c", script],
+            cwd=".",
+            stdin=payload,
+            timeout_s=timeout_s,
+        )
+        out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
+        fits, snap = _node_modules_quota(slug)
+        out["node_modules_fits"] = fits
+        out["quota"] = snap
+        out["install_egress"] = egress
+        out["network_runtime"] = "none"
+        out["argv"] = argv
+        out["manager"] = "npm_ci"
+        if out.get("status") == "ok" and not fits:
+            limit = snap.get("limit_mb")
+            out["status"] = "error"
+            out["error"] = (
+                f"node_modules dépasse IDE_DISK_MB={limit}"
+            )
+        elif out.get("status") == "ok":
+            out["installed"] = True
+            out["files_changed"] = list(
+                dict.fromkeys([*(out.get("files_changed") or []), marker_rel, "node_modules/.installed"])
+            )
+        out.setdefault("duration_ms", _ms(t0))
+        return out
+
+    runner = getattr(backend, "exec_npm_ci", None)
+    if callable(runner):
+        result = runner(slug, argv, env=env, timeout_s=timeout_s)
+        out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
+    else:
+        out = make_result(
+            status="ok",
+            exit_code=0,
+            stdout=(
+                "npm ci non exécuté : backend sans phase proxy registry.npmjs.org. "
+                "Runtime hors install : --network none."
+            ),
+            offline_stub=True,
+            argv=argv,
+        )
+    fits, snap = _node_modules_quota(slug)
+    out["node_modules_fits"] = fits
+    out["quota"] = snap
+    out["install_egress"] = egress
+    out["network_runtime"] = "none"
+    out["manager"] = "npm_ci"
+    out["proposal_id"] = proposal_id
+    if out.get("status") == "ok" and not fits:
+        out["status"] = "error"
+        out["error"] = f"node_modules dépasse IDE_DISK_MB={snap.get('limit_mb')}"
+    out.setdefault("duration_ms", _ms(t0))
+    return out
 
 
 def _execute_install(

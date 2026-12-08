@@ -317,6 +317,27 @@ class IdeService:
 
         return self._run_as_user(user_id, _do)
 
+    def npm_ci(
+        self,
+        slug: str,
+        *,
+        timeout_s: float | None = None,
+        user_id: str = "",
+    ) -> dict[str, Any]:
+        """``npm ci`` lockfile — HITL, egress registry.npmjs.org seulement."""
+        def _do() -> dict[str, Any]:
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return install_ops.npm_ci(
+                backend,
+                slug,
+                timeout_s=timeout_s,
+                user_id=user_id,
+            )
+
+        return self._run_as_user(user_id, _do)
+
     def install_execute(
         self,
         slug: str,

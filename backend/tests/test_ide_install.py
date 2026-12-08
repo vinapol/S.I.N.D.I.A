@@ -251,3 +251,83 @@ def test_reject_npm_aliases_and_ranges(svc, pkg):
     svc.create_workspace("alias", user_id=UID)
     out = svc.install("alias", "npm", [pkg], user_id=UID)
     assert out["status"] == "error"
+
+
+def _seed_lockfile(svc, slug: str) -> None:
+    svc.create_workspace(slug, user_id=UID)
+    svc.write_file(slug, "package.json", '{"name":"mini","private":true}\n', user_id=UID)
+    svc.write_file(
+        slug,
+        "package-lock.json",
+        '{"name":"mini","lockfileVersion":3,"packages":{}}\n',
+        user_id=UID,
+    )
+
+
+def test_npm_ci_refused_without_approval(svc, ide_root):
+    _seed_lockfile(svc, "npmci")
+    out = svc.npm_ci("npmci", user_id=UID)
+    assert out["status"] == "needs_hitl"
+    assert out.get("installed") is not True
+    marker = ide_root / "npmci" / ".ide" / "npm-ci.json"
+    # workspace layout may nest under user id — search
+    found = list(ide_root.rglob("npm-ci.json"))
+    assert found == []
+    assert marker.exists() is False or not marker.is_file()
+    bare = svc.install_execute("npmci", token=None, user_id=UID)
+    assert bare["status"] == "error"
+
+
+def test_npm_ci_accepted_then_fits_disk(svc, ide_root, monkeypatch):
+    monkeypatch.setenv("IDE_DISK_MB", "2048")
+    config.reload_from_env()
+    _seed_lockfile(svc, "npmok")
+    pending = svc.npm_ci("npmok", user_id=UID)
+    assert pending["status"] == "needs_hitl"
+    approved = svc.approve_install(pending["proposal_id"], user_id=UID)
+    assert approved["status"] == "ok"
+    done = svc.install_execute(
+        "npmok", token=approved["approval_token"], user_id=UID
+    )
+    assert done["status"] == "ok", done
+    assert done.get("installed") is True
+    assert done.get("node_modules_fits") is True
+    assert done.get("quota", {}).get("limit_mb") == 2048
+    assert done.get("install_egress") == ["registry.npmjs.org"]
+    assert done.get("network_runtime") == "none"
+    assert list(ide_root.rglob("npm-ci.json")), "marqueur npm ci absent"
+
+
+def test_npm_ci_rejected_when_over_disk(svc, ide_root, monkeypatch):
+    monkeypatch.setenv("IDE_DISK_MB", "1")
+    config.reload_from_env()
+    _seed_lockfile(svc, "npmbig")
+    lock = next(ide_root.rglob("package-lock.json"))
+    (lock.parent / "fat.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+    pending = svc.npm_ci("npmbig", user_id=UID)
+    approved = svc.approve_install(pending["proposal_id"], user_id=UID)
+    done = svc.install_execute(
+        "npmbig", token=approved["approval_token"], user_id=UID
+    )
+    assert done["status"] == "error"
+    assert "IDE_DISK_MB" in (done.get("error") or "")
+
+
+def test_npm_ci_allowlist_is_registry_only():
+    from ide.proxy_allowlist import is_npm_ci_url_allowed
+
+    assert is_npm_ci_url_allowed("https://registry.npmjs.org/react")
+    assert not is_npm_ci_url_allowed("https://pypi.org/simple/requests/")
+    assert not is_npm_ci_url_allowed("https://registry.npmjs.org.evil.test/x")
+    assert not is_npm_ci_url_allowed("http://127.0.0.1/registry.npmjs.org")
+
+
+def test_podman_runtime_stays_network_none():
+    from ide.backend_podman import PodmanBackend
+
+    args = PodmanBackend()._base_run_args("/tmp/ws-test", name="c1")
+    idx = args.index("--network")
+    assert args[idx + 1] == "none"
+    ci = PodmanBackend()._base_run_args("/tmp/ws-test", name="c2", network="pasta")
+    idx2 = ci.index("--network")
+    assert ci[idx2 + 1] == "pasta"
