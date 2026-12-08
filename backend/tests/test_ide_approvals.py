@@ -26,6 +26,9 @@ def ide_root(tmp_path, monkeypatch):
     monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
     monkeypatch.setenv("IDE_HITL_SCOPE", "all")
     monkeypatch.setenv("IDE_OUTPUT_MAX_BYTES", "65536")
+    # .env local a AUTH_ENABLED=1 : forcer off pour les outils hors requête HTTP.
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
     config.reload_from_env()
     approvals.set_queue_backend("memory")
     approvals.clear_approvals()
@@ -128,12 +131,17 @@ def test_other_user_gets_404(svc, ide_root):
     assert out.get("http_status") == 404
 
     from fastapi import HTTPException
+    from auth.bind_user import reset_bound_user, set_bound_user
     from api.handlers.ide import ide_approvals as handlers
 
-    with pytest.raises(HTTPException) as exc:
-        handlers.ide_approvals_accept(queued["id"], user_id="bob")
-    # 404 (IDOR) — pas 400 (user_id fourni)
-    assert exc.value.status_code == 404
+    # Identité = jeton (bob) — pas le query user_id.
+    tok = set_bound_user("bob")
+    try:
+        with pytest.raises(HTTPException) as exc:
+            handlers.ide_approvals_accept(queued["id"], user_id="alice")
+        assert exc.value.status_code == 404
+    finally:
+        reset_bound_user(tok)
 
 
 def test_csrf_cookie_only_post_403(monkeypatch, ide_root):
@@ -292,13 +300,22 @@ def test_decide_claim_is_one_shot(svc, ide_root):
     assert second["ok"] is False
 
 
-def test_handler_refuses_empty_user_id(ide_root):
+def test_handler_requires_token_identity(ide_root, monkeypatch):
+    """Sans jeton lié et auth active → 401 (query user_id ignoré)."""
     from fastapi import HTTPException
     from api.handlers.ide import ide_approvals as handlers
 
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
     with pytest.raises(HTTPException) as exc:
-        handlers.ide_approvals_list(user_id=None)
-    assert exc.value.status_code == 400
-    with pytest.raises(HTTPException) as exc2:
-        handlers.ide_approvals_list(user_id="  ")
-    assert exc2.value.status_code == 400
+        handlers.ide_approvals_list(user_id="spoof")
+    assert exc.value.status_code == 401
+
+    from auth.bind_user import reset_bound_user, set_bound_user
+
+    tok = set_bound_user("moise")
+    try:
+        out = handlers.ide_approvals_list(user_id="other")
+    finally:
+        reset_bound_user(tok)
+    assert out.get("ok") is True
+    assert out.get("user_id") == "moise"

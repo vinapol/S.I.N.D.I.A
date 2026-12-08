@@ -13,28 +13,36 @@ def _ide_guard() -> None:
         raise HTTPException(status_code=503, detail="IDE désactivé (IDE_ENABLED=0)")
 
 
-def resolve_user_id(user_id: str | None) -> str:
-    """Refuse uid vide ; préfère l'uid lié au jeton si auth active.
+def resolve_user_id(user_id: str | None = None) -> str:
+    """Identité IDE : jeton uniquement — le query ``user_id`` est ignoré.
 
-    Pas de défaut ``DEFAULT_USER_ID`` sur le query param.
+    Ultron : jamais d'uid client si auth off/erreur.
     """
+    _ = user_id  # volontairement ignoré (anti-spoof)
     try:
         import auth.bind_user as bu
         from auth.config import AUTH_ENABLED
 
-        bound = bu._BOUND_UID.get()  # noqa: SLF001
+        bound = bu.peek_bound_user()
         if bound and str(bound).strip():
             return str(bound).strip()
         if AUTH_ENABLED:
             raise HTTPException(status_code=401, detail="non authentifié")
     except HTTPException:
         raise
-    except Exception:
-        pass
-    uid = (user_id or "").strip()
-    if not uid:
-        raise HTTPException(status_code=400, detail="user_id requis")
-    return uid
+    except Exception as exc:
+        from auth.config import AUTH_ENABLED
+
+        if AUTH_ENABLED:
+            raise HTTPException(
+                status_code=401, detail="erreur d'authentification"
+            ) from exc
+        from core.identity import DEFAULT_USER_ID
+
+        return DEFAULT_USER_ID
+    from core.identity import DEFAULT_USER_ID
+
+    return DEFAULT_USER_ID
 
 
 def ide_approvals_list(

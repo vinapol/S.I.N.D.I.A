@@ -12,7 +12,10 @@ export function IdePanel() {
       return;
     }
     setError("");
-    window.open(`/ide/preview/${encodeURIComponent(safe)}/`, "_blank", "noopener");
+    // Même origine : le cookie de session part avec la navigation.
+    // La réponse CSP `sandbox` (sans allow-same-origin) isole ensuite la page.
+    const url = `/ide/preview/${encodeURIComponent(safe)}/`;
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 
   return (

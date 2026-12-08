@@ -34,6 +34,8 @@ _SENSITIVE_OPS = frozenset(
         "ide_workspace_delete",
         "ide_image_build",
         "ide_image_pull",
+        "ide_preview_build",
+        "preview_build",
         "install",
         "export_patch",
         "clone_repo",
@@ -751,6 +753,13 @@ def _execute_op(user_id: str, op: str, slug: str, args: dict[str, Any]) -> dict[
         )
     elif op in {"ide_install", "install"}:
         result = _execute_install(svc, user_id, slug, a)
+    elif op in {"ide_preview_build", "preview_build"}:
+        result = svc.build_preview(
+            slug,
+            timeout_s=a.get("timeout_s"),
+            user_id=user_id,
+            approved=True,
+        )
     else:
         return {
             "ok": False,

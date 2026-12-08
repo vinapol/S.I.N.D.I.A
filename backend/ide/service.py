@@ -427,6 +427,65 @@ class IdeService:
 
         return self._run_as_user(user_id, _do)
 
+    def build_preview(
+        self,
+        slug: str,
+        *,
+        timeout_s: float | None = None,
+        user_id: str = "",
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        """``npm run build`` — HITL + ``--network none``."""
+        from ide import preview_ops
+
+        def _do() -> dict[str, Any]:
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return preview_ops.build_preview(
+                backend,
+                slug,
+                timeout_s=timeout_s,
+                user_id=user_id,
+                approved=approved,
+            )
+
+        return self._run_as_user(user_id, _do)
+
+    def approve_preview_build(
+        self, proposal_id: str, *, user_id: str = ""
+    ) -> dict[str, Any]:
+        from ide import preview_ops
+
+        return self._run_as_user(
+            user_id,
+            lambda: preview_ops.approve_preview_build(proposal_id, user_id=user_id),
+        )
+
+    def execute_preview_build(
+        self,
+        slug: str,
+        token: str,
+        *,
+        timeout_s: float | None = None,
+        user_id: str = "",
+    ) -> dict[str, Any]:
+        from ide import preview_ops
+
+        def _do() -> dict[str, Any]:
+            backend = self.get_backend()
+            if backend is None:
+                return error_result("aucun backend IDE disponible")
+            return preview_ops.execute_approved_preview_build(
+                backend,
+                slug,
+                token,
+                timeout_s=timeout_s,
+                user_id=user_id,
+            )
+
+        return self._run_as_user(user_id, _do)
+
 
 _SERVICE: IdeService | None = None
 
@@ -447,5 +506,11 @@ def reset_ide_service_for_tests() -> None:
         pass
     try:
         install_ops.reset_install_proposals_for_tests()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from ide import preview_ops
+
+        preview_ops.reset_preview_proposals_for_tests()
     except Exception:  # noqa: BLE001
         pass
