@@ -15,7 +15,7 @@ from ide.types import error_result, make_result
 def detect_test_runner(slug: str) -> dict[str, Any]:
     """Détecte le runner de tests à partir des fichiers du workspace.
 
-    Priorité : pytest → npm test → cargo test → go test.
+    Priorité : pytest → vitest → npm test → cargo test → go test.
     """
     t0 = time.monotonic()
     try:
@@ -81,6 +81,8 @@ def run_tests(
 def _detect(slug: str, ws: Path) -> tuple[str, list[str]] | None:
     if _has_pytest(slug, ws):
         return "pytest", ["python3", "-m", "pytest", "-q"]
+    if _has_vitest(slug, ws):
+        return "vitest", ["npx", "vitest", "run"]
     if _has_npm_test(slug, ws):
         return "npm", ["npm", "test", "--"]
     if (ws / "Cargo.toml").is_file():
@@ -120,6 +122,33 @@ def _has_pytest(slug: str, ws: Path) -> bool:
         except OSError:
             pass
     return False
+
+
+def _pkg_json(slug: str, ws: Path) -> dict | None:
+    if not (ws / "package.json").is_file():
+        return None
+    text = _read_ws_text(slug, "package.json")
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _has_vitest(slug: str, ws: Path) -> bool:
+    data = _pkg_json(slug, ws)
+    if not data:
+        return False
+    for key in ("dependencies", "devDependencies"):
+        deps = data.get(key)
+        if isinstance(deps, dict) and "vitest" in deps:
+            return True
+    scripts = data.get("scripts")
+    if isinstance(scripts, dict) and "vitest" in str(scripts.get("test") or ""):
+        return True
+    return (ws / "vitest.config.ts").is_file() or (ws / "vitest.config.js").is_file()
 
 
 def _has_npm_test(slug: str, ws: Path) -> bool:

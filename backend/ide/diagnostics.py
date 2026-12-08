@@ -15,8 +15,8 @@ from ide.types import error_result, make_result
 _LINTERS: list[tuple[str, list[str], list[str]]] = [
     ("ruff", ["ruff", "check", "--output-format", "concise", "."], ["pyproject.toml", "ruff.toml", ".ruff.toml"]),
     ("pyright", ["pyright", "--outputjson"], ["pyrightconfig.json", "pyproject.toml"]),
-    ("tsc", ["npx", "--yes", "tsc", "--noEmit", "--pretty", "false"], ["tsconfig.json"]),
-    ("eslint", ["npx", "--yes", "eslint", ".", "-f", "unix"], ["package.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js"]),
+    ("tsc", ["npx", "tsc", "--noEmit", "--pretty", "false"], ["tsconfig.json"]),
+    ("eslint", ["npx", "eslint", ".", "-f", "unix"], ["package.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs"]),
     ("cargo", ["cargo", "check", "--message-format=short"], ["Cargo.toml"]),
     ("go", ["go", "vet", "./..."], ["go.mod"]),
 ]
@@ -134,6 +134,10 @@ def _tool_available(backend: ExecBackend, slug: str, name: str) -> bool:
 _PATH_LINE = re.compile(
     r"^(?P<file>[^:\n]+):(?P<line>\d+)(?::(?P<col>\d+))?:\s*(?P<msg>.+)$"
 )
+# tsc --pretty false : src/App.tsx(12,5): error TS2322: …
+_TSC_LINE = re.compile(
+    r"^(?P<file>[^(\n]+)\((?P<line>\d+),(?P<col>\d+)\):\s*(?P<msg>.+)$"
+)
 
 
 def _parse_output(
@@ -152,7 +156,7 @@ def _parse_output(
         line = line.strip()
         if not line:
             continue
-        m = _PATH_LINE.match(line)
+        m = _TSC_LINE.match(line) or _PATH_LINE.match(line)
         if m:
             items.append(
                 {
