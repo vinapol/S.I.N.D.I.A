@@ -34,8 +34,9 @@ def __getattr__(name: str):
 
 _ARTICLE_RE = re.compile(r"^(?:les?|la|l'|un|une|des|de\s+la|du|de\s+l')\s+", re.I)
 
+# Groupe 2 = article d'appartenance (capturé) ; absent → attribut à valeur unique.
 _COPULE_RE = re.compile(
-    r"(?i)^(.+?)\s+(?:est|sont)\s+(?:(?:un|une|des|de\s+la|du|de\s+l')\s+)?(.+?)\s*[.!?]?\s*$"
+    r"(?i)^(.+?)\s+(?:est|sont)\s+(?:(un|une|des|de\s+la|du|de\s+l')\s+)?(.+?)\s*[.!?]?\s*$"
 )
 
 _NEG_RE = re.compile(r"(?i)^(.+?)\s+ne\s+(\S+?)(?:\s+(.+?))?\s+pas\s*(.*)$")
@@ -79,16 +80,21 @@ def signature(content: str, user_id: str | None = None) -> dict | None:
         verbe = verb_map.get(verbe, verbe)
         if verbe == "sont":
             verbe = "est"
-        objet = m.group(4) or m.group(3) or ""
+        objet_raw = (m.group(4) or m.group(3) or "").strip()
+        # Même distinction attribut / appartenance que la copule positive.
+        if verbe == "est" and _OBJ_APRES_PAS_RE.match(objet_raw):
+            verbe = "est_un"
         return {"sujet": _norm_entity(m.group(1)),
                 "verbe": verbe,
-                "objet": _norm_objet_apres_pas(objet), "polarite": False}
+                "objet": _norm_objet_apres_pas(objet_raw), "polarite": False}
 
-    # Copule positive « X est (un) Y »
+    # Copule positive « X est Y » (attribut) / « X est un Y » (appartenance)
     m = _COPULE_RE.match(text)
     if m:
-        return {"sujet": _norm_entity(m.group(1)), "verbe": "est",
-                "objet": _norm_entity(m.group(2)), "polarite": True}
+        article = m.group(2)
+        verbe = "est_un" if article else "est"
+        return {"sujet": _norm_entity(m.group(1)), "verbe": verbe,
+                "objet": _norm_entity(m.group(3)), "polarite": True}
 
     # Verbe plein « X mange (du) Y » — lexique fermé pour éviter les faux positifs
     m = _VERBE_RE.match(text)
@@ -104,14 +110,21 @@ def signature(content: str, user_id: str | None = None) -> dict | None:
 
 
 def _conflict_between(sig_a: dict | None, sig_b: dict | None) -> bool:
-    """Rivalité : polarité opposée sur le même triplet, ou même sujet+verbe
-    copule avec un objet différent (une entité n'incarne qu'une classe)."""
+    """Rivalité : polarité opposée sur le même triplet, ou attribut « est »
+    à valeur unique avec un objet différent.
+
+    ``est_un`` (appartenance / classification) autorise plusieurs objets
+    positifs (« Paris est une ville » et « Paris est une capitale »).
+    TODO: si le graphe expose un jour des ensembles disjoints, deux
+    ``est_un`` vers des ensembles disjoints devront devenir un conflit.
+    """
     if not sig_a or not sig_b:
         return False
     if sig_a["sujet"] != sig_b["sujet"] or sig_a["verbe"] != sig_b["verbe"]:
         return False
     if sig_a["polarite"] != sig_b["polarite"]:
         return True
+    # Attribut à valeur unique seulement (« mon langage préféré est … »).
     if sig_a["verbe"] == "est" and sig_a["objet"] != sig_b["objet"]:
         return True
     return False
