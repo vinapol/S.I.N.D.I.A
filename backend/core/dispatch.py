@@ -646,6 +646,20 @@ def dispatch(
 ) -> dict:
     user_id = payload.get("user_id", DEFAULT_USER_ID)
 
+    # IDE : demande de code ciblant un workspace → coder 7b + outils ide_*.
+    if message:
+        try:
+            from ide import config as ide_config
+
+            if ide_config.IDE_ENABLED:
+                from ide.coder_loop import maybe_run_chat
+
+                ide_out = maybe_run_chat(str(user_id), message)
+                if ide_out is not None:
+                    return ide_out
+        except Exception:
+            pass
+
     # Création réelle de fichier (écrit sur disque, pas seulement un fence)
     if intent == "CREATE_FILE" and message:
         try:

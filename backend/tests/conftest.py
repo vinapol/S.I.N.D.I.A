@@ -30,6 +30,7 @@ _MARKERS = (
     "requires_neo4j: le test a besoin de Neo4j",
     "sandbox: nécessite un backend IDE réel (podman/bwrap) ; "
     "si SANDBOX_TESTS_REQUIRED=1 un skip échoue",
+    "podman: nécessite le backend Podman réel (image sindia-ide-base)",
 )
 
 
