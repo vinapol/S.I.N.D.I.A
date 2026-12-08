@@ -47,7 +47,7 @@ RUN apt-get update \
     && rm -f /tmp/node.tar.xz \
     && node --version \
     && npm --version \
-    && npm install -g "eslint@${ESLINT_VERSION}" \
+    && npm install -g --ignore-scripts "eslint@${ESLINT_VERSION}" \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.npm /root/.cache
 

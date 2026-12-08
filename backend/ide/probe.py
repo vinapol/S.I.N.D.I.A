@@ -5,9 +5,17 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
+import time
 from typing import Any
 
 from ide import config
+
+# Cache sonde (F20) — évite podman info/run à chaque approval.
+_PROBE_TTL_S = 30.0
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[str, Any] | None = None
+_PROBE_CACHE_AT = 0.0
 
 
 def _run(cmd: list[str], *, timeout: float = 15.0) -> tuple[bool, str, str]:
@@ -132,8 +140,52 @@ def probe_bwrap() -> dict[str, Any]:
     return out
 
 
-def probe_all() -> dict[str, Any]:
-    """Statut structuré ; ``selected`` = disabled si aucun backend ne passe."""
+def clear_probe_cache_for_tests() -> None:
+    """Réservé aux tests."""
+    global _PROBE_CACHE, _PROBE_CACHE_AT
+    with _PROBE_LOCK:
+        _PROBE_CACHE = None
+        _PROBE_CACHE_AT = 0.0
+
+
+def _probe_cache_key() -> str:
+    import os
+
+    prefer = (config.IDE_BACKEND or "none").strip().lower()
+    pytest_on = "1" if os.getenv("PYTEST_CURRENT_TEST") else "0"
+    return f"{prefer}|pytest={pytest_on}|img={config.IDE_IMAGE}"
+
+
+def probe_all(*, force: bool = False) -> dict[str, Any]:
+    """Statut structuré ; ``selected`` = disabled si aucun backend ne passe.
+
+    Résultat mis en cache ``_PROBE_TTL_S`` (F20) sauf ``force=True``.
+    La clé inclut IDE_BACKEND + présence pytest (évite un faux « fake » hors tests).
+    """
+    global _PROBE_CACHE, _PROBE_CACHE_AT
+    now = time.monotonic()
+    key = _probe_cache_key()
+    if not force:
+        with _PROBE_LOCK:
+            if (
+                _PROBE_CACHE is not None
+                and _PROBE_CACHE.get("_cache_key") == key
+                and (now - _PROBE_CACHE_AT) < _PROBE_TTL_S
+            ):
+                out = dict(_PROBE_CACHE)
+                out.pop("_cache_key", None)
+                return out
+
+    data = _probe_all_uncached()
+    stored = dict(data)
+    stored["_cache_key"] = key
+    with _PROBE_LOCK:
+        _PROBE_CACHE = stored
+        _PROBE_CACHE_AT = time.monotonic()
+    return data
+
+
+def _probe_all_uncached() -> dict[str, Any]:
     prefer = (config.IDE_BACKEND or "none").strip().lower()
     podman = probe_podman()
     bwrap = probe_bwrap()

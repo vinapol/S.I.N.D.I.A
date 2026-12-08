@@ -4,7 +4,8 @@ Limitations documentées (v1) :
 - Pas d'install paquet, pas de processus longs (timeout court).
 - Isolation partielle (namespaces) ; moins forte que podman.
 - Exécution host binaries visibles via bind /usr /bin (read-only).
-- Limites via prlimit + --new-session + stdin fermé.
+- Limites : cgroup v2 (memory/pids) si délégué, sinon RLIMIT_AS/CPU
+  (pas RLIMIT_NPROC user-wide). Prefère Podman pour des cgroups réels.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import resource
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from ide import config
@@ -23,17 +25,40 @@ from ide.quota import quota_snapshot
 from ide.types import error_result, make_result
 
 
+def _try_enter_cgroup() -> None:
+    """Best-effort cgroup v2 (F16) — mémoire + pids pour ce process tree.
+
+    ``RLIMIT_NPROC`` compte *tout* l'utilisateur : retiré. Prefère un sous-cgroup
+    délégué si writable ; sinon RLIMIT_AS / RLIMIT_CPU seulement.
+    """
+    mem_bytes = max(256, int(config.IDE_MEMORY_MB)) * 1024 * 1024
+    pids = max(16, int(config.IDE_PIDS))
+    base = Path("/sys/fs/cgroup")
+    if not base.is_dir():
+        return
+    # cgroup v2 unifié
+    controllers = base / "cgroup.controllers"
+    if not controllers.is_file():
+        return
+    try:
+        cg = base / "sindia-ide" / f"bwrap-{os.getpid()}"
+        cg.mkdir(parents=True, exist_ok=True)
+        (cg / "memory.max").write_text(str(mem_bytes), encoding="utf-8")
+        (cg / "pids.max").write_text(str(pids), encoding="utf-8")
+        (cg / "cgroup.procs").write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        # Pas de délégation cgroup → ignorer (Podman reste la cible cgroup réelle).
+        return
+
+
 def _preexec_limits() -> None:
-    """Applique AS / NPROC / CPU avant exec (prlimit équivalent process-local)."""
-    mem_bytes = max(64, int(config.IDE_MEMORY_MB)) * 1024 * 1024
-    nproc = max(16, int(config.IDE_PIDS))
+    """Limites process : cgroup v2 si possible, sinon AS/CPU (pas NPROC user-wide)."""
+    _try_enter_cgroup()
+    # Marge pour Node (F16) : plancher 512 MiB même si IDE_MEMORY_MB bas.
+    mem_bytes = max(512, int(config.IDE_MEMORY_MB)) * 1024 * 1024
     cpu_s = max(1, int(float(config.IDE_EXEC_TIMEOUT_S)))
     try:
         resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
-    except (ValueError, OSError):
-        pass
-    try:
-        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
     except (ValueError, OSError):
         pass
     try:

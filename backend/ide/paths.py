@@ -92,7 +92,32 @@ def ensure_workspace_dir(slug: str, user_id: str | None = None) -> Path:
         recorded = owner.read_text(encoding="utf-8").strip()
         if recorded != resolve_user_id(user_id):
             raise PathError("workspace owner mismatch")
+    # F21 : uid 1000 dans l'image IDE doit pouvoir écrire /ws
+    _chown_workspace_for_ide(path)
     return path
+
+
+def _chown_workspace_for_ide(path: Path) -> None:
+    """Attribue le workspace à uid/gid 1000 si possible (image IDE non-root)."""
+    import os
+    import stat as stmod
+
+    try:
+        os.chown(path, 1000, 1000)
+    except OSError:
+        # Sans capabilities CAP_CHOWN : best-effort chmod u+rwx pour le propriétaire.
+        try:
+            mode = path.stat().st_mode
+            path.chmod(mode | stmod.S_IRWXU)
+        except OSError:
+            return
+        return
+    for child in (path / ".home", path / ".ide_owner"):
+        if child.exists():
+            try:
+                os.chown(child, 1000, 1000)
+            except OSError:
+                pass
 
 
 def assert_workspace_owner(slug: str, user_id: str | None = None) -> Path:

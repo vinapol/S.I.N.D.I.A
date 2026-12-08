@@ -56,6 +56,13 @@ def run_tests(
     """Lance le runner détecté via ``backend.exec``."""
     t0 = time.monotonic()
     try:
+        bname = getattr(backend, "name", "") or ""
+        if bname not in {"podman", "bwrap", "fake"}:
+            return error_result(
+                "tests IDE réservés au bac à sable (podman/bwrap)",
+                duration_ms=_ms(t0),
+                code="ide_sandbox_required",
+            )
         detected = detect_test_runner(slug)
         if detected.get("status") != "ok":
             return detected

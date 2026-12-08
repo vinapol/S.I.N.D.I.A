@@ -157,6 +157,21 @@ def _wrap_untrusted(result: dict[str, Any]) -> dict[str, Any]:
                 else:
                     wrapped_list.append(item)
             out[list_key] = wrapped_list
+    # diagnostics CLI : messages / chemins non fiables (F4)
+    diags = out.get("diagnostics")
+    if isinstance(diags, list):
+        wrapped_diags = []
+        for d in diags:
+            if not isinstance(d, dict):
+                wrapped_diags.append(d)
+                continue
+            dd = dict(d)
+            for fk in ("message", "file"):
+                if isinstance(dd.get(fk), str) and dd[fk]:
+                    dd[fk] = wrap_untrusted_data(dd[fk], source="ide")
+            dd["untrusted"] = True
+            wrapped_diags.append(dd)
+        out["diagnostics"] = wrapped_diags
     return out
 
 

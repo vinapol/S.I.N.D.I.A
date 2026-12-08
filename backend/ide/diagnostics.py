@@ -25,6 +25,9 @@ _LINTERS: list[tuple[str, list[str], list[str]]] = [
 _JS_LOCAL_OR_NPX = frozenset({"tsc", "eslint"})
 
 
+_MSG_MAX = 240
+
+
 def run_diagnostics(
     backend: ExecBackend,
     slug: str,
@@ -34,6 +37,13 @@ def run_diagnostics(
     """Exécute les linters CLI présents et agrège les diagnostics."""
     t0 = time.monotonic()
     try:
+        name = getattr(backend, "name", "") or ""
+        if name not in {"podman", "bwrap", "fake"}:
+            return error_result(
+                "diagnostics IDE réservés au bac à sable (podman/bwrap)",
+                duration_ms=_ms(t0),
+                code="ide_sandbox_required",
+            )
         ws = workspace_dir(slug)
         if not ws.is_dir():
             return error_result(f"workspace absent: {slug}", duration_ms=_ms(t0))
@@ -67,6 +77,7 @@ def run_diagnostics(
                     stdout=str(result.get("stdout") or ""),
                     stderr=str(result.get("stderr") or ""),
                     exit_code=result.get("exit_code"),
+                    ws=ws,
                 )
             )
 
@@ -171,12 +182,43 @@ _TSC_LINE = re.compile(
 )
 
 
+def _relativize_path(raw: str, ws: Path | None) -> str:
+    """Chemins relatifs au workspace ; jamais d'absolu hôte (F4)."""
+    text = (raw or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    if ws is not None:
+        try:
+            abs_ws = str(ws.resolve())
+            if text.startswith(abs_ws + "/") or text == abs_ws:
+                return text[len(abs_ws) + 1 :] if text != abs_ws else "."
+        except OSError:
+            pass
+        # Préfixe conteneur /ws/
+        if text.startswith("/ws/"):
+            return text[4:]
+        if text.startswith("ws/"):
+            return text[3:]
+    # Absolu hors workspace → basename seulement
+    if text.startswith("/"):
+        return Path(text).name
+    return text.lstrip("./")
+
+
+def _truncate_msg(msg: str) -> str:
+    m = " ".join((msg or "").split())
+    if len(m) <= _MSG_MAX:
+        return m
+    return m[: _MSG_MAX - 1] + "…"
+
+
 def _parse_output(
     tool: str,
     *,
     stdout: str,
     stderr: str,
     exit_code: Any,
+    ws: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Parse grossier stdout/stderr en diagnostics structurés."""
     items: list[dict[str, Any]] = []
@@ -192,11 +234,12 @@ def _parse_output(
             items.append(
                 {
                     "tool": tool,
-                    "file": m.group("file"),
+                    "file": _relativize_path(m.group("file"), ws),
                     "line": int(m.group("line")),
                     "column": int(m.group("col") or 0),
-                    "message": m.group("msg").strip(),
+                    "message": _truncate_msg(m.group("msg")),
                     "severity": "warning" if exit_code == 0 else "error",
+                    "untrusted": True,
                 }
             )
         else:
@@ -209,8 +252,9 @@ def _parse_output(
                         "file": "",
                         "line": 0,
                         "column": 0,
-                        "message": line,
+                        "message": _truncate_msg(line),
                         "severity": "error" if "error" in low or "fail" in low else "warning",
+                        "untrusted": True,
                     }
                 )
     return items

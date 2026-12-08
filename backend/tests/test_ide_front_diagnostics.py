@@ -19,7 +19,7 @@ VITE_PKG = """{
 
 
 class _FrontBackend:
-    name = "front-stub"
+    name = "fake"  # bac à sable de test (F3)
 
     def exec(self, slug, argv, **kwargs):
         args = [str(a) for a in argv]

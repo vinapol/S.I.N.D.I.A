@@ -24,6 +24,36 @@ _FORBIDDEN = frozenset(
 
 _ALLOWED_OPS = frozenset({"init", "status", "diff", "commit", "log", "branch"})
 
+# Flags git supplémentaires autorisés (F3) — pas de hooks / textconv / ext-diff.
+_ALLOWED_FLAGS = frozenset(
+    {
+        "--porcelain=v1",
+        "--porcelain",
+        "--oneline",
+        "--stat",
+        "--name-only",
+        "--name-status",
+        "--cached",
+        "--staged",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--show-current",
+        "-n",
+        "-q",
+        "--short",
+    }
+)
+
+# Préfixe argv commun : coupe hooks et filtres externes (F3).
+_GIT_SAFE_PREFIX = [
+    "git",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "diff.external=",
+    "--no-pager",
+]
+
 
 def git_op(
     backend: ExecBackend,
@@ -41,6 +71,12 @@ def git_op(
     """
     t0 = time.monotonic()
     try:
+        if not _backend_is_sandbox(backend):
+            return error_result(
+                "git IDE réservé au bac à sable (podman/bwrap)",
+                duration_ms=_ms(t0),
+                code="ide_sandbox_required",
+            )
         name = (op or "").strip().lower()
         extra = [str(a) for a in (args or [])]
 
@@ -57,6 +93,14 @@ def git_op(
             return error_result(
                 f"opération git inconnue ou interdite: {op!r}",
                 duration_ms=_ms(t0),
+            )
+
+        bad_extra = _validate_extra(extra)
+        if bad_extra:
+            return error_result(
+                f"argument git refusé: {bad_extra!r}",
+                duration_ms=_ms(t0),
+                code="git_arg_forbidden",
             )
 
         argv = _build_argv(name, extra=extra, message=message)
@@ -85,17 +129,49 @@ def git_op(
         return error_result(str(exc), duration_ms=_ms(t0))
 
 
+def _backend_is_sandbox(backend: ExecBackend) -> bool:
+    name = getattr(backend, "name", "") or ""
+    return name in {"podman", "bwrap", "fake"}
+
+
+def _validate_extra(extra: list[str]) -> str | None:
+    """Refuse flags hors liste blanche et chemins suspects."""
+    i = 0
+    while i < len(extra):
+        a = extra[i]
+        if a.startswith("-"):
+            if a in _ALLOWED_FLAGS:
+                if a == "-n" and i + 1 < len(extra) and extra[i + 1].isdigit():
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if a.startswith("-n") and a[2:].isdigit():
+                i += 1
+                continue
+            return a
+        # chemin relatif simple
+        if a.startswith("-") or ".." in a.split("/") or a.startswith("/"):
+            return a
+        i += 1
+    return None
+
+
 def _build_argv(op: str, *, extra: list[str], message: str | None) -> list[str] | None:
+    prefix = list(_GIT_SAFE_PREFIX)
     if op == "init":
-        return ["git", "init", *extra]
+        return [*prefix, "init", *extra]
     if op == "status":
-        return ["git", "status", "--porcelain=v1", *extra] if not extra else ["git", "status", *extra]
+        if extra:
+            return [*prefix, "status", *extra]
+        return [*prefix, "status", "--porcelain=v1"]
     if op == "diff":
-        return ["git", "diff", *extra]
+        # Coupe textconv / ext-diff même si l'appelant oublie (F3 / M8)
+        flags = ["--no-ext-diff", "--no-textconv"]
+        return [*prefix, "diff", *flags, *extra]
     if op == "commit":
         msg = message if message is not None else _extract_message(extra)
         rest = [a for a in extra if a not in ("-m", msg)]
-        # Retire -m <msg> déjà dans extra si on a message=
         cleaned: list[str] = []
         skip_next = False
         for a in rest:
@@ -108,13 +184,15 @@ def _build_argv(op: str, *, extra: list[str], message: str | None) -> list[str] 
             cleaned.append(a)
         if not msg:
             return None
-        # stage all tracked+untracked lightly: git add -A then commit
-        # On laisse l'appelant gérer add ; ici commit seul.
-        return ["git", "commit", "-m", msg, *cleaned]
+        return [*prefix, "commit", "--no-verify", "-m", msg, *cleaned]
     if op == "log":
-        return ["git", "log", "--oneline", "-n", "20", *extra] if not extra else ["git", "log", *extra]
+        if extra:
+            return [*prefix, "log", *extra]
+        return [*prefix, "log", "--oneline", "-n", "20"]
     if op == "branch":
-        return ["git", "branch", *extra] if extra else ["git", "branch", "--show-current"]
+        if extra:
+            return [*prefix, "branch", *extra]
+        return [*prefix, "branch", "--show-current"]
     return None
 
 
