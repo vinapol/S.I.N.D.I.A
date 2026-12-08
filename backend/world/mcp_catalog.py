@@ -1,7 +1,7 @@
-"""Cartographie MCP → graphe d'outils + déclencheurs.
+"""Cartographie MCP → graphe d'outils.
 
-À l'ajout / probe d'un serveur : list_tools → instances graphe + triggers
-lecture seule (`mcp.<server>.<tool>`). Pas d'intent hand-codé par outil.
+À l'ajout / probe d'un serveur : list_tools → instances graphe.
+Les déclencheurs auto restent locaux (M9) — MCP via MCP_CALL / UI seulement.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from core.identity import DEFAULT_USER_ID
-from core.relations_store import add_tool_trigger, norm_symbol
+from core.relations_store import norm_symbol
 
 CATALOG_PATH = Path(
     os.getenv("MCP_CATALOG_PATH")
@@ -213,7 +213,6 @@ def index_mcp_server(
         "tools": {},
     }
     n_graph = 0
-    n_triggers = 0
     n_read = 0
 
     for row in tool_rows:
@@ -222,7 +221,6 @@ def index_mcp_server(
             continue
         desc = str(row.get("description") or "").strip()
         safe = is_read_safe(tname)
-        slug = norm_symbol(tname.replace("_", " "))
         # symbole graphe stable (sans points)
         graph_el = f"mcp_{name}_{tname}".replace(".", "_")
         try:
@@ -240,13 +238,8 @@ def index_mcp_server(
             "read_safe": safe,
             "graph_el": graph_el,
         }
-        if not safe:
-            continue
-        n_read += 1
-        for cond in _keywords(tname, desc):
-            r = add_tool_trigger(uid, cond, tool_id)
-            if r.get("ok"):
-                n_triggers += 1
+        if safe:
+            n_read += 1
 
     catalog[name] = entry
     _save_catalog(catalog)
@@ -258,7 +251,7 @@ def index_mcp_server(
         "n_tools": len(entry["tools"]),
         "n_graph": n_graph,
         "n_read_safe": n_read,
-        "n_triggers": n_triggers,
+        "n_triggers": 0,  # M9 : pas de déclencheurs MCP
         "truncated": truncated,
         "probe_error": probe_err,
     }
