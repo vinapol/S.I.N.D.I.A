@@ -22,6 +22,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Versions linters épinglées (ide.spec.json → packages.linters_pinned)
 ARG RUFF_VERSION=0.17.6
 ARG ESLINT_VERSION=10.16.0
+# Node 22 LTS — tarball officiel (pas nodejs/npm apt bookworm = Node 18).
+ARG NODE_VERSION=22.23.5
+ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -34,10 +37,16 @@ RUN apt-get update \
         python3 \
         python3-pip \
         python3-venv \
-        nodejs \
-        npm \
+        xz-utils \
         shellcheck \
     && python3 -m pip install --break-system-packages "ruff==${RUFF_VERSION}" \
+    && curl -fsSL -o /tmp/node.tar.xz \
+        "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm -f /tmp/node.tar.xz \
+    && node --version \
+    && npm --version \
     && npm install -g "eslint@${ESLINT_VERSION}" \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.npm /root/.cache
