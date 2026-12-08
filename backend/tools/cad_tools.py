@@ -88,6 +88,57 @@ def _owner_ok(meta: dict[str, Any] | None, user_id: str) -> bool:
     return owner == uid
 
 
+def claim_orphan_meshes(owner_id: str) -> dict[str, Any]:
+    """I21 — attribue au propriétaire les pièces CAD sans ``user_id``."""
+    uid = (owner_id or "").strip()
+    if not uid:
+        return {"ok": False, "error": "owner_id requis", "claimed": 0}
+    root = _meshes_dir()
+    claimed = 0
+    for meta_path in sorted(root.glob("*.json")):
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if str(data.get("user_id") or "").strip():
+            continue
+        data["user_id"] = uid
+        try:
+            meta_path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            claimed += 1
+        except OSError:
+            continue
+    # Atelier CAD (parts) — même logique.
+    try:
+        from tools import cad_atelier
+
+        parts_dir = cad_atelier._parts_dir()  # noqa: SLF001
+        for part_path in sorted(parts_dir.glob("*.json")):
+            try:
+                doc = json.loads(part_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(doc, dict) or str(doc.get("user_id") or "").strip():
+                continue
+            doc["user_id"] = uid
+            try:
+                part_path.write_text(
+                    json.dumps(doc, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                claimed += 1
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return {"ok": True, "claimed": claimed, "owner_id": uid}
+
+
 def _read_mesh_meta(root: Path, mid: str) -> dict[str, Any] | None:
     path = _contained_file(root, root / f"{mid}.json")
     if path is None or not path.is_file():

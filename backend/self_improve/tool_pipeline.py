@@ -35,7 +35,10 @@ def _ide_enabled() -> bool:
 
 
 def _testing_context() -> bool:
-    return bool(os.getenv("PYTEST_CURRENT_TEST"))
+    # I23 — drapeau injecté par conftest, pas PYTEST_CURRENT_TEST.
+    from core.testing_flags import is_testing
+
+    return is_testing()
 
 
 def scaffold_ide_workspace(

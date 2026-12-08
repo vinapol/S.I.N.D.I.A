@@ -45,10 +45,9 @@ def create_memory(
 
         ch = (channel or "").strip()
         if not ch:
-            # Fail-closed : sans canal explicite, jamais élever un claim client
-            source = resolve_fact_source(channel="user", claimed=source)
-        else:
-            source = resolve_fact_source(channel=ch, claimed=source)
+            # I17 — canal obligatoire (pas de défaut « user » falsifiable).
+            return {"ok": False, "error": "channel_required"}
+        source = resolve_fact_source(channel=ch, claimed=source)
     except Exception:
         from memory.trust import is_external_source, neutralize_authority_markers
 

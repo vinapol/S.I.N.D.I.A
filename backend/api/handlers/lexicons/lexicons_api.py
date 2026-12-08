@@ -16,7 +16,8 @@ class CandidateBody(BaseModel):
     grp: str = Field(..., min_length=1, max_length=64)
     value: str = Field(..., min_length=1, max_length=160)
     op: str = Field(default="add", pattern="^(add|remove)$")
-    trigger: dict[str, Any] | None = None
+    # Note libre bornée uniquement — le ``trigger`` d'audit est fixé serveur (I7).
+    note: str | None = Field(default=None, max_length=200)
 
 
 class DecideBody(BaseModel):
@@ -72,12 +73,14 @@ def candidate_create(name: str, body: CandidateBody, request: Request):
     uid = _uid(request)
     if name not in LEXICON_NAMES:
         return {"ok": False, "error": "lexique_inconnu"}
-    trig = body.trigger if isinstance(body.trigger, dict) else {
+    # I7 — provenance d'audit fixée côté serveur (pas de trigger client).
+    trig: dict[str, Any] = {
         "kind": "user_message",
         "via": "api",
     }
-    if "kind" not in trig:
-        trig = {**trig, "kind": "user_message"}
+    note = (body.note or "").strip()
+    if note:
+        trig["note"] = note[:200]
     return create_candidate(
         uid,
         lexicon=name,

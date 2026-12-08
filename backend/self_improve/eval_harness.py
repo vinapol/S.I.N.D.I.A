@@ -184,7 +184,10 @@ def _fake_score_case(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def _testing_context() -> bool:
-    return bool(os.getenv("PYTEST_CURRENT_TEST"))
+    # I23 — drapeau injecté par conftest, pas PYTEST_CURRENT_TEST.
+    from core.testing_flags import is_testing
+
+    return is_testing()
 
 
 def run_eval(

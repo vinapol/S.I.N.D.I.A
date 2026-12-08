@@ -84,6 +84,45 @@ _STOP = frozenset(
         "tes",
     }
 )
+# I12 — vocabulaire courant : ne pas proposer comme destination irréaliste.
+_COMMON_VOCAB = frozenset(
+    {
+        "trier",
+        "archiver",
+        "ranger",
+        "classer",
+        "envoyer",
+        "ouvrir",
+        "fermer",
+        "lire",
+        "ecrire",
+        "écrire",
+        "copier",
+        "coller",
+        "chercher",
+        "trouver",
+        "creer",
+        "créer",
+        "supprimer",
+        "modifier",
+        "reunion",
+        "réunion",
+        "mail",
+        "email",
+        "fichier",
+        "dossier",
+        "projet",
+        "tache",
+        "tâche",
+        "demain",
+        "aujourd",
+        "voyage",
+        "aller",
+        "venir",
+        "partir",
+        "arriver",
+    }
+)
 # Alias naturels → métrique connue (grp = métrique cible).
 _METRIC_HINTS: dict[str, str] = {
     "memoire": "ram_pct",
@@ -160,7 +199,11 @@ def extract_blocking_terms(goal: str, user_id: str | None = None) -> list[dict[s
 
 
 def _extract_goal_candidates(goal: str) -> list[str]:
-    """Mots significatifs du but (refus HITL irréaliste)."""
+    """Mots significatifs du but (refus HITL irréaliste).
+
+    I12 — exclut le vocabulaire courant (trier, archiver, …) pour ne
+    proposer que des termes hors usage quotidien (astres, etc.).
+    """
     raw = sans_accents(goal or "").casefold()
     tokens = re.findall(r"[a-zà-öø-ÿ0-9][a-zà-öø-ÿ0-9'-]{1,38}", raw, flags=re.I)
     out: list[str] = []
@@ -168,7 +211,7 @@ def _extract_goal_candidates(goal: str) -> list[str]:
         t = t.strip("-'")
         if len(t) < 3:
             continue
-        if t in _STOP:
+        if t in _STOP or t in _COMMON_VOCAB:
             continue
         if t not in out:
             out.append(t)

@@ -122,9 +122,14 @@ def validate_candidate(user_id: str, candidate_id: str) -> dict[str, Any]:
         from self_improve.config import owner_user_id
 
         owner = owner_user_id()
+        is_owner = uid == owner
+        # I16 — marque « validé par propriétaire » uniquement si c'est lui.
+        if not is_owner:
+            return {"ok": False, "error": "owner_only"}
         case = dict(row.get("case") or {})
         case["id"] = cid
-        case["validated_by_owner"] = uid == owner
+        case["validated_by_owner"] = True
+        case["validated_by_moise"] = True
         case["validated_at"] = _now().isoformat()
         case["validated_by"] = uid
 

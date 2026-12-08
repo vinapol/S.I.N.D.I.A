@@ -560,39 +560,49 @@ def _touch_user_lru(user_id: str) -> None:
 
 
 def get_lexicon(name: str, user_id: str | None = None) -> Lexicon:
-    """Vue effective : base commune ∪ surcouche active de ``user_id``."""
+    """Vue effective : base commune ∪ surcouche active de ``user_id``.
+
+    I9 — version utilisateur lue avant le cache ; erreur overlay remontée
+    (pas de repli silencieux qui diverge de l'audit / base).
+    """
     if name not in LEXICON_NAMES:
         raise LexiconValidationError(f"lexique inconnu: {name}")
     key = (user_id, name)
     now = time.monotonic()
-    hit = _cache.get(key)
-    if hit is not None:
-        ts, lex = hit
-        if now - ts <= LEXICON_CACHE_TTL_S:
-            if user_id:
-                _touch_user_lru(user_id)
-            return lex
 
     common = _load_common(name)
     if not user_id:
+        hit = _cache.get(key)
+        if hit is not None:
+            ts, lex = hit
+            if now - ts <= LEXICON_CACHE_TTL_S:
+                return lex
         _cache[key] = (now, common)
         return common
 
+    # Version partagée avant cache — invalide dès un rollback / accept.
+    from core.lexicon_entries import active_overlay
+
     try:
-        from core.lexicon_entries import active_overlay
-
         adds, removes, uver = active_overlay(user_id, name)
-        lex = merge_overlay(common, adds, removes, user_version=uver)
     except Exception as exc:
-        global _overlay_warned
-        if not _overlay_warned:
-            _overlay_warned = True
-            log.warning(
-                "surcouche lexique indisponible (%s) — base commune seule",
-                type(exc).__name__,
-            )
-        lex = common
+        log.error(
+            "surcouche lexique indisponible (%s) — pas de repli",
+            type(exc).__name__,
+        )
+        raise
 
+    hit = _cache.get(key)
+    if hit is not None:
+        ts, lex = hit
+        if (
+            now - ts <= LEXICON_CACHE_TTL_S
+            and int(getattr(lex, "user_version", -1) or 0) == int(uver or 0)
+        ):
+            _touch_user_lru(user_id)
+            return lex
+
+    lex = merge_overlay(common, adds, removes, user_version=uver)
     _touch_user_lru(user_id)
     _cache[key] = (now, lex)
     return lex

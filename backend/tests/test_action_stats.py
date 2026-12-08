@@ -215,7 +215,8 @@ def test_postgres_upsert_sql(monkeypatch):
     sql, params = calls[-1]
     assert "ON CONFLICT (user_id, action, effect_key)" in sql
     assert params[:3] == (UID, "creer_note", "")
-    assert len(params) == 3 + len(st.COUNTERS) + 1
+    # user_id, action, effect_key + counters + last_at + last_decided_at (I19)
+    assert len(params) == 3 + len(st.COUNTERS) + 2
 
 
 def test_hitl_loop_feeds_stats_and_popup(monkeypatch):

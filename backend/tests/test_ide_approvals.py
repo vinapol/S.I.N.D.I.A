@@ -26,6 +26,10 @@ def ide_root(tmp_path, monkeypatch):
     monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
     monkeypatch.setenv("IDE_HITL_SCOPE", "all")
     monkeypatch.setenv("IDE_OUTPUT_MAX_BYTES", "65536")
+    # HITL unitaire : pas d'auth jeton (sinon « identité absente » si .env AUTH=1).
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setenv("IDE_APPROVAL_HMAC_SECRET", "test-ide-approval-hmac")
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
     config.reload_from_env()
     approvals.set_queue_backend("memory")
     approvals.clear_approvals()

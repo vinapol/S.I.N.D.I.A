@@ -107,9 +107,12 @@ INTENTS = frozenset(
 )
 
 # Intents réservés au fast_path / UI — jamais acceptés depuis le JSON LLM (H2).
+# I8 — LEXICON_* : reparse du message brut si le LLM les invente.
 LLM_BLOCKED_INTENTS = frozenset(
     {
         "CONFIRM_MAIL",
+        "LEXICON_EDIT",
+        "LEXICON_DECIDE",
     }
 )
 

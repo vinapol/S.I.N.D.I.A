@@ -112,12 +112,17 @@ def content_hash_of(
     payload: dict[str, Any] | None,
     *,
     summary: str = "",
+    title: str = "",
 ) -> str:
-    """Hash du payload complet + summary (pas seulement le sous-objet proposal)."""
+    """Hash du contenu affiché (I15) : payload + titre + résumé."""
+    body = payload or {}
+    title_s = (title or body.get("title") or "")[:500]
+    summary_s = (summary or body.get("summary") or "")[:500]
     return proposal_hash(
         {
-            "payload": payload or {},
-            "summary": summary or "",
+            "payload": body,
+            "title": title_s,
+            "summary": summary_s,
         }
     )
 
@@ -138,8 +143,11 @@ def persist_proposal(
         return {"ok": False, "error": "user_id_required"}
 
     body = dict(payload or {})
-    summary_s = (summary or body.get("summary") or body.get("title") or "")[:500]
-    ch = content_hash_of(body, summary=summary_s)
+    summary_s = (summary or body.get("summary") or "")[:500]
+    title_s = str(body.get("title") or "")[:500]
+    if not summary_s and title_s:
+        summary_s = title_s
+    ch = content_hash_of(body, summary=summary_s, title=title_s)
     pid = str(uuid.uuid4())
     now = _now()
     row = {

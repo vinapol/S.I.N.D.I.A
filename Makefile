@@ -13,11 +13,15 @@
 # - Restart policy reco : backend-watch en session longue / nuit / L2.
 # - watchfiles requis pour que --reload-exclude soit effectif (sinon StatReload).
 
-# Moteur conteneurs : docker en priorité ; podman seulement si docker absent
-# ou via surcharge explicite (ENGINE=podman / COMPOSE="podman compose").
-# Pas de migration de volumes : la stack de données reste sur Docker.
-ENGINE  ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
-COMPOSE ?= $(ENGINE) compose
+# Moteur conteneurs (I22) : noms préfixés SINDIA_* pour ne pas hériter
+# d'un ENGINE/COMPOSE générique posé pour un autre outil.
+# docker en priorité ; podman seulement si docker absent ou via surcharge
+# explicite (SINDIA_ENGINE=podman / SINDIA_COMPOSE="podman compose").
+SINDIA_ENGINE  ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
+SINDIA_COMPOSE ?= $(SINDIA_ENGINE) compose
+# Alias internes (cibles Makefile) — ne pas exporter ENGINE générique.
+ENGINE  := $(SINDIA_ENGINE)
+COMPOSE := $(SINDIA_COMPOSE)
 BACKEND  := backend
 FRONTEND := frontend
 MOBILE   := mobile
@@ -228,7 +232,9 @@ env-diff: ## Clés de .env.example absentes de .env (noms seuls, jamais les vale
 	@./scripts/env-diff.sh
 
 reset-db: ## ATTENTION : efface UNIQUEMENT le volume Postgres (ré-applique schema.sql)
-	@echo "Suppression du volume Postgres SINDIA…"
+	@case "$(ENGINE)" in docker|podman) ;; *) \
+		echo "refuse: SINDIA_ENGINE=$(ENGINE) (attendu docker|podman)" >&2; exit 1;; esac
+	@echo "Moteur: $(ENGINE) — suppression du volume Postgres SINDIA…"
 	$(COMPOSE) stop postgres
 	$(COMPOSE) rm -f postgres
 	@$(ENGINE) volume ls -q | grep -E 'sindia.*postgres' | xargs -r $(ENGINE) volume rm

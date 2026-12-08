@@ -113,7 +113,9 @@ def test_create_memory_defaults_source_and_confiance(fake_conn, monkeypatch):
         lambda *a, **k: {"ok": True, "links": 0, "written": True},
     )
     monkeypatch.setattr(create_memory_mod, "propose_candidates", lambda *a, **k: [])
-    rep = create_memory_mod.create_memory(content="test", tags=[], user_id="moise")
+    rep = create_memory_mod.create_memory(
+        content="test", tags=[], user_id="moise", channel="user"
+    )
     assert rep["ok"] is True
     insert = next(
         (q for q in fake_conn.queries if "INSERT INTO facts" in q[0]),
@@ -122,17 +124,21 @@ def test_create_memory_defaults_source_and_confiance(fake_conn, monkeypatch):
     assert insert is not None
     sql, params = insert
     assert "COALESCE(%s, CURRENT_TIMESTAMP)" in sql
-    assert params[3] == "user"      # source par défaut
+    assert params[3] == "user"      # source via channel=user
     assert params[4] == 1.0         # confiance par défaut
     assert params[5] is None        # valid_from → now par SQL
     assert fake_conn.committed is True
 
 
 def test_create_memory_rejects_confiance_out_of_bounds(fake_conn):
-    rep = create_memory_mod.create_memory(content="x", tags=[], user_id="m", confiance=1.5)
+    rep = create_memory_mod.create_memory(
+        content="x", tags=[], user_id="m", confiance=1.5, channel="user"
+    )
     assert rep["ok"] is False
     assert fake_conn.queries == []
-    rep = create_memory_mod.create_memory(content="x", tags=[], user_id="m", confiance=-0.1)
+    rep = create_memory_mod.create_memory(
+        content="x", tags=[], user_id="m", confiance=-0.1, channel="user"
+    )
     assert rep["ok"] is False
 
 

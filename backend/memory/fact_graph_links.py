@@ -244,6 +244,10 @@ def commit_graph_for_fact(
     written: list[dict[str, Any]] = []
     links = 0
 
+    # I4 — symboles 1 lettre seulement pour saisie user directe ; sinon min_len=2.
+    _src = (source or "").strip().casefold()
+    _min_len = 1 if _src == "user" else 2
+
     for cand in extract_candidates(content):
         try:
             from world.graph_feed import is_ast_noise_candidate
@@ -253,7 +257,7 @@ def commit_graph_for_fact(
                 cand.get("gauche") or "",
                 cand.get("rel") or "",
                 cand.get("droite") or "",
-                min_len=1,
+                min_len=_min_len,
             ):
                 continue
         except Exception:

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,9 @@ from world.mcp_catalog import (
     mcp_tool_id,
     parse_mcp_tool_id,
 )
+
+# Verrou commun rebuild index JSON ↔ boot (I5) — RLock : boot → build → write.
+_INDEX_LOCK = threading.RLock()
 
 INDEX_PATH = Path(
     os.getenv("TOOL_INDEX_PATH")
@@ -164,30 +169,51 @@ def build_tool_index(user_id: str | None = None) -> dict[str, Any]:
         "tools": tools,
     }
     try:
-        INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
-        INDEX_PATH.write_text(
-            json.dumps(
-                {k: v for k, v in payload.items() if k != "tools"}
-                | {
-                    "tools": [
-                        {
-                            "id": t["id"],
-                            "kind": t["kind"],
-                            "read_safe": t["read_safe"],
-                            "server": t.get("server"),
-                        }
-                        for t in tools
-                    ]
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
+        _atomic_write_index(
+            {
+                k: v
+                for k, v in payload.items()
+                if k != "tools"
+            }
+            | {
+                "tools": [
+                    {
+                        "id": t["id"],
+                        "kind": t["kind"],
+                        "read_safe": t["read_safe"],
+                        "server": t.get("server"),
+                    }
+                    for t in tools
+                ]
+            }
         )
     except Exception:
         pass
     return payload
+
+
+def _atomic_write_index(data: dict[str, Any]) -> None:
+    """Écriture temporaire puis ``os.replace`` (I5 — pas de JSON tronqué)."""
+    INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    blob = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    with _INDEX_LOCK:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".tool_index.",
+            suffix=".json.tmp",
+            dir=str(INDEX_PATH.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(blob)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, INDEX_PATH)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def get_indexed_tool(tool_id: str, user_id: str | None = None) -> dict[str, Any] | None:
@@ -318,12 +344,16 @@ def boot_tool_index(user_id: str | None = None) -> dict[str, Any]:
     if not TOOL_INDEX_BOOT and not MCP_INDEX_BOOT:
         return {"ok": True, "skipped": True, "reason": "TOOL_INDEX_BOOT=0"}
     uid = _uid(user_id)
-    mcp_out: dict[str, Any] = {"ok": True, "skipped": True}
-    if MCP_INDEX_BOOT:
-        try:
-            mcp_out = index_configured_mcp_servers(uid)
-        except Exception as exc:
-            mcp_out = {"ok": False, "error": str(exc)}
+    # Même verrou que l'écriture JSON (I5) — pas de rebuild concurrent.
+    with _INDEX_LOCK:
+        mcp_out: dict[str, Any] = {"ok": True, "skipped": True}
+        if MCP_INDEX_BOOT:
+            try:
+                # index_configured_mcp_servers utilise MERGE côté Neo4j
+                # (assert_instance / assert_pair) — pas de doublons de nœuds.
+                mcp_out = index_configured_mcp_servers(uid)
+            except Exception as exc:
+                mcp_out = {"ok": False, "error": str(exc)}
     idx = build_tool_index(uid) if TOOL_INDEX_BOOT else {"ok": True, "skipped": True}
     return {
         "ok": bool(mcp_out.get("ok")) and bool(idx.get("ok")),

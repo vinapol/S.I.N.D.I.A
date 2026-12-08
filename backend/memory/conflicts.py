@@ -34,10 +34,12 @@ def __getattr__(name: str):
 
 _ARTICLE_RE = re.compile(r"^(?:les?|la|l'|un|une|des|de\s+la|du|de\s+l')\s+", re.I)
 
-# Articles d'appartenance — même liste pour copule positive et négation
-# (évite « est la capitale » → est vs « n'est pas la capitale » → est_un).
-_MEMBERSHIP_ARTICLE = r"(?:un|une|des|les?|la|l'|de\s+la|du|de\s+l')"
+# Articles d'appartenance (indéfinis seulement). « le/la/les » restent
+# attributs à valeur unique (I3) — « mon langage est le python » vs « le rust ».
+_MEMBERSHIP_ARTICLE = r"(?:un|une|des)"
 _MEMBERSHIP_ARTICLE_RE = re.compile(rf"^{_MEMBERSHIP_ARTICLE}\s+", re.I)
+# Articles à retirer de l'objet (appartenance + définis + partitifs).
+_OBJ_ARTICLE = r"(?:un|une|des|les?|la|l'|de\s+la|du|de\s+l')"
 
 # Groupe 2 = article d'appartenance (capturé) ; absent → attribut à valeur unique.
 _COPULE_RE = re.compile(
@@ -48,7 +50,7 @@ _NEG_RE = re.compile(r"(?i)^(.+?)\s+ne\s+(\S+?)(?:\s+(.+?))?\s+pas\s*(.*)$")
 
 # Strip objet après « pas » : articles + « de » partitif (mange pas de …).
 _OBJ_APRES_PAS_RE = re.compile(
-    rf"^(?:{_MEMBERSHIP_ARTICLE}|de)\s+", re.I
+    rf"^(?:{_OBJ_ARTICLE}|de)\s+", re.I
 )
 
 
@@ -57,7 +59,13 @@ def _norm_objet_apres_pas(s: str) -> str:
 
 
 def _is_user_source(source: str | None) -> bool:
-    return (source or "user").strip().casefold() == "user"
+    """True seulement pour une source explicite ``user`` (I2 : absente = externe)."""
+    if source is None:
+        return False
+    text = str(source).strip()
+    if not text:
+        return False
+    return text.casefold() == "user"
 _VERBE_RE = re.compile(
     r"(?i)^(.+?)\s+(\S+?)\s+(?:(?:de\s+la|du|des|de|un|une|le|la|l')\s+)?(.+?)\s*[.!?]?\s*$"
 )
@@ -476,7 +484,9 @@ def resolve_conflict(user_id: str, content: str, mode: str | None = None) -> dic
             }
         from memory.create_memory import create_memory  # import tardif (cycle)
 
-        res = create_memory(corrige, tags=["correction"], user_id=user_id)
+        res = create_memory(
+            corrige, tags=["correction"], user_id=user_id, channel="chat"
+        )
         if res.get("ok"):
             return {"ok": True, "enregistre": corrige, "data": res.get("data")}
         return res

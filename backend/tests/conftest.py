@@ -36,6 +36,13 @@ _MARKERS = (
 def pytest_configure(config: pytest.Config) -> None:
     for line in _MARKERS:
         config.addinivalue_line("markers", line)
+    # I23 — drapeau process-local (pas PYTEST_CURRENT_TEST / env).
+    try:
+        from core.testing_flags import set_testing
+
+        set_testing(True)
+    except Exception:
+        pass
 
 
 def _load_env() -> None:

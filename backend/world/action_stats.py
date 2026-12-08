@@ -66,9 +66,14 @@ _ENSURE_SQL = (
         k_rejected DOUBLE PRECISION NOT NULL DEFAULT 0,
         sum_surprise DOUBLE PRECISION NOT NULL DEFAULT 0,
         last_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+        last_decided_at DOUBLE PRECISION NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, action, effect_key)
     )
+    """,
+    """
+    ALTER TABLE monde_action_stats
+    ADD COLUMN IF NOT EXISTS last_decided_at DOUBLE PRECISION NOT NULL DEFAULT 0
     """,
 )
 
@@ -103,11 +108,13 @@ def decay_factor(last_at: float, now: float, half_life_s: float = HALF_LIFE_S) -
 def decayed(row: dict[str, float] | None, now: float) -> dict[str, float]:
     base = {c: 0.0 for c in COUNTERS}
     base["last_at"] = 0.0
+    base["last_decided_at"] = 0.0
     if not row:
         return base
     f = decay_factor(float(row.get("last_at") or 0.0), now)
     out = {c: float(row.get(c) or 0.0) * f for c in COUNTERS}
     out["last_at"] = float(row.get("last_at") or 0.0)
+    out["last_decided_at"] = float(row.get("last_decided_at") or 0.0)
     return out
 
 
@@ -214,7 +221,9 @@ def _load(user_id: str, action: str) -> tuple[dict[str, dict[str, float]], str]:
         if conn is not None:
             try:
                 rows = conn.execute(
-                    "SELECT effect_key, " + ", ".join(COUNTERS) + ", last_at "
+                    "SELECT effect_key, "
+                    + ", ".join(COUNTERS)
+                    + ", last_at, last_decided_at "
                     "FROM monde_action_stats WHERE user_id = %s AND action = %s",
                     (uid, action),
                 ).fetchall()
@@ -244,17 +253,28 @@ def _save(user_id: str, action: str, rows: dict[str, dict[str, float]]) -> str:
         if conn is not None:
             try:
                 cols = ", ".join(COUNTERS)
-                marks = ", ".join(["%s"] * (len(COUNTERS) + 4))
-                updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in (*COUNTERS, "last_at"))
+                marks = ", ".join(["%s"] * (len(COUNTERS) + 5))
+                updates = ", ".join(
+                    f"{c} = EXCLUDED.{c}"
+                    for c in (*COUNTERS, "last_at", "last_decided_at")
+                )
                 sql = (
-                    f"INSERT INTO monde_action_stats (user_id, action, effect_key, {cols}, last_at) "
+                    f"INSERT INTO monde_action_stats "
+                    f"(user_id, action, effect_key, {cols}, last_at, last_decided_at) "
                     f"VALUES ({marks}) ON CONFLICT (user_id, action, effect_key) "
                     f"DO UPDATE SET {updates}, updated_at = CURRENT_TIMESTAMP"
                 )
                 for key, row in rows.items():
                     conn.execute(
                         sql,
-                        (uid, action, key, *[float(row.get(c) or 0.0) for c in COUNTERS], float(row["last_at"])),
+                        (
+                            uid,
+                            action,
+                            key,
+                            *[float(row.get(c) or 0.0) for c in COUNTERS],
+                            float(row.get("last_at") or 0.0),
+                            float(row.get("last_decided_at") or 0.0),
+                        ),
                     )
                 conn.commit()
                 return "postgres"
@@ -295,14 +315,26 @@ def clear_stats(user_id: str) -> None:
         conn.close()
 
 
-def _bump(user_id: str, action: str, increments: dict[str, dict[str, float]], now: float) -> str:
+def _bump(
+    user_id: str,
+    action: str,
+    increments: dict[str, dict[str, float]],
+    now: float,
+    *,
+    decided: bool = False,
+) -> str:
     rows, _ = _load(user_id, action)
     changed: dict[str, dict[str, float]] = {}
     for key, inc in increments.items():
-        row = decayed(rows.get(key), now)
+        prev = rows.get(key) or {}
+        row = decayed(prev, now)
+        # Préserver l'horodatage de décision (I19) hors decay des compteurs.
+        row["last_decided_at"] = float(prev.get("last_decided_at") or 0.0)
         for counter, value in inc.items():
             row[counter] = row.get(counter, 0.0) + float(value)
         row["last_at"] = now
+        if decided:
+            row["last_decided_at"] = now
         changed[key] = row
     return _save(user_id, action, changed)
 
@@ -359,7 +391,10 @@ def record_decision(
 ) -> dict[str, Any]:
     """Approuver / Refuser dans le popup : préférence seulement."""
     inc = {"": {"n_decided": 1.0, "k_rejected": 0.0 if accepted else 1.0}}
-    return {"ok": True, "store": _bump(user_id, action, inc, now_ts(now))}
+    return {
+        "ok": True,
+        "store": _bump(user_id, action, inc, now_ts(now), decided=True),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -440,7 +475,11 @@ def planning_priority(
     rows, _ = _load(user_id, action)
     raw = rows.get("") or {}
     half = planning_decay_half_life_s()
-    f = decay_factor(float(raw.get("last_at") or 0.0), t, half)
+    # I19 — demi-vie des refus depuis last_decided_at (pas last_at des exécutions).
+    decided_ts = float(raw.get("last_decided_at") or 0.0) or float(
+        raw.get("last_at") or 0.0
+    )
+    f = decay_factor(decided_ts, t, half)
     n_dec = float(raw.get("n_decided") or 0.0) * f
     k_rej = float(raw.get("k_rejected") or 0.0) * f
     accepted = max(0.0, n_dec - k_rej)

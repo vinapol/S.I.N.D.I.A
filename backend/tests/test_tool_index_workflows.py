@@ -68,7 +68,8 @@ def test_lifespan_non_bloquant(monkeypatch):
         }
 
     monkeypatch.setattr(ti, "boot_tool_index", slow_boot)
-    ti.set_boot_state("ready")
+    # I6 — état initial via monkeypatch, pas mutation globale persistante.
+    monkeypatch.setattr(ti, "_BOOT_STATE", "ready")
 
     from app.factory import create_app
 
@@ -89,6 +90,10 @@ def test_lifespan_non_bloquant(monkeypatch):
             time.sleep(0.05)
         assert state == "ready"
         assert client.get("/health").json()["tool_index"] == "ready"
+    # Attendre la fin du thread daemon de boot (I6).
+    for th in __import__("threading").enumerate():
+        if th.name == "sindia-tool-index-boot" and th.is_alive():
+            th.join(timeout=8)
 
 
 def test_boot_erreur_isolee(monkeypatch, capsys):
@@ -103,7 +108,7 @@ def test_boot_erreur_isolee(monkeypatch, capsys):
         raise RuntimeError("boot index simulé en échec")
 
     monkeypatch.setattr(ti, "boot_tool_index", boom)
-    ti.set_boot_state("ready")
+    monkeypatch.setattr(ti, "_BOOT_STATE", "ready")
 
     from app.factory import create_app
 
@@ -120,6 +125,9 @@ def test_boot_erreur_isolee(monkeypatch, capsys):
                 break
             time.sleep(0.05)
         assert state == "error"
+    for th in __import__("threading").enumerate():
+        if th.name == "sindia-tool-index-boot" and th.is_alive():
+            th.join(timeout=3)
         assert client.get("/health").json()["tool_index"] == "error"
 
     captured = capsys.readouterr()
