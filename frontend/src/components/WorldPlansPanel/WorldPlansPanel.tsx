@@ -33,13 +33,17 @@ export function WorldPlansPanel({ onOpenPanel }: Props) {
     return () => clearInterval(t);
   }, []);
 
-  async function onDecide(id: string, accept: boolean) {
+  async function onDecide(id: string, accept: boolean, reason?: string) {
     setBusy(true);
     setLastResult("");
     try {
-      const res = await decideWorldPlan(id, accept);
+      const res = await decideWorldPlan(id, accept, undefined, reason);
       if (!accept) {
-        setLastResult("Plan rejeté.");
+        setLastResult(
+          reason === "irréaliste"
+            ? "Plan rejeté comme irréaliste (candidate lexique si créée)."
+            : "Plan rejeté.",
+        );
       } else if (!res.ok) {
         setError(res.error || res.hint || "exécution partielle / échouée");
         setLastResult(res.hint || res.error || "");
@@ -101,6 +105,15 @@ export function WorldPlansPanel({ onOpenPanel }: Props) {
                   onClick={() => void onDecide(p.id, false)}
                 >
                   Rejeter
+                </button>
+                <button
+                  type="button"
+                  className="wp-btn"
+                  disabled={busy}
+                  title="Refuse comme irréaliste → candidate lexique HITL"
+                  onClick={() => void onDecide(p.id, false, "irréaliste")}
+                >
+                  Irréaliste
                 </button>
               </div>
             </li>

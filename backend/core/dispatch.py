@@ -678,6 +678,25 @@ def dispatch(
         except Exception:
             pass
 
+    # L3 — contestation faisabilité (« si, c'est faisable »)
+    if message:
+        try:
+            from core.lexicon_hitl import is_feasibility_contest, on_feasibility_contest
+
+            if is_feasibility_contest(message):
+                hitl = on_feasibility_contest(str(user_id), message)
+                return {
+                    "ok": bool(hitl.get("ok")),
+                    "reply": hitl.get("reply")
+                    or hitl.get("error")
+                    or "contestation enregistrée",
+                    "lexicon_hitl": hitl,
+                    "deterministic": True,
+                    **({} if hitl.get("ok") else {"error": hitl.get("error")}),
+                }
+        except Exception:
+            pass
+
     # Snippets N2 : plus injectés dans le chat (panneaux « Créer le fichier »
     # trompeurs). Ils restent dans le panneau Exploration.
 
@@ -696,6 +715,23 @@ def dispatch(
                 "text": payload.get("text") or message,
                 "user_id": user_id,
             }
+
+    # L3 — question verbe non routée + règle utilisateur → candidate hitl
+    if intent in {"CHITCHAT", "RECALL"} and message:
+        try:
+            from core.lexicon_hitl import on_unrouted_verb_question
+
+            verb_hitl = on_unrouted_verb_question(str(user_id), message)
+            if verb_hitl.get("ok") and (verb_hitl.get("entry") or verb_hitl.get("duplicate")):
+                return {
+                    "ok": True,
+                    "reply": verb_hitl.get("reply")
+                    or "Candidate lexique créée (verbe manquant).",
+                    "lexicon_hitl": verb_hitl,
+                    "deterministic": True,
+                }
+        except Exception:
+            pass
 
     # Errance ciblée : « explore le sujet X »
     if intent == "EXPLORE_SUJETS":
