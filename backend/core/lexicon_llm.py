@@ -160,6 +160,20 @@ def suggest_for_lexicon(
         def caller(messages, **kwargs):  # type: ignore[no-redef]
             return ollama_chat(messages, role="chitchat", temperature=0.2)
 
+    # Budget persistant atomique (anti restart / multi-worker) + compteur RAM.
+    try:
+        from self_improve.audit import consume_budget
+
+        reserved = consume_budget(llm_tokens=1.0)
+        if not reserved.get("ok"):
+            return {
+                "ok": False,
+                "error": reserved.get("error") or "budget_exceeded",
+                "detail": reserved,
+            }
+    except Exception:
+        pass
+
     _bump_call(uid, lexicon)
     try:
         raw = caller(

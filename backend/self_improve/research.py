@@ -15,7 +15,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from self_improve.audit import append_audit, check_budget, consume_budget
+from self_improve.audit import append_audit, consume_budget
 from self_improve.config import (
     is_enabled,
     max_pages_per_weakness,
@@ -225,9 +225,10 @@ def research_weakness(
     n_q = len(queries)
     n_pages_cap = max_pages_per_weakness()
 
-    gate = check_budget(web_queries=n_q)
-    if not gate.get("ok"):
-        return gate
+    # Réserve atomique AVANT toute requête web (anti double-spend).
+    consumed = consume_budget(web_queries=n_q)
+    if not consumed.get("ok"):
+        return consumed
 
     append_audit(
         "hypothesis",
@@ -265,10 +266,6 @@ def research_weakness(
         raise RuntimeError("high_trust_fact forbidden in self-research")
     if any(h.get("trust") != "low" for h in wrapped):
         raise RuntimeError("research sources must be trust=low")
-
-    consumed = consume_budget(web_queries=n_q)
-    if not consumed.get("ok"):
-        return consumed
 
     try:
         candidate = _extract_candidate_lib(wrapped)

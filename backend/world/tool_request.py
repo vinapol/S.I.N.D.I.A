@@ -116,13 +116,33 @@ def _row_to_dict(r: Any) -> dict[str, Any]:
     return out
 
 
+# Clés contextuelles autorisées dans PENDING.md (pas d'evidence / secrets).
+_ALLOWED_CTX_KEYS = frozenset(
+    {"source", "gap_kind", "lexicon", "grp", "value", "trigger_kind"}
+)
+
+
+def _sanitize_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    """Retire preuves web, dumps bruts et champs hors allowlist."""
+    out: dict[str, Any] = {}
+    for key, val in (context or {}).items():
+        if key not in _ALLOWED_CTX_KEYS:
+            continue
+        if isinstance(val, str):
+            cleaned = val.strip()[:200]
+            if cleaned:
+                out[key] = cleaned
+        elif isinstance(val, (int, float, bool)):
+            out[key] = val
+    return out
+
+
 def _render_md(data: dict[str, Any]) -> str:
     args = data.get("args_schema") or {}
-    ctx = data.get("context") or {}
+    ctx = _sanitize_context(data.get("context") if isinstance(data.get("context"), dict) else {})
     return (
         f"# Tool request — `{data.get('name_slug')}`\n\n"
         f"- **id**: `{data.get('id')}`\n"
-        f"- **user_id**: `{data.get('user_id')}`\n"
         f"- **priority**: {data.get('priority', 5)}\n"
         f"- **source**: `{data.get('source')}`\n"
         f"- **statut**: `{data.get('statut')}`\n\n"
@@ -297,7 +317,7 @@ def propose_request(
         "properties": {"user_id": {"type": "string"}, "query": {"type": "string"}},
         "required": ["user_id"],
     }
-    ctx = context or {}
+    ctx = _sanitize_context(context if isinstance(context, dict) else {})
 
     conn = get_connection()
     try:

@@ -6,11 +6,16 @@ Met à jour la force d'une candidate causale selon l'effet mesuré (stub OK).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from self_improve.audit import append_audit, check_budget, consume_budget
 from self_improve.config import is_enabled
 from self_improve.eval_harness import run_eval
+
+
+def _testing_context() -> bool:
+    return bool(os.getenv("PYTEST_CURRENT_TEST"))
 
 INTERVENTION_KINDS = (
     "module_off",
@@ -32,17 +37,16 @@ def get_causal_strength(candidate_id: str) -> float:
 
 
 def _ide_enabled() -> bool:
-    import os
-
     raw = (os.getenv("IDE_ENABLED") or "0").strip().lower()
     if raw in ("", "0", "false", "no", "off"):
         return False
     try:
         from ide import config as ide_config
 
-        return bool(getattr(ide_config, "IDE_ENABLED", True))
+        return bool(getattr(ide_config, "IDE_ENABLED", False))
     except Exception:
-        return True
+        # Fail-closed : erreur d'import ≠ IDE actif (F26).
+        return False
 
 
 def propose_intervention(
@@ -127,13 +131,22 @@ def run_intervention(
         },
     )
 
-    # Act — uniquement clone IDE + frozen eval
+    # Act — uniquement clone IDE + frozen eval.
+    # Faux scores : uniquement sous pytest via ``fake_metrics`` (M12).
+    if fake_metrics is not None and not _testing_context():
+        return {"ok": False, "error": "fake_metrics_forbidden"}
+
     if not ide_on:
-        # Dry-run tests : fake metrics, pas de live
+        if not _testing_context():
+            return {
+                "ok": False,
+                "error": "ide_required_for_intervention",
+                "hint": "IDE_ENABLED=1 ; pas de score synthétique hors tests",
+            }
+        if not fake_metrics:
+            return {"ok": False, "error": "fake_metrics_required_in_tests"}
         baseline_score = 0.72
-        observed_score = float(
-            (fake_metrics or {}).get("score", baseline_score + expected_delta * 0.8)
-        )
+        observed_score = float(fake_metrics.get("score", baseline_score))
         eval_report = {
             "ok": True,
             "mode": "dry_run",
@@ -142,10 +155,12 @@ def run_intervention(
             "live": False,
         }
     else:
-        consume_budget(ide_minutes=1.0)
+        reserved = consume_budget(ide_minutes=1.0)
+        if not reserved.get("ok"):
+            return reserved
         eval_report = run_eval(
             user_id,
-            fake_metrics=fake_metrics,
+            fake_metrics=fake_metrics if _testing_context() else None,
             consume=False,
         )
         if not eval_report.get("ok"):
