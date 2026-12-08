@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 from core.identity import DEFAULT_USER_ID
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., max_length=8000)
     user_id: str = Field(default=DEFAULT_USER_ID)
-    session_id: str = Field(default="default")
+    session_id: str = Field(default="default", max_length=128)
     voice: bool = Field(default=False, description="Synthétiser la réponse (Pocket TTS)")
     project_id: str | None = Field(
         default=None,
@@ -19,8 +19,8 @@ class ChatRequest(BaseModel):
     )
 
 class TTSRequest(BaseModel):
-    text: str
-    voice: str | None = None
+    text: str = Field(..., max_length=8000)
+    voice: str | None = Field(default=None, max_length=64)
 
 class SessionCreate(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
@@ -47,7 +47,7 @@ class SessionPatchArtifact(BaseModel):
 
 class FactCreate(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
-    content: str
+    content: str = Field(..., max_length=8000)
     tags: list[str] = Field(default_factory=list)
     source: str = Field(default="user", description="user|doc|web|mcp|capteur|inference")
     confiance: float = Field(default=1.0, ge=0.0, le=1.0)
@@ -301,7 +301,7 @@ class CadAtelierUndoBody(BaseModel):
 class CadAtelierConsigneBody(BaseModel):
     """Consigne FR libre → LLM parseur CAD → exécution atelier (pas de fast_path)."""
 
-    message: str
+    message: str = Field(..., max_length=4000)
     user_id: str = DEFAULT_USER_ID
     part_id: str | None = None
     face: str | None = None
@@ -316,12 +316,12 @@ class McpServerCreate(BaseModel):
     timeout: float | None = None
 
 class MemoryIngestRequest(BaseModel):
-    text: str
-    source: str = Field(default="doc")
+    text: str = Field(..., max_length=200_000)
+    source: str = Field(default="doc", max_length=128)
     user_id: str = Field(default=DEFAULT_USER_ID)
-    title: str | None = None
+    title: str | None = Field(default=None, max_length=512)
     tags: list[str] | None = None
-    max_faits: int = Field(default=200)
+    max_faits: int = Field(default=200, ge=1, le=500)
 
 class ExplorationStartRequest(BaseModel):
     targets: list[str] | None = None
@@ -408,24 +408,24 @@ class ToolApproval(BaseModel):
 
 class WorldSimulateBody(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
-    text: str | None = None
+    text: str | None = Field(default=None, max_length=4000)
     hypothesis: dict | None = None
     horizon_s: int | None = Field(default=None, ge=0)
 
 class WorldSimulateDigitalBody(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
     overrides: dict[str, float] | None = None
-    text: str | None = None
+    text: str | None = Field(default=None, max_length=4000)
     horizon_s: int | None = Field(default=None, ge=0)
     run_causal: bool = True
 
 class WorldOpBody(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
-    kind: str = "set"
-    slot_id: str
+    kind: str = Field(default="set", max_length=64)
+    slot_id: str = Field(..., max_length=128)
     value: float | None = None
     delta: float | None = None
-    reason: str = ""
+    reason: str = Field(default="", max_length=500)
 
 class WorldPlanBody(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)

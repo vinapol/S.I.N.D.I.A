@@ -632,9 +632,21 @@ def catch_common_set(message: str) -> tuple[str, dict] | None:
     return "COMMON_SET", _nulled(left_el=left, right_el=right)
 
 
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_MAX_PARSE_CHARS = 8000
+
+
+def _normalize_parse_message(message: str | None) -> str:
+    """F7 — espaces réduits + plafond dès l'entrée parse."""
+    raw = message or ""
+    if len(raw) > _MAX_PARSE_CHARS:
+        raw = raw[:_MAX_PARSE_CHARS]
+    return _WS_COLLAPSE_RE.sub(" ", raw).strip()
+
+
 def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]:
     out = dict(payload)
-    msg = message or ""
+    msg = _normalize_parse_message(message)
 
     # Ensemble commun / relation entre A et B → avant FILL / DEDUCE foireux
     caught = catch_common_set(msg)
@@ -1761,8 +1773,8 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     Les regex reappliquent EXACTEMENT celles de correct_intent : les deux
     chemins ne peuvent pas diverger sur un même message.
     """
-    msg = message or ""
-    if not msg.strip():
+    msg = _normalize_parse_message(message)
+    if not msg:
         return None
 
     # L2 — commandes lexiques (message brut humain uniquement)

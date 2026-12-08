@@ -366,32 +366,11 @@ def decide_proposal(
         _audit(out_row)
         return {"ok": True, "proposal": _row_public(out_row), "store": "memory"}
 
-    # PG source de vérité
+    # PG source de vérité — F9 : pas de mutation mémoire si PG down.
     try:
         conn = _pg()
     except Exception:
-        # Fallback mémoire si PG down et entrée déjà en cache
-        with _LOCK:
-            mem = _memory.get(pid)
-            if mem is None:
-                return {"ok": False, "error": "db_unavailable"}
-            if mem.get("user_id") != uid:
-                return {"ok": False, "error": "user_mismatch"}
-            if mem.get("statut") != "pending":
-                return {
-                    "ok": False,
-                    "error": "already_decided",
-                    "statut": mem.get("statut"),
-                }
-            stored = (mem.get("content_hash") or "").strip().lower()
-            if stored != expected.lower():
-                return {"ok": False, "error": "hash_mismatch"}
-            mem["statut"] = new_statut
-            mem["decided_by"] = uid
-            mem["decided_at"] = now
-            out_row = dict(mem)
-        _audit(out_row)
-        return {"ok": True, "proposal": _row_public(out_row), "store": "memory"}
+        return {"ok": False, "error": "db_unavailable"}
 
     try:
         _ensure(conn)

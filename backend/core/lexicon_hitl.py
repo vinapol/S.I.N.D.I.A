@@ -239,7 +239,7 @@ def on_plan_rejected_unrealistic(
 
 
 def on_feasibility_contest(user_id: str, message: str) -> dict[str, Any]:
-    """« si, c'est faisable » → candidates ``remove`` pour les termes bloquants."""
+    """« si, c'est faisable » — F8 : pas de ``remove`` sur plan_infeasible."""
     uid = (user_id or "").strip()
     if not uid or not is_feasibility_contest(message):
         return {"ok": False, "skipped": True}
@@ -256,42 +256,16 @@ def on_feasibility_contest(user_id: str, message: str) -> dict[str, Any]:
             "reply": "Aucun refus de faisabilité récent à contester.",
         }
 
-    created: list[dict[str, Any]] = []
-    for term in matched:
-        grp = str(term.get("grp") or "celestial")
-        value = str(term.get("value") or "")
-        if not value:
-            continue
-        res = _create_hitl(
-            uid,
-            lexicon="plan_infeasible",
-            grp=grp,
-            value=value,
-            op="remove",
-            message=message,
-            extra={
-                "goal": str(last.get("goal") or "")[:200],
-                "hitl_kind": "feasibility_contest",
-            },
-        )
-        if res.get("ok"):
-            created.append(res.get("entry") or res)
-
-    if not created:
-        return {
-            "ok": False,
-            "error": "aucune_candidate",
-            "reply": "Impossible de créer une candidate de retrait.",
-        }
-    short = ", ".join(
-        f"n° {c.get('short_id')} (« {c.get('value')} »)" for c in created if isinstance(c, dict)
-    )
+    # F8 — les gardes ne s'ouvrent pas par contestation ; proposer un ajout
+    # d'alternative hors garde (pas un retrait du terme bloquant).
     return {
-        "ok": True,
-        "created": created,
+        "ok": False,
+        "error": "remove_refuse",
+        "matched": matched,
         "reply": (
-            f"Contestations enregistrées : retirer {short}. "
-            "Valide la candidate pour l'appliquer."
+            "Les gardes de faisabilité ne se retirent pas par contestation. "
+            "Propose plutôt un objectif réaliste, ou ajoute une alternative "
+            "via une candidate d'ajout (jamais un retrait)."
         ),
     }
 

@@ -58,6 +58,11 @@ def _norm_objet_apres_pas(s: str) -> str:
 
 def _is_user_source(source: str | None) -> bool:
     return (source or "user").strip().casefold() == "user"
+
+
+# Famille copule : polarité croisée est ↔ est_un (F6).
+_COPULA_FAMILY = frozenset({"est", "est_un"})
+
 _VERBE_RE = re.compile(
     r"(?i)^(.+?)\s+(\S+?)\s+(?:(?:de\s+la|du|des|de|un|une|le|la|l')\s+)?(.+?)\s*[.!?]?\s*$"
 )
@@ -138,10 +143,26 @@ def _conflict_between(
     """
     if not sig_a or not sig_b:
         return False
-    if sig_a["sujet"] != sig_b["sujet"] or sig_a["verbe"] != sig_b["verbe"]:
+    if sig_a["sujet"] != sig_b["sujet"]:
         return False
+
+    va, vb = sig_a["verbe"], sig_b["verbe"]
+    same_verb = va == vb
+    copula_pair = va in _COPULA_FAMILY and vb in _COPULA_FAMILY
+    if not same_verb and not copula_pair:
+        return False
+
+    # F6 — polarité opposée sur {est, est_un} (« X ≠ Y » vs « X est un Y »).
     if sig_a["polarite"] != sig_b["polarite"]:
-        return True
+        if same_verb or (
+            copula_pair and sig_a["objet"] == sig_b["objet"]
+        ):
+            return True
+        return False
+
+    if not same_verb:
+        return False
+
     # Attribut à valeur unique (« mon langage préféré est … »).
     if sig_a["verbe"] == "est" and sig_a["objet"] != sig_b["objet"]:
         return True

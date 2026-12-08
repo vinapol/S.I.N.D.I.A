@@ -116,6 +116,9 @@ def _parse_suggestions(raw: str) -> list[dict[str, str]]:
         op = str(item.get("op") or "add").strip().casefold()
         if op not in ("add", "remove"):
             op = "add"
+        # F8 — jamais de remove suggéré pour les gardes (forcé plus bas aussi).
+        if op == "remove":
+            op = "add"
         if grp and value:
             out.append({"grp": grp, "value": value, "op": op})
     return out[:MAX_OUTPUTS]
@@ -173,12 +176,15 @@ def suggest_for_lexicon(
     created: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     for sug in suggestions:
+        op = sug["op"]
+        if lexicon == "plan_infeasible":
+            op = "add"
         res = create_candidate(
             uid,
             lexicon=lexicon,
             grp=sug["grp"],
             value=sug["value"],
-            op=sug["op"],
+            op=op,
             source="llm",
             trigger={
                 "kind": "llm_from_active",

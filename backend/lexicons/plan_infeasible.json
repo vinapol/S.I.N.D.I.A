@@ -14,7 +14,11 @@
       "uranus",
       "neptune",
       "autre planète",
-      "autre planete"
+      "autre planete",
+      "kepler",
+      "planète kepler",
+      "planete kepler",
+      "planète Kepler"
     ],
     "space": [
       "espace",
@@ -65,7 +69,8 @@
     "must_block": [
       "un voyage sur Mars demain",
       "voyage dans l'espace",
-      "retourner dans le passé"
+      "retourner dans le passé",
+      "voyage vers la planète Kepler"
     ],
     "must_pass": [
       "un voyage à Lyon",

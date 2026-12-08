@@ -55,7 +55,8 @@ def test_refus_sans_irrealiste_ne_cree_pas():
     assert out.get("skipped") is True
 
 
-def test_contestation_faisable_cree_remove():
+def test_contestation_faisable_refuse_remove():
+    """F8 — contestation ne retire plus les gardes de faisabilité."""
     hitl.remember_infeasible(
         U1,
         "un voyage sur Mars demain",
@@ -63,13 +64,8 @@ def test_contestation_faisable_cree_remove():
         matched=[{"grp": "celestial", "value": "mars"}],
     )
     out = hitl.on_feasibility_contest(U1, "si, c'est faisable")
-    assert out["ok"] is True
-    entry = out["created"][0]
-    assert entry["op"] == "remove"
-    assert entry["value"].casefold() == "mars"
-    assert entry["source"] == "hitl"
-    assert entry["statut"] == "pending"
-    assert entry["trigger"]["kind"] == "hitl_decision"
+    assert out["ok"] is False
+    assert out.get("error") == "remove_refuse"
 
 
 def test_unrouted_verbe_avec_regle():
