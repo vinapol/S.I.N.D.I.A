@@ -938,6 +938,23 @@ def dispatch(
             "deterministic": True,
         }
 
+    # L2 — lexiques (édition / décision) : gabarit, uid session uniquement
+    if intent in ("LEXICON_EDIT", "LEXICON_DECIDE"):
+        from core.lexicon_commands import handle_lexicon_intent, lexicon_commands_allowed
+
+        raw = message or payload.get("text") or payload.get("content") or ""
+        if not lexicon_commands_allowed(str(raw)):
+            return {
+                "ok": False,
+                "reply": (
+                    "Commande de lexique refusée : message issu d'un document, "
+                    "d'un outil ou d'un flux non humain."
+                ),
+                "deterministic": True,
+                "error": "lexicon_flow_refuse",
+            }
+        return handle_lexicon_intent(str(user_id), intent, payload or {})
+
     # Objectifs du jour + plans HITL pending (lecture seule)
     if intent == "DAY_STATUS":
         from world.day_status import format_day_status

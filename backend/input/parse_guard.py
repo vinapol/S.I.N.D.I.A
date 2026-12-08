@@ -1765,6 +1765,17 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     if not msg.strip():
         return None
 
+    # L2 — commandes lexiques (message brut humain uniquement)
+    try:
+        from core.lexicon_commands import parse_lexicon_intent
+
+        lex_hit = parse_lexicon_intent(msg)
+        if lex_hit is not None:
+            intent, payload = lex_hit
+            return intent, _nulled(**payload)
+    except Exception:
+        pass
+
     # Rédaction / réponse offre (souvent long) — saute le LLM parse
     if _WRITE_REPLY_RE.search(msg):
         return "CHITCHAT", _nulled(content=msg, text=msg, query=None)

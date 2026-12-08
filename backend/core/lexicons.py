@@ -1,6 +1,6 @@
-"""Chargeur de lexiques évolutifs (base commune JSON, surcouche user en L2).
+"""Chargeur de lexiques évolutifs (base commune JSON + surcouche user L2).
 
-L1 : ``user_id`` est accepté mais sans effet (base commune seule).
+Vue effective = base commune ∪ ajouts actifs − retraits actifs.
 Les valeurs ne sont jamais compilées en regex brute — toujours ``re.escape``.
 """
 
@@ -12,6 +12,7 @@ import os
 import re
 import time
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -19,7 +20,9 @@ from typing import Any, Mapping
 log = logging.getLogger("sindia.lexicons")
 
 LEXICON_CACHE_TTL_S = int(os.getenv("LEXICON_CACHE_TTL_S", "60"))
+LEXICON_CACHE_MAX_USERS = int(os.getenv("LEXICON_CACHE_MAX_USERS", "64"))
 LEXICON_DIR = Path(__file__).resolve().parent.parent / "lexicons"
+_overlay_warned = False
 
 LEXICON_NAMES = frozenset(
     {
@@ -234,8 +237,11 @@ _EMBEDDED: dict[str, dict[str, Any]] = {
 }
 
 _cache: dict[tuple[str | None, str], tuple[float, "Lexicon"]] = {}
+# Ordre d'accès des user_id non-None pour éviction LRU.
+_user_lru: OrderedDict[str, None] = OrderedDict()
 _seed_warned: set[str] = set()
 _embedded_warned: set[str] = set()
+_golden_cache: dict[str, dict[str, Any]] = {}
 
 
 @dataclass(frozen=True)
@@ -485,19 +491,109 @@ def _load_common(name: str) -> Lexicon:
     return _embedded_lexicon(name)
 
 
+def _load_golden(name: str) -> dict[str, Any]:
+    """Phrases témoins de la base commune (must_block / must_pass)."""
+    if name in _golden_cache:
+        return _golden_cache[name]
+    path = LEXICON_DIR / f"{name}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        golden = data.get("golden") if isinstance(data, dict) else {}
+        if not isinstance(golden, dict):
+            golden = {}
+    except Exception:
+        golden = {}
+    _golden_cache[name] = golden
+    return golden
+
+
+def merge_overlay(
+    common: Lexicon,
+    adds: Mapping[str, set[str]],
+    removes: Mapping[str, set[str]],
+    *,
+    user_version: int = 0,
+) -> Lexicon:
+    """Fusionne base commune ∪ adds − removes."""
+    groups: dict[str, frozenset[str]] = {}
+    group_lists: dict[str, tuple[str, ...]] = {}
+    allowed = LEXICON_GROUPS.get(common.name, frozenset())
+    for grp in allowed:
+        base_list = list(common.group_list(grp))
+        base_set = set(base_list)
+        for v in adds.get(grp, set()):
+            if v not in base_set:
+                base_list.append(v)
+                base_set.add(v)
+        rem = removes.get(grp, set())
+        if rem:
+            rem_norm = {v.casefold() for v in rem}
+            base_list = [v for v in base_list if v.casefold() not in rem_norm]
+            base_set = set(base_list)
+        if len(base_list) > _MAX_GROUP:
+            base_list = base_list[:_MAX_GROUP]
+            base_set = set(base_list)
+        group_lists[grp] = tuple(base_list)
+        groups[grp] = frozenset(base_list)
+    return Lexicon(
+        name=common.name,
+        groups=groups,
+        texts=common.texts,
+        maps=common.maps,
+        base_version=common.base_version,
+        user_version=int(user_version or 0),
+        _group_lists=group_lists,
+    )
+
+
+def _touch_user_lru(user_id: str) -> None:
+    """Met à jour le LRU et évince les utilisateurs en trop."""
+    if not user_id:
+        return
+    _user_lru.pop(user_id, None)
+    _user_lru[user_id] = None
+    while len(_user_lru) > LEXICON_CACHE_MAX_USERS:
+        old, _ = _user_lru.popitem(last=False)
+        for key in list(_cache):
+            if key[0] == old:
+                _cache.pop(key, None)
+
+
 def get_lexicon(name: str, user_id: str | None = None) -> Lexicon:
-    """Vue effective du lexique. L1 : ``user_id`` ignoré (base commune seule)."""
+    """Vue effective : base commune ∪ surcouche active de ``user_id``."""
     if name not in LEXICON_NAMES:
         raise LexiconValidationError(f"lexique inconnu: {name}")
-    # Prépare L2 : clé par utilisateur, même si encore sans surcouche.
     key = (user_id, name)
     now = time.monotonic()
     hit = _cache.get(key)
     if hit is not None:
         ts, lex = hit
         if now - ts <= LEXICON_CACHE_TTL_S:
+            if user_id:
+                _touch_user_lru(user_id)
             return lex
-    lex = _load_common(name)
+
+    common = _load_common(name)
+    if not user_id:
+        _cache[key] = (now, common)
+        return common
+
+    try:
+        from core.lexicon_entries import active_overlay
+
+        adds, removes, uver = active_overlay(user_id, name)
+        lex = merge_overlay(common, adds, removes, user_version=uver)
+    except Exception as exc:
+        global _overlay_warned
+        if not _overlay_warned:
+            _overlay_warned = True
+            log.warning(
+                "surcouche lexique indisponible (%s) — base commune seule",
+                type(exc).__name__,
+            )
+        lex = common
+
+    _touch_user_lru(user_id)
     _cache[key] = (now, lex)
     return lex
 
@@ -506,7 +602,11 @@ def reload(user_id: str | None = None, name: str | None = None) -> None:
     """Invalide le cache (tout, un user, ou un lexique)."""
     if user_id is None and name is None:
         _cache.clear()
+        _user_lru.clear()
+        _golden_cache.clear()
         return
+    if user_id is not None and name is None:
+        _user_lru.pop(user_id, None)
     for key in list(_cache):
         uid, lex_name = key
         if user_id is not None and uid != user_id:
