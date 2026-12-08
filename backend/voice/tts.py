@@ -287,11 +287,17 @@ def _safe_piper_voice_name(voice: str) -> str:
     raw = (voice or "").strip()
     if raw.endswith(".onnx"):
         raw = raw[:-5]
-    # Ne garder que le basename — refuse path traversal
-    name = Path(raw).name
-    if name.startswith("-") or not _PIPER_VOICE_SAFE.match(name):
+    # F25 — refuser tout séparateur / traversal avant basename.
+    if (
+        not raw
+        or raw.startswith("-")
+        or "/" in raw
+        or "\\" in raw
+        or ".." in raw
+        or not _PIPER_VOICE_SAFE.match(raw)
+    ):
         raise ValueError("invalid_voice")
-    return name
+    return raw
 
 
 def _resolve_voice(voice: str | None) -> str:
@@ -636,18 +642,25 @@ def _speak_isolated(engine: str, text: str, voice: str) -> dict:
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "tts worker timeout (180s)"}
     if proc.returncode != 0 and not (proc.stdout or "").strip():
-        err = (proc.stderr or f"exit {proc.returncode}").strip()
-        return {"ok": False, "error": f"tts worker failed: {err[:500]}"}
+        # F25 — message générique (pas de stderr / chemins absolus côté client).
+        import logging
+
+        logging.getLogger("sindia.voice.tts").warning(
+            "tts worker failed rc=%s", proc.returncode
+        )
+        return {"ok": False, "error": "tts_worker_failed"}
     line = (proc.stdout or "").strip().splitlines()
     if not line:
-        err = (proc.stderr or "stdout vide").strip()
-        return {"ok": False, "error": f"tts worker failed: {err[:500]}"}
+        return {"ok": False, "error": "tts_worker_failed"}
     try:
         out = json.loads(line[-1])
-    except json.JSONDecodeError as e:
-        return {"ok": False, "error": f"tts worker bad json: {e}"}
+    except json.JSONDecodeError:
+        return {"ok": False, "error": "tts_worker_failed"}
     if not isinstance(out, dict):
-        return {"ok": False, "error": "tts worker: réponse invalide"}
+        return {"ok": False, "error": "tts_worker_failed"}
+    # Ne jamais remonter un chemin absolu d'erreur worker.
+    if out.get("ok") is False:
+        return {"ok": False, "error": str(out.get("error") or "tts_failed")[:80]}
     return out
 
 

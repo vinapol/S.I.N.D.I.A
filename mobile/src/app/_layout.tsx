@@ -1,25 +1,25 @@
 import '../lib/rnThreeShims';
-import { useEffect } from 'react';
+import { useCallback, useState } from 'react';
 import { View } from 'react-native';
 import { Drawer } from 'expo-router/drawer';
-import { ensureAuth } from '../../lib/client';
+import { hasAuthCredentials } from '../../lib/client';
 import ApiHealthBanner from '../components/ApiHealthBanner';
+import LoginGate from '../components/LoginGate';
 import { colors } from '../theme';
 
 /**
  * Navigation mobile : Live (caméra + voix) en premier.
  * Les autres écrans restent accessibles via le drawer.
+ * F24 — LoginGate avant les appels API authentifiés.
  */
 export default function Layout() {
-  useEffect(() => {
-    ensureAuth().catch(() => {
-      /* écran Système / prochain appel réessaiera */
-    });
-  }, []);
+  const [authed, setAuthed] = useState(() => hasAuthCredentials());
+  const onAuthed = useCallback(() => setAuthed(true), []);
 
   return (
     <View style={{ flex: 1 }}>
       <ApiHealthBanner />
+      {!authed ? <LoginGate onAuthed={onAuthed} /> : null}
       <Drawer
         screenOptions={{
           headerShown: false,

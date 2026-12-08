@@ -232,7 +232,13 @@ class PodmanBackend(ExecBackend):
         max_hits: int = 200,
     ) -> dict[str, Any]:
         # rg uniquement via podman exec/run — pas de rg hôte vers /ws
+        # F34 — refuser leading « - » ; séparer options et opérandes avec « -- ».
         rel = (path or ".").strip() or "."
+        pat = (pattern or "").strip()
+        if not pat:
+            return error_result("pattern vide")
+        if pat.startswith("-") or rel.startswith("-"):
+            return error_result("pattern/path refusant leading dash")
         argv = [
             "rg",
             "--line-number",
@@ -241,7 +247,8 @@ class PodmanBackend(ExecBackend):
             "never",
             "-m",
             str(max(1, int(max_hits))),
-            pattern,
+            "--",
+            pat,
             rel,
         ]
         return self.exec(slug, argv, cwd=".")

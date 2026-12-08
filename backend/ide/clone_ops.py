@@ -23,6 +23,12 @@ _GIT_URL_RE = re.compile(
     re.I,
 )
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$", re.I)
+# F35 — hôtes non publics (SSRF / clone vers LAN).
+_BLOCKED_HOST_RE = re.compile(
+    r"(?i)^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|169\.254\.|::1$|"
+    r"fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|.*\.local$|"
+    r"172\.(1[6-9]|2[0-9]|3[0-1])\.)"
+)
 
 
 def _validate_commit(commit: str | None) -> str | None:
@@ -34,6 +40,24 @@ def _validate_commit(commit: str | None) -> str | None:
     if not _COMMIT_RE.match(raw):
         raise ValueError("commit invalide (attendu [0-9a-f]{7,40})")
     return raw
+
+
+def _public_git_host(url: str) -> bool:
+    """True si l'hôte semble public (pas loopback / RFC1918 / link-local)."""
+    raw = (url or "").strip()
+    host = ""
+    if raw.startswith("git@"):
+        # git@github.com:org/repo.git
+        host = raw[4:].split(":", 1)[0]
+    else:
+        parsed = urlparse(raw)
+        host = parsed.hostname or ""
+    host = host.strip().strip("[]").lower()
+    if not host:
+        return False
+    if _BLOCKED_HOST_RE.match(host):
+        return False
+    return True
 
 
 def clone_repo(
@@ -173,6 +197,12 @@ def _clone_from_url(
 
     if (url or "").startswith("-"):
         return error_result("URL refusant leading dash", duration_ms=_ms(t0), rejected=True)
+    if not _public_git_host(url):
+        return error_result(
+            "hôte git non public refusé",
+            duration_ms=_ms(t0),
+            rejected=True,
+        )
     try:
         safe_commit = _validate_commit(commit)
     except ValueError as exc:
