@@ -558,7 +558,7 @@ def propose_plan(
         return {"ok": False, "error": "objectif trop court"}
     from world.plan_feasibility import assess_feasibility
 
-    feas = assess_feasibility(goal)
+    feas = assess_feasibility(goal, user_id=user_id)
     if not feas.get("feasible", True):
         return {
             "ok": False,

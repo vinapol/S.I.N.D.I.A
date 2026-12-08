@@ -177,7 +177,7 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         user_id = prompt_safe_user_id(user_id)
     except InvalidUserId as exc:
         return {"ok": False, "error": str(exc) or "user_id invalide"}
-    fp = fast_path(message)
+    fp = fast_path(message, user_id=user_id)
     if fp is not None:
         intent, payload = fp
         payload["user_id"] = user_id
@@ -244,7 +244,7 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         intent = None
     if intent not in INTENTS:
         # 1) Rejouer le fast_path (intents inventés type list_objectives_and_hitl_plans)
-        fp2 = fast_path(message)
+        fp2 = fast_path(message, user_id=user_id)
         if fp2 is not None:
             intent2, payload2 = fp2
             payload2["user_id"] = user_id

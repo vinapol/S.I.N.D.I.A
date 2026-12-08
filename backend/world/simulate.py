@@ -12,24 +12,22 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from causality.engine import PREDICTION_MIN_CONFIANCE, declenchee
-from db import get_connection
 from core.identity import DEFAULT_USER_ID
+from core.lexicons import get_metric_alias_patterns
+from db import get_connection
 
 DEFAULT_HORIZON_S = int(os.getenv("SIMULATE_HORIZON_S", "3600"))
 
-# Alias langage naturel → métrique stockée
-_METRIC_ALIASES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(?i)\b(cpu|processeur|charge\s*cpu)\b"), "cpu_pct"),
-    (re.compile(r"(?i)\b(ram|m[eé]moire\s*vive)\b"), "ram_pct"),
-    (re.compile(r"(?i)\b(swap)\b"), "swap_pct"),
-    (re.compile(r"(?i)\b(disque|disk)\b"), "disk_pct"),
-    (re.compile(r"(?i)\b(load|charge\s*syst[eè]me)\b"), "load5"),
-    (re.compile(r"(?i)\b(latence|r[eé]seau)\b"), "latence_ms"),
-    (re.compile(r"(?i)\b(nuit)\b"), "nuit"),
-    (re.compile(r"(?i)\b(weekend|week[\s-]?end)\b"), "weekend"),
-    (re.compile(r"(?i)\b(messages?|chat|session)\b"), "messages_10m"),
-    (re.compile(r"(?i)\bcandidates?\b"), "candidates_pending"),
-]
+
+def _metric_aliases(user_id: str | None = None) -> list[tuple[re.Pattern[str], str]]:
+    return get_metric_alias_patterns(user_id)
+
+
+def __getattr__(name: str):
+    """Compat : ``_METRIC_ALIASES`` charge depuis le lexique commun."""
+    if name == "_METRIC_ALIASES":
+        return _metric_aliases(None)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
 _SIM_PREFIX = re.compile(
@@ -74,14 +72,17 @@ def _valeur_proche(segment: str, metric_span: tuple[int, int]) -> float | None:
     return None if best is None else best[1]
 
 
-def _parse_segment(segment: str) -> dict[str, Any] | None:
+def _parse_segment(
+    segment: str,
+    user_id: str | None = None,
+) -> dict[str, Any] | None:
     """Une métrique + nombre associé, ou None si pas de métrique."""
     raw = (segment or "").strip()
     if not raw:
         return None
     metrique: str | None = None
     span: tuple[int, int] | None = None
-    for pat, name in _METRIC_ALIASES:
+    for pat, name in _metric_aliases(user_id):
         m = pat.search(raw)
         if m:
             metrique = name
@@ -104,7 +105,10 @@ def _parse_segment(segment: str) -> dict[str, Any] | None:
     }
 
 
-def parse_hypotheses(text: str) -> list[dict[str, Any]]:
+def parse_hypotheses(
+    text: str,
+    user_id: str | None = None,
+) -> list[dict[str, Any]]:
     """Extrait une ou plusieurs hypothèses (métrique + valeur) depuis une phrase FR.
 
     Découpe sur ``et`` / ``,`` / ``;`` en préservant les plages « entre X et Y ».
@@ -122,7 +126,7 @@ def parse_hypotheses(text: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for part in parts:
-        hyp = _parse_segment(part)
+        hyp = _parse_segment(part, user_id=user_id)
         if hyp is None:
             continue
         key = str(hyp["metrique"])
@@ -133,13 +137,16 @@ def parse_hypotheses(text: str) -> list[dict[str, Any]]:
 
     # Filet : phrase non découpée (une seule métrique sur le texte entier).
     if not out:
-        hyp = _parse_segment(raw)
+        hyp = _parse_segment(raw, user_id=user_id)
         if hyp is not None:
             out.append(hyp)
     return out
 
 
-def parse_hypothesis(text: str) -> dict[str, Any]:
+def parse_hypothesis(
+    text: str,
+    user_id: str | None = None,
+) -> dict[str, Any]:
     """Extrait une hypothèse structurée depuis une phrase FR.
 
     Compatibilité : renvoie la **première** hypothèse de ``parse_hypotheses``.
@@ -148,7 +155,7 @@ def parse_hypothesis(text: str) -> dict[str, Any]:
     raw = (text or "").strip()
     if not raw:
         return {"error": "hypothèse vide"}
-    hyps = parse_hypotheses(raw)
+    hyps = parse_hypotheses(raw, user_id=user_id)
     if not hyps:
         return {"error": f"métrique non reconnue dans : {raw[:80]}"}
     return hyps[0]
@@ -238,10 +245,10 @@ def simulate(
             return {"ok": False, "error": hypothesis["error"], "persisted": False}
         hyps = [hypothesis]
     else:
-        hyps = parse_hypotheses(text or "")
+        hyps = parse_hypotheses(text or "", user_id=user_id)
 
     if not hyps:
-        err = parse_hypothesis(text or "")
+        err = parse_hypothesis(text or "", user_id=user_id)
         return {
             "ok": False,
             "error": err.get("error") or "hypothèse vide",
