@@ -107,9 +107,12 @@ INTENTS = frozenset(
 )
 
 # Intents réservés au fast_path / UI — jamais acceptés depuis le JSON LLM (H2).
+# ASSERT_TOOL_TRIGGER : création humaine seulement (M9) — phrase déterministe
+# ou outil UI, jamais JSON LLM / injection.
 LLM_BLOCKED_INTENTS = frozenset(
     {
         "CONFIRM_MAIL",
+        "ASSERT_TOOL_TRIGGER",
     }
 )
 

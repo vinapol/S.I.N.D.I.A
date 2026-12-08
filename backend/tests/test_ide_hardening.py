@@ -177,8 +177,9 @@ def test_trigger_ide_and_run_python_refused():
     assert is_triggerable_tool("recall_memory")
     assert is_triggerable_tool("agenda_list")
     assert is_triggerable_tool("system_stats")
-    # MCP sans entrée catalogue explicite → refusé
+    # M9 : MCP jamais déclenchable (même catalogue read_safe)
     assert not is_triggerable_tool("mcp.texer.search_tasks")
+    assert not is_triggerable_tool("mcp.texer.list_tasks")
 
     blocked = refuse_non_triggerable_tool("run_python")
     assert blocked and blocked["ok"] is False

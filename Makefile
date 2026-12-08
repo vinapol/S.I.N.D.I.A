@@ -159,6 +159,7 @@ clean-tts: ## Supprime les WAV générés (backend/data/tts)
 	@echo "→ WAV de synthèse supprimés"
 
 up: ## Démarre la stack (Postgres, Qdrant, Neo4j, Redis)
+	@./scripts/bind-addr-guard.sh
 	@set -a; if [ -f $(ENV_FILE) ]; then . ./$(ENV_FILE); fi; set +a; \
 		$(COMPOSE) up -d
 	@$(MAKE) -s banner

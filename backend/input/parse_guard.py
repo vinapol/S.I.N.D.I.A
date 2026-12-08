@@ -526,16 +526,16 @@ _TRIGGER_PREFIX_RE = re.compile(
     r"(?:d['’]|de\s+(?:l['’]|la|le)|des|du|d['’]un[e]?)?\s*(?:un[e]?\s+|le\s+|la\s+|l['’])?"
     r"(.+?)\s*[,.;:!?]"
 )
-# outil déduit de la queue de phrase
-_TRIG_WEB_RE = re.compile(r"(?i)\b(recherc\w+|google\w*|sur\s+le\s+web|cherche\w*)\b")
-_TRIG_PAGE_RE = re.compile(r"(?i)\b(lis|lire|ouvre|ouvrir|affiche\w*|page\s+web|consulte\w*)\b")
+# Outils locaux seulement (M9) — web/mail/page/docs/écriture refusés ici.
 _TRIG_AGENDA_LIST_RE = re.compile(
     r"(?i)\b(consulte\w*\s+(?:mon|le|l')?\s*agenda|regarde\s+(?:mon|le)?\s*agenda|l'agenda|mon\s+agenda)\b"
 )
-_TRIG_AGENDA_CREATE_RE = re.compile(r"(?i)\b(ajoute\w*|cr[ée]\w*|bloque\w*)\b.{0,40}\bagenda\b|\bagenda\b.{0,20}\b(ajout\w*|cr[ée]\w*)\b")
-_TRIG_MAIL_LIST_RE = re.compile(r"(?i)\b((?:lis|lire|consulte\w*|regarde\w*|affiche|liste|check)\w*\s+(?:mes\s+)?mails?\b|mails?\b.{0,25}\b(lis|lire|consulte\w*|regarde\w*|affiche|liste)\b)")
-_TRIG_MAIL_SEND_RE = re.compile(r"(?i)\b(envoie\w*|envoyer)\b.{0,30}\bmail\b")
-_TRIG_DOC_RE = re.compile(r"(?i)\b(document\w*|mes\s+docs)\b")
+_TRIG_MEMORY_RE = re.compile(
+    r"(?i)\b(m[ée]moire|rappelle[- ]?toi|recall|souviens[- ]?toi|mes\s+faits)\b"
+)
+_TRIG_STATS_RE = re.compile(
+    r"(?i)\b(stats?(?:\s+syst[eè]me)?|system[_\s-]?stats|charge\s+(?:cpu|ram)|ressources)\b"
+)
 # --- Drive / Sheets ---
 _SHEET_URL_RE = re.compile(r"(?i)docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})")
 _AJOUT_FEUILLE_RE = re.compile(
@@ -1045,26 +1045,22 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
 
 
 def _catch_trigger(msg: str, intent: str, out: dict) -> tuple[str, dict]:
-    """« quand je parle de X, …outil… » → ASSERT_TOOL_TRIGGER (déterministe)."""
+    """« quand je parle de X, …outil local… » → ASSERT_TOOL_TRIGGER (humain).
+
+    Liste fermée : agenda_list, recall_memory, system_stats uniquement.
+    Web / mail / page / docs / écriture : ignorés (pas de déclencheur).
+    """
     m = _TRIGGER_PREFIX_RE.match(msg.strip())
     if not m:
         return intent, out
     tail = msg.strip()[m.end():]
 
-    if _TRIG_WEB_RE.search(tail):
-        tool = "web_search"
-    elif _TRIG_AGENDA_LIST_RE.search(tail):
+    if _TRIG_AGENDA_LIST_RE.search(tail):
         tool = "agenda_list"
-    elif _TRIG_AGENDA_CREATE_RE.search(tail):
-        tool = "agenda_create"
-    elif _TRIG_MAIL_SEND_RE.search(tail):
-        tool = "mail_send"
-    elif _TRIG_MAIL_LIST_RE.search(tail):
-        tool = "mail_list"
-    elif _TRIG_PAGE_RE.search(tail):
-        tool = "read_page"
-    elif _TRIG_DOC_RE.search(tail):
-        tool = "list_documents"
+    elif _TRIG_MEMORY_RE.search(tail):
+        tool = "recall_memory"
+    elif _TRIG_STATS_RE.search(tail):
+        tool = "system_stats"
     else:
         return intent, out
 
