@@ -18,7 +18,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from self_improve.audit import append_audit, check_budget, consume_budget
+from self_improve.audit import append_audit, consume_budget
 from self_improve.config import (
     UserIdRequired,
     is_enabled,
@@ -616,8 +616,9 @@ def research_gap_evidence(
         return [], 0
 
     n_q = len(queries)
-    gate = check_budget(web_queries=n_q)
-    if not gate.get("ok"):
+    # Réserve atomique AVANT toute requête web.
+    consumed = consume_budget(web_queries=n_q)
+    if not consumed.get("ok"):
         return [], 0
 
     pages_cap = max_pages_per_weakness()
@@ -647,9 +648,6 @@ def research_gap_evidence(
         if pages >= pages_cap:
             break
 
-    consumed = consume_budget(web_queries=n_q)
-    if not consumed.get("ok"):
-        return [], 0
     return evidence, n_q
 
 
@@ -661,16 +659,12 @@ def _forge_capability(user_id: str, gap: Gap, evidence: list[dict[str, Any]]) ->
         f"Manque de capacité détecté par la boucle lexique (L4) : "
         f"aucune métrique connue pour « {value} »."
     )
+    del evidence  # jamais dans PENDING.md / context agent
     context = {
         "source": "self_lexicon_gap",
-        "trigger": gap.trigger,
-        "evidence": evidence,
         "gap_kind": gap.kind,
         "value": value,
-        "cursor_pr_note": (
-            "Demande issue de self_improve/lexicon_gaps — "
-            "pas de scaffold, pas de run_python ; PR Cursor après validation."
-        ),
+        "trigger_kind": str((gap.trigger or {}).get("kind") or "")[:64],
     }
     try:
         from world.tool_request import propose_request

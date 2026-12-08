@@ -96,6 +96,7 @@ yarn-debug.*
 yarn-error.*
 
 # Tool requests HITL (contenu généré ; garder structure)
+tool_requests/PENDING.md
 tool_requests/fulfilled/*
 !tool_requests/fulfilled/.gitkeep
 tool_requests/pending/*
