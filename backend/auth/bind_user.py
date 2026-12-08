@@ -80,14 +80,35 @@ def bound_user_id() -> str | None:
     return peek_bound_user()
 
 
-def resolve_user_id(user_id: str | None = None) -> str:
-    """Identité effective : jeton lié d'abord, sinon argument non vide.
+def require_bound_user() -> str:
+    """Uid lié au jeton uniquement.
 
-    Refuse un uid vide — pas de seau partagé ``\"default\"``.
+    Sous ``AUTH_ENABLED`` : refuse s'il n'y a pas d'uid lié (pas de repli client).
+    Hors auth : ``DEFAULT_USER_ID`` pour les tests / mode local.
     """
+    from auth.config import AUTH_ENABLED
+
     bound = peek_bound_user()
     if bound:
         return bound
+    if AUTH_ENABLED:
+        raise HTTPException(status_code=401, detail="non authentifié")
+    return DEFAULT_USER_ID
+
+
+def resolve_user_id(user_id: str | None = None) -> str:
+    """Identité effective : jeton lié d'abord.
+
+    Sous ``AUTH_ENABLED`` sans uid lié : refuse (pas de spoof client).
+    Hors auth : argument non vide, sinon erreur — pas de seau ``\"default\"``.
+    """
+    from auth.config import AUTH_ENABLED
+
+    bound = peek_bound_user()
+    if bound:
+        return bound
+    if AUTH_ENABLED:
+        raise ValueError("user_id requis (jeton)")
     text = (user_id or "").strip()
     if not text:
         raise ValueError("user_id requis")

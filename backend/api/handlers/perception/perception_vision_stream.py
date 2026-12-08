@@ -39,7 +39,8 @@ async def perception_vision_stream(websocket: WebSocket):
     if not isinstance(hello, dict):
         hello = {}
 
-    user_id = str(hello.get("user_id") or "").strip()
+    # Identité = claim jeton uniquement (jamais hello.user_id sous auth).
+    user_id = ""
     if AUTH_ENABLED:
         from auth.tokens import verify_token
 
@@ -58,9 +59,22 @@ async def perception_vision_stream(websocket: WebSocket):
             except Exception:
                 return
             return
-        user_id = str(user.get("user_id") or user_id)
-    if not user_id:
-        user_id = DEFAULT_USER_ID
+        user_id = str(user.get("user_id") or "").strip()
+        if not user_id:
+            try:
+                await websocket.send_json(
+                    {
+                        "ok": False,
+                        "error": "non authentifié",
+                        "auth_required": True,
+                    }
+                )
+                await websocket.close(code=4401)
+            except Exception:
+                return
+            return
+    else:
+        user_id = str(hello.get("user_id") or "").strip() or DEFAULT_USER_ID
 
     tracker = IouTracker()
     try:
