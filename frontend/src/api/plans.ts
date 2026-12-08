@@ -23,16 +23,23 @@ export async function decideWorldPlan(
   id: string,
   accept: boolean,
   userId = DEFAULT_USER_ID,
+  reason?: string,
 ): Promise<{
   ok: boolean;
   error?: string;
   hint?: string;
   data?: WorldPlan & { execution?: unknown };
+  lexicon_hitl?: unknown;
 }> {
   const action = accept ? "accept" : "reject";
   const res = await fetch(
     `/world/plans/${encodeURIComponent(id)}/${action}?user_id=${encodeURIComponent(userId)}`,
-    { method: "POST" },
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: accept ? undefined : JSON.stringify({ reason: reason || null }),
+    },
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

@@ -107,6 +107,10 @@ PROTECTED_PATH_PREFIXES: tuple[str, ...] = (
     "backend/core/lexicon_entries.py",
     "core/lexicon_commands.py",
     "backend/core/lexicon_commands.py",
+    "core/lexicon_hitl.py",
+    "backend/core/lexicon_hitl.py",
+    "core/lexicon_llm.py",
+    "backend/core/lexicon_llm.py",
     "memory/migrations/0038_lexicon_entries.sql",
     "backend/memory/migrations/0038_lexicon_entries.sql",
     # L4 — boucle autocritique lexiques
@@ -165,6 +169,8 @@ PROTECTED_PATH_GLOBS: tuple[str, ...] = (
     "**/lexicon_entries.py",
     "**/lexicon_commands.py",
     "**/lexicon_gaps.py",
+    "**/lexicon_hitl.py",
+    "**/lexicon_llm.py",
     "**/.github/**",
     "**/conftest.py",
 )

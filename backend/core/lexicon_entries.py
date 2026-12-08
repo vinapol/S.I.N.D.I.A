@@ -26,7 +26,9 @@ TRIGGER_KINDS = frozenset(
     {"user_message", "hitl_decision", "faiblesse", "eval_case", "llm_from_active"}
 )
 PENDING_QUOTA = 20
+AUTO_DAILY_QUOTA = 5
 AUTO_SOURCES = frozenset({"hitl", "self_improve", "llm"})
+USER_SOURCES = frozenset({"user_chat", "user_ui", "user_api"})
 
 _LOCK = threading.Lock()
 _memory_entries: dict[str, dict[str, Any]] = {}
@@ -396,14 +398,55 @@ def get_entry(user_id: str, entry_id: str) -> dict[str, Any] | None:
         return None
 
 
+def _day_start_utc() -> datetime:
+    now = _now()
+    return datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+
+
+def _created_at_dt(val: Any) -> datetime | None:
+    if isinstance(val, datetime):
+        if val.tzinfo is None:
+            return val.replace(tzinfo=timezone.utc)
+        return val
+    if isinstance(val, str) and val:
+        try:
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except ValueError:
+            return None
+    return None
+
+
+def count_auto_created_today(user_id: str, source: str) -> int:
+    """Nombre de candidates créées aujourd'hui pour une source automatique."""
+    uid = (user_id or "").strip()
+    if not uid or source not in AUTO_SOURCES:
+        return 0
+    start = _day_start_utc()
+    n = 0
+    for e in list_entries(uid, limit=500):
+        if e.get("source") != source:
+            continue
+        created = _created_at_dt(e.get("created_at"))
+        if created is not None and created >= start:
+            n += 1
+    return n
+
+
 def _expire_auto_pending(user_id: str, lexicon: str) -> None:
-    """Au-delà de 20 pending : expire les plus anciennes automatiques."""
+    """Au quota (≥20 pending) : expire les plus anciennes automatiques (jamais user_*).
+
+    Libère de la place pour une nouvelle candidate auto ; les ``user_*`` restent.
+    """
     pending = list_entries(user_id, lexicon=lexicon, statut="pending", limit=500)
     if len(pending) < PENDING_QUOTA:
         return
     autos = [p for p in pending if p.get("source") in AUTO_SOURCES]
     # plus anciennes d'abord
     autos.sort(key=lambda r: r.get("created_at") or "")
+    # Faire de la place pour +1 (et tout excès déjà présent)
     excess = len(pending) - PENDING_QUOTA + 1
     for row in autos[: max(0, excess)]:
         _set_statut(
@@ -491,14 +534,28 @@ def create_candidate(
                 }
             return {"ok": False, "error": "deja_present", "entry": e}
 
+    # Quota journalier sources automatiques (5 / jour / source)
+    if source in AUTO_SOURCES:
+        n_today = count_auto_created_today(uid, source)
+        if n_today >= AUTO_DAILY_QUOTA:
+            return {
+                "ok": False,
+                "error": "quota_auto_jour",
+                "limit": AUTO_DAILY_QUOTA,
+                "source": source,
+            }
+
     # Quota pending
     pending = [e for e in existing if e.get("statut") == "pending"]
     if len(pending) >= PENDING_QUOTA:
         if source in AUTO_SOURCES:
             _expire_auto_pending(uid, lexicon)
-            pending = list_entries(uid, lexicon=lexicon, statut="pending", limit=500)
+            pending = [
+                e
+                for e in list_entries(uid, lexicon=lexicon, statut="pending", limit=500)
+            ]
         # candidates user n'expirent jamais
-        if len(pending) >= PENDING_QUOTA and source in ("user_chat", "user_ui", "user_api"):
+        if len(pending) >= PENDING_QUOTA and source in USER_SOURCES:
             return {"ok": False, "error": "quota_pending", "limit": PENDING_QUOTA}
         if len(pending) >= PENDING_QUOTA:
             return {"ok": False, "error": "quota_pending", "limit": PENDING_QUOTA}

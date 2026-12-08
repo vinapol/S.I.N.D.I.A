@@ -318,11 +318,24 @@ def simulate(
 
     if not hyps:
         err = parse_hypothesis(text or "", user_id=user_id)
-        return {
+        error_msg = err.get("error") or "hypothèse vide"
+        lexicon_hitl = None
+        err_fold = str(error_msg).casefold()
+        if "métrique non reconnue" in err_fold or "metrique non reconnue" in err_fold:
+            try:
+                from core.lexicon_hitl import on_metric_unrecognized
+
+                lexicon_hitl = on_metric_unrecognized(user_id, text or "")
+            except Exception:
+                lexicon_hitl = None
+        out = {
             "ok": False,
-            "error": err.get("error") or "hypothèse vide",
+            "error": error_msg,
             "persisted": False,
         }
+        if lexicon_hitl is not None:
+            out["lexicon_hitl"] = lexicon_hitl
+        return out
 
     horizon = int(horizon_s if horizon_s is not None else DEFAULT_HORIZON_S)
     now = datetime.now(timezone.utc)

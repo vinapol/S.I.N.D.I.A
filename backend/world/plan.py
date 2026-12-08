@@ -560,6 +560,12 @@ def propose_plan(
 
     feas = assess_feasibility(goal, user_id=user_id)
     if not feas.get("feasible", True):
+        try:
+            from core.lexicon_hitl import note_infeasible_from_propose
+
+            note_infeasible_from_propose(user_id, goal, feas)
+        except Exception:
+            pass
         return {
             "ok": False,
             "infeasible": True,
@@ -1090,7 +1096,12 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
     }
 
 
-def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
+def decide_plan(
+    user_id: str,
+    plan_id: str,
+    accept: bool,
+    reason: str | None = None,
+) -> dict:
     conn = get_connection()
     try:
         row = conn.execute(
@@ -1122,7 +1133,23 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
                 from session.mail_triage import reject_batch
 
                 reject_batch(user_id, plan_id=plan_id)
-            return {
+            lexicon_hitl: dict | None = None
+            try:
+                from core.lexicon_hitl import (
+                    is_irrealiste_reason,
+                    on_plan_rejected_unrealistic,
+                )
+
+                if is_irrealiste_reason(reason):
+                    lexicon_hitl = on_plan_rejected_unrealistic(
+                        user_id,
+                        plan_id,
+                        str(row.get("goal") or ""),
+                        reason=str(reason or "irréaliste"),
+                    )
+            except Exception:
+                lexicon_hitl = None
+            out = {
                 "ok": True,
                 "data": {
                     "id": plan_id,
@@ -1132,6 +1159,11 @@ def decide_plan(user_id: str, plan_id: str, accept: bool) -> dict:
                     "steps": steps,
                 },
             }
+            if lexicon_hitl is not None:
+                out["lexicon_hitl"] = lexicon_hitl
+            if reason:
+                out["reason"] = reason
+            return out
 
         # Accept : d'abord marquer accepted, puis exécuter l'action réelle
         conn.execute(
