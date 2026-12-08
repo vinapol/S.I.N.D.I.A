@@ -186,7 +186,7 @@ def run_coder_loop(
 
     # Ownership : ws/<uid>/<slug>
     try:
-        from ide.paths import assert_workspace_owner, PathError
+        from ide.paths import PathError, assert_workspace_owner
 
         assert_workspace_owner(slug, user_id=uid)
     except PathError as exc:
@@ -206,6 +206,9 @@ def run_coder_loop(
             "slug": slug,
         }
 
+    from ide.project_notes import read_for_session
+
+    notes = read_for_session(slug, uid)
     model = code_model()
     turns_cap = max(1, min(int(max_turns), MAX_TURNS))
     complete = llm or _llm_unavailable
@@ -278,6 +281,7 @@ def run_coder_loop(
         "turn_count": len(turns),
         "tools": list(IDE_TOOL_NAMES),
         "export": exported,
+        "project_notes": notes.get("text") or "",
         "committed": False,
         "pushed": False,
         "refused_git": [a for a in refused_actions if a in {"commit", "push", "git_commit", "git_push"}],
