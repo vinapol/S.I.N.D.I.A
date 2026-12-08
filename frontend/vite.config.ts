@@ -70,9 +70,8 @@ export default defineConfig({
       "/cad": { ...proxyOpts },
       "/auth": { ...proxyOpts },
       "/llm": { ...proxyOpts },
-      "/self": { ...proxyOpts },
-      "/ide": { ...proxyOpts },
-      "/lexicons": { ...proxyOpts },
+      // Ancres strictes : évite de capturer /selfie, /ideas, etc. (clé ^ = RegExp Vite)
+      "^/(self|ide|lexicons)(/|$)": { ...proxyOpts },
       // Chat code (Ollama 7b CPU) : souvent > 2–3 min
       "/code": { ...proxyOpts, timeout: 360_000, proxyTimeout: 360_000 },
     },
