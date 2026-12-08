@@ -44,6 +44,10 @@ SELF_IMPROVE_MAX_LLM_TOKENS = _int("SELF_IMPROVE_MAX_LLM_TOKENS", 50_000)
 SELF_IMPROVE_MAX_QUERIES_PER_WEAKNESS = _int("SELF_IMPROVE_MAX_QUERIES_PER_WEAKNESS", 4)
 SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS = _int("SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS", 6)
 
+# L4 — boucle lexiques (autocritique → preuves web → forge). Défaut OFF.
+SELF_IMPROVE_LEXICON_LOOP = _flag("SELF_IMPROVE_LEXICON_LOOP", "0")
+SELF_IMPROVE_LEXICON_WEB_QUERIES = _int("SELF_IMPROVE_LEXICON_WEB_QUERIES", 3)
+
 
 def is_enabled() -> bool:
     """Relecture dynamique (tests / flip env sans rechargement)."""
@@ -105,6 +109,16 @@ def max_pages_per_weakness() -> int:
     return _int("SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS", 6)
 
 
+def lexicon_loop_enabled() -> bool:
+    """Boucle L4 lexiques — relecture dynamique (nécessite aussi ENABLED)."""
+    return _flag("SELF_IMPROVE_LEXICON_LOOP", "0")
+
+
+def max_lexicon_web_queries() -> int:
+    """Plafond requêtes web par cycle de boucle lexique (défaut 3)."""
+    return max(0, _int("SELF_IMPROVE_LEXICON_WEB_QUERIES", 3))
+
+
 def owner_user_id() -> str:
     """Propriétaire autorisé pour cycle run / decide (SELF_IMPROVE_USER_ID)."""
     return (
@@ -129,6 +143,7 @@ def refresh() -> None:
     global SELF_IMPROVE_MAX_CYCLES_PER_DAY, SELF_IMPROVE_MAX_WEB_QUERIES
     global SELF_IMPROVE_MAX_IDE_MINUTES, SELF_IMPROVE_MAX_LLM_TOKENS
     global SELF_IMPROVE_MAX_QUERIES_PER_WEAKNESS, SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS
+    global SELF_IMPROVE_LEXICON_LOOP, SELF_IMPROVE_LEXICON_WEB_QUERIES
     SELF_IMPROVE_ENABLED = is_enabled()
     SELF_IMPROVE_CRITIC_LLM = critic_llm_enabled()
     SELF_IMPROVE_HITL_SELF_MODEL = hitl_self_model_required()
@@ -144,3 +159,5 @@ def refresh() -> None:
     SELF_IMPROVE_MAX_LLM_TOKENS = max_llm_tokens()
     SELF_IMPROVE_MAX_QUERIES_PER_WEAKNESS = max_queries_per_weakness()
     SELF_IMPROVE_MAX_PAGES_PER_WEAKNESS = max_pages_per_weakness()
+    SELF_IMPROVE_LEXICON_LOOP = lexicon_loop_enabled()
+    SELF_IMPROVE_LEXICON_WEB_QUERIES = max_lexicon_web_queries()

@@ -131,6 +131,31 @@ def run_background_cycle(
                         stored.append(saved["proposal"])
                 researched += 1
 
+        # L4 — boucle lexiques (drapeaux séparés, défaut OFF)
+        lexicon_gaps_out: dict[str, Any] = {
+            "ok": True,
+            "ran": False,
+            "why": "skipped",
+        }
+        try:
+            from self_improve.config import lexicon_loop_enabled
+            from self_improve.lexicon_gaps import run_lexicon_gap_cycle
+
+            if lexicon_loop_enabled():
+                lexicon_gaps_out = run_lexicon_gap_cycle(user_id)
+            else:
+                lexicon_gaps_out = {
+                    "ok": True,
+                    "ran": False,
+                    "why": "lexicon_loop_disabled",
+                }
+        except Exception as exc:
+            lexicon_gaps_out = {
+                "ok": False,
+                "ran": False,
+                "error": type(exc).__name__,
+            }
+
         append_audit(
             "hitl_decision",
             user_id=user_id,
@@ -141,6 +166,11 @@ def run_background_cycle(
                 "n_proposals": len(proposals),
                 "n_stored": len(stored),
                 "needs_hitl": bool(proposals),
+                "lexicon_gaps": {
+                    "ran": lexicon_gaps_out.get("ran"),
+                    "n_gaps": len(lexicon_gaps_out.get("gaps") or []),
+                    "web_queries_used": lexicon_gaps_out.get("web_queries_used"),
+                },
             },
         )
 
@@ -152,6 +182,7 @@ def run_background_cycle(
             "proposals": proposals,
             "stored": stored,
             "needs_hitl": bool(proposals),
+            "lexicon_gaps": lexicon_gaps_out,
             "hitl_popup": {
                 "needs_hitl": True,
                 "kind": "self_improve_cycle",
