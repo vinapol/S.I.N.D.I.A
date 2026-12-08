@@ -66,7 +66,9 @@ def _chat_impl(body: ChatRequest) -> dict:
         return {"ok": False, "stage": "input", **parsed}
 
     # session_id + project_id toujours dans le payload (rename / attach / mail)
+    # user_id = identité jeton (middleware), jamais une claim parse/LLM.
     payload = dict(parsed.get("payload") or {})
+    payload["user_id"] = body.user_id
     payload["session_id"] = body.session_id
     if project_id:
         payload["project_id"] = project_id

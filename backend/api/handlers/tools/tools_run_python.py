@@ -5,14 +5,16 @@ from fastapi import File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from api._deps import *  # noqa: F403
+from auth.bind_user import current_user
 
 
-def tools_run_python(body: RunPythonBody):
+def tools_run_python(request: Request, body: RunPythonBody):
     """Console Python. L'exécution sur l'hôte est désactivée."""
     from tools.run_python import run_python
 
+    uid = current_user(request)
     return run_python(
-        body.user_id or DEFAULT_USER_ID,
+        uid,
         code=body.code or None,
         path=body.path,
         timeout_s=body.timeout_s,

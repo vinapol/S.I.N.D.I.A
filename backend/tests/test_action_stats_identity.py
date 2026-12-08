@@ -42,7 +42,9 @@ def test_empty_uid_refused_in_submit_and_decide():
     assert listed["ok"] is False
 
 
-def test_bound_token_overrides_body_uid():
+def test_bound_token_overrides_body_uid(monkeypatch: pytest.MonkeyPatch):
+    # Hors requête HTTP : auth off pour lire les stats par uid explicite.
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
     token = set_bound_user("jeton-alice")
     try:
         assert resolve_user_id("corps-bob") == "jeton-alice"
@@ -60,6 +62,12 @@ def test_bound_token_overrides_body_uid():
     # Hors jeton : corps-bob n'a rien (écritures étaient sous alice)
     assert st.action_stats("corps-bob", "creer_note", now=1.0)["has_data"] is False
     assert st.action_stats("jeton-alice", "creer_note", now=1.0)["has_data"] is True
+
+
+def test_resolve_user_id_auth_on_refuses_unbound_claim(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", True)
+    with pytest.raises(ValueError, match="jeton"):
+        resolve_user_id("corps-bob")
 
 
 def test_submit_action_uses_bound_identity():

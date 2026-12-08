@@ -69,7 +69,20 @@ class UserIdRequired(ValueError):
 
 
 def require_user_id(user_id: str | None) -> str:
-    """Refuse uid vide ; pas de repli « default » sur les chemins multi-user."""
+    """Refuse uid vide ; jeton lié prioritaire (pas de spoof client sous auth)."""
+    try:
+        from auth.bind_user import peek_bound_user
+        from auth.config import AUTH_ENABLED
+
+        bound = peek_bound_user()
+        if bound:
+            return bound
+        if AUTH_ENABLED:
+            raise UserIdRequired("user_id_required")
+    except UserIdRequired:
+        raise
+    except Exception:
+        pass
     uid = (user_id or "").strip()
     if not uid:
         raise UserIdRequired("user_id_required")
