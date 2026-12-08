@@ -486,6 +486,9 @@ def create_candidate(
         return {"ok": False, "error": "lexique_inconnu"}
     if op not in OPS:
         return {"ok": False, "error": "op_invalide"}
+    # F8 — gardes de faisabilité : ajouts seulement (jamais de retrait).
+    if lexicon == "plan_infeasible" and op == "remove":
+        return {"ok": False, "error": "remove_refuse"}
     if source not in SOURCES:
         return {"ok": False, "error": "source_invalide"}
 
@@ -632,15 +635,16 @@ def create_candidate(
         finally:
             conn.close()
     except Exception as exc:
-        _LOG.warning("lexicon create fallback memory: %s", type(exc).__name__)
-        with _LOCK:
-            _memory_entries[eid] = dict(row)
+        # F9 — pas de repli mémoire « ok » sur erreur PG.
+        _LOG.warning("lexicon create failed: %s", type(exc).__name__)
+        return {"ok": False, "error": "db_unavailable"}
 
     _audit(uid, entry_id=eid, action="create", actor=uid, before=None, after=_row_public(row))
     reload(user_id=uid, name=lexicon)
     return {
         "ok": True,
         "entry": _row_public(row),
+        "store": "postgres",
         "reply": (
             f"Candidate n° {sid} créée : {('ajouter' if op == 'add' else 'retirer')} "
             f"« {cleaned} » à {lexicon}/{grp}. "
