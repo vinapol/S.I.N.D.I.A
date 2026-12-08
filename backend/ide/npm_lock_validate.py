@@ -96,6 +96,20 @@ def assert_lockfile_unchanged(path: Path, expected_sha256: str) -> dict[str, Any
     return summary
 
 
+def assert_package_json_unchanged(path: Path, expected_sha256: str) -> str:
+    """Revérifie le hash de ``package.json`` ; lève ``LockfileError`` si altéré."""
+    if not path.is_file() or path.is_symlink():
+        raise LockfileError("package.json absent ou symlink")
+    got = sha256_file(path)
+    want = (expected_sha256 or "").strip().lower()
+    if not want or want != got.lower():
+        raise LockfileError(
+            f"package_json_sha256 mismatch (attendu {(want or '')[:12]}…, "
+            f"obtenu {got[:12]}…)"
+        )
+    return got
+
+
 def _extract_packages_and_hosts(
     data: dict[str, Any],
 ) -> tuple[list[dict[str, str]], set[str]]:

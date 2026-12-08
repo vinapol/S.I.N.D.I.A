@@ -36,6 +36,8 @@ def ide_root(tmp_path, monkeypatch):
     monkeypatch.setenv("IDE_OUTPUT_MAX_BYTES", "65536")
     monkeypatch.setenv("IDE_PROC_MAX_S", "3600")
     monkeypatch.setenv("IDE_PROC_IDLE_S", "600")
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
     config.reload_from_env()
     reset_ide_service_for_tests()
     proc_ops.reset_procs_for_tests()

@@ -12,14 +12,17 @@ from ide.paths import PathError, read_regular_bytes, workspace_dir
 from ide.types import error_result, make_result
 
 # (outil, argv de lint, marqueurs workspace optionnels)
+# tsc/eslint : bin local ou ``npx --no-install`` (jamais de téléchargement).
 _LINTERS: list[tuple[str, list[str], list[str]]] = [
     ("ruff", ["ruff", "check", "--output-format", "concise", "."], ["pyproject.toml", "ruff.toml", ".ruff.toml"]),
     ("pyright", ["pyright", "--outputjson"], ["pyrightconfig.json", "pyproject.toml"]),
-    ("tsc", ["npx", "tsc", "--noEmit", "--pretty", "false"], ["tsconfig.json"]),
-    ("eslint", ["npx", "eslint", ".", "-f", "unix"], ["package.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs"]),
+    ("tsc", ["tsc", "--noEmit", "--pretty", "false"], ["tsconfig.json"]),
+    ("eslint", ["eslint", ".", "-f", "unix"], ["package.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs"]),
     ("cargo", ["cargo", "check", "--message-format=short"], ["Cargo.toml"]),
     ("go", ["go", "vet", "./..."], ["go.mod"]),
 ]
+
+_JS_LOCAL_OR_NPX = frozenset({"tsc", "eslint"})
 
 
 def run_diagnostics(
@@ -47,12 +50,17 @@ def run_diagnostics(
                 skipped.append(name)
                 continue
             ran.append(name)
+            run_argv = _resolve_lint_argv(ws, name, list(argv))
+            from ide import config as ide_config
+
+            max_to = float(getattr(ide_config, "IDE_EXEC_TIMEOUT_S", 120.0) or 120.0)
+            to = max_to if timeout_s is None else min(float(timeout_s), max_to)
             try:
                 result = backend.exec(
-                    slug, list(argv), cwd=".", timeout_s=timeout_s, network="none"
+                    slug, run_argv, cwd=".", timeout_s=to, network="none"
                 )
             except TypeError:
-                result = backend.exec(slug, list(argv), cwd=".", timeout_s=timeout_s)
+                result = backend.exec(slug, run_argv, cwd=".", timeout_s=to)
             diagnostics.extend(
                 _parse_output(
                     name,
@@ -74,6 +82,24 @@ def run_diagnostics(
         return error_result(str(exc), duration_ms=_ms(t0))
     except Exception as exc:  # noqa: BLE001
         return error_result(str(exc), duration_ms=_ms(t0))
+
+
+def _resolve_lint_argv(ws: Path, name: str, argv: list[str]) -> list[str]:
+    """Préfère ``node_modules/.bin`` ; sinon ``npx --no-install`` (pas de download)."""
+    if name not in _JS_LOCAL_OR_NPX or not argv:
+        return argv
+    tool = argv[0]
+    local = ws / "node_modules" / ".bin" / tool
+    if local.is_file() and not local.is_symlink():
+        return [str(local), *argv[1:]]
+    # Symlink local (cas npm normal) : autorisé s'il reste sous node_modules/.bin
+    if local.is_file():
+        try:
+            local.resolve().relative_to((ws / "node_modules").resolve())
+            return [str(local), *argv[1:]]
+        except (OSError, ValueError):
+            pass
+    return ["npx", "--no-install", *argv]
 
 
 def _project_may_need(slug: str, ws: Path, name: str, markers: list[str]) -> bool:

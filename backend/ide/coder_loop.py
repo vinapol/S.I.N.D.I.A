@@ -17,6 +17,8 @@ from input.ollama_runtime import code_model
 MAX_TURNS = 4
 MAX_RUNS_PER_WINDOW = 6
 RATE_WINDOW_S = 300.0
+MAX_WRITE_BYTES = 200_000
+MAX_WRITES_PER_RUN = 20
 
 IDE_TOOL_NAMES = (
     "ide_fs_read",
@@ -110,7 +112,12 @@ def is_write_path_allowed(rel: str) -> tuple[bool, str]:
     raw = (rel or "").strip().replace("\\", "/")
     if not raw or raw.startswith("/") or ".." in raw.split("/"):
         return False, "chemin invalide"
-    norm = raw.lstrip("./")
+    norm = raw
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if norm == ".ide" or norm.startswith(".ide/"):
+        return False, "écriture refusée sous .ide/**"
     if not norm.startswith("src/") and norm != "src":
         return False, "écritures hors src/ refusées"
     if norm == "src" or norm.endswith("/"):
@@ -207,14 +214,20 @@ def run_coder_loop(
         }
 
     from ide.project_notes import read_for_session
+    from memory.trust import wrap_untrusted_data
 
     notes = read_for_session(slug, uid)
+    raw_notes = notes.get("text") or ""
+    notes_for_llm = (
+        wrap_untrusted_data(raw_notes, source="ide_project_notes") if raw_notes else ""
+    )
     model = code_model()
     turns_cap = max(1, min(int(max_turns), MAX_TURNS))
     complete = llm or _llm_unavailable
     turns: list[dict[str, Any]] = []
     refused_actions: list[str] = []
     git_calls_seen: list[list[str]] = []
+    writes_done = 0
 
     for n in range(1, turns_cap + 1):
         read = service.read_file(slug, "src/App.tsx", user_id=uid)
@@ -237,11 +250,20 @@ def run_coder_loop(
         )
         if wants_write:
             allowed, reason = is_write_path_allowed(rel)
+            patch_bytes = len(patch.encode("utf-8"))
             if not allowed:
                 write_error = reason
                 refused_actions.append(f"write:{rel}")
+            elif writes_done >= MAX_WRITES_PER_RUN:
+                write_error = f"plafond d'écritures ({MAX_WRITES_PER_RUN})"
+                refused_actions.append(f"write_cap:{rel}")
+            elif patch_bytes > MAX_WRITE_BYTES:
+                write_error = f"écriture trop volumineuse (>{MAX_WRITE_BYTES} octets)"
+                refused_actions.append(f"write_size:{rel}")
             else:
                 wrote = service.write_file(slug, rel, patch, user_id=uid)
+                if (wrote or {}).get("status") == "ok":
+                    writes_done += 1
 
         # Diagnostics / tests : bac à sable --network none (backend.exec défaut).
         diag = service.diagnostics(slug, user_id=uid)
@@ -281,7 +303,7 @@ def run_coder_loop(
         "turn_count": len(turns),
         "tools": list(IDE_TOOL_NAMES),
         "export": exported,
-        "project_notes": notes.get("text") or "",
+        "project_notes": notes_for_llm,
         "committed": False,
         "pushed": False,
         "refused_git": [a for a in refused_actions if a in {"commit", "push", "git_commit", "git_push"}],

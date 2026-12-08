@@ -48,6 +48,8 @@ _ALWAYS_GATE_OPS = frozenset(
     {
         "ide_exec",
         "exec",
+        "run_python",
+        "ide_run_python",
         "ide_proc_start",
         "proc_start",
         "ide_fs_write",
@@ -670,6 +672,14 @@ def _execute_op(user_id: str, op: str, slug: str, args: dict[str, Any]) -> dict[
             stdin=a.get("stdin"),
             timeout_s=a.get("timeout_s"),
             user_id=user_id,
+        )
+    elif op in {"run_python", "ide_run_python"}:
+        from tools.run_python import execute_approved_ide_python
+
+        result = execute_approved_ide_python(
+            code=str(a.get("code") or ""),
+            user_id=user_id,
+            timeout_s=a.get("timeout_s"),
         )
     elif op in {"ide_test"}:
         result = svc.run_tests(

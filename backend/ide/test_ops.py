@@ -68,12 +68,16 @@ def run_tests(
         argv = list(detected.get("argv") or [])
         if extra_args:
             argv.extend(str(a) for a in extra_args)
+        from ide import config as ide_config
+
+        max_to = float(getattr(ide_config, "IDE_EXEC_TIMEOUT_S", 120.0) or 120.0)
+        to = max_to if timeout_s is None else min(float(timeout_s), max_to)
         try:
             result = backend.exec(
-                slug, argv, cwd=".", timeout_s=timeout_s, network="none"
+                slug, argv, cwd=".", timeout_s=to, network="none"
             )
         except TypeError:
-            result = backend.exec(slug, argv, cwd=".", timeout_s=timeout_s)
+            result = backend.exec(slug, argv, cwd=".", timeout_s=to)
         if isinstance(result, dict):
             result = dict(result)
             result.setdefault("runner", detected.get("runner"))
@@ -87,7 +91,10 @@ def _detect(slug: str, ws: Path) -> tuple[str, list[str]] | None:
     if _has_pytest(slug, ws):
         return "pytest", ["python3", "-m", "pytest", "-q"]
     if _has_vitest(slug, ws):
-        return "vitest", ["npx", "vitest", "run"]
+        local = ws / "node_modules" / ".bin" / "vitest"
+        if local.is_file():
+            return "vitest", [str(local), "run"]
+        return "vitest", ["npx", "--no-install", "vitest", "run"]
     if _has_npm_test(slug, ws):
         return "npm", ["npm", "test", "--"]
     if (ws / "Cargo.toml").is_file():

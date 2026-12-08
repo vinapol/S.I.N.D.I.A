@@ -54,7 +54,7 @@ def export_patch(
     """
     t0 = time.monotonic()
     try:
-        argv = ["git", "diff", "--no-ext-diff", "--no-color"]
+        argv = ["git", "diff", "--no-ext-diff", "--no-color", "--no-textconv"]
         if staged:
             argv.append("--cached")
         for p in paths or []:

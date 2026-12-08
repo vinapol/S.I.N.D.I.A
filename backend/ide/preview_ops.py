@@ -86,6 +86,13 @@ def build_preview(
         if not ws.is_dir():
             return error_result(f"workspace absent: {safe_slug}", duration_ms=_ms(t0))
 
+        pkg_path = ws / "package.json"
+        pkg_sha = ""
+        if pkg_path.is_file() and not pkg_path.is_symlink():
+            from ide.npm_lock_validate import sha256_file
+
+            pkg_sha = sha256_file(pkg_path)
+
         if config.IDE_REQUIRE_HITL and not approved:
             proposal_id = str(uuid.uuid4())
             uid = (user_id or "").strip()
@@ -97,6 +104,7 @@ def build_preview(
                 "user_id": uid,
                 "argv": list(_BUILD_ARGV),
                 "network": "none",
+                "package_json_sha256": pkg_sha,
                 "created_at": time.time(),
                 "expires_at": time.time() + DEFAULT_HITL_TTL_S,
             }
@@ -217,6 +225,7 @@ def execute_approved_preview_build(
         timeout_s=timeout_s,
         t0=t0,
         proposal_id=key,
+        expected_package_json_sha=str(prop.get("package_json_sha256") or "") or None,
     )
     if result.get("status") == "ok":
         prop["status"] = "executed"
@@ -234,7 +243,17 @@ def _execute_build(
     timeout_s: float | None,
     t0: float,
     proposal_id: str | None,
+    expected_package_json_sha: str | None = None,
 ) -> dict[str, Any]:
+    if expected_package_json_sha:
+        try:
+            from ide.npm_lock_validate import LockfileError, assert_package_json_unchanged
+
+            ws = workspace_dir(slug)
+            assert_package_json_unchanged(ws / "package.json", expected_package_json_sha)
+        except (PathError, LockfileError, OSError) as exc:
+            return error_result(str(exc), duration_ms=_ms(t0), rejected=True)
+
     max_t = float(getattr(config, "IDE_EXEC_TIMEOUT_S", 120.0))
     effective = min(float(timeout_s) if timeout_s is not None else max_t, max_t)
     # Force network none — jamais pasta / autre.
@@ -254,6 +273,8 @@ def _execute_build(
     out["dev_server"] = False
     out["network"] = "none"
     out["proposal_id"] = proposal_id
+    if expected_package_json_sha:
+        out["package_json_sha256"] = expected_package_json_sha
     out.setdefault("duration_ms", _ms(t0))
     return out
 

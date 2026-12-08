@@ -169,7 +169,6 @@ def run_python(
             "verdict": "blocked",
             "error": f"Modules non autorisés : {', '.join(forbidden)}",
             "forbidden_modules": forbidden,
-            "code": src[:500],
         }
 
     deny = _static_deny(src)
@@ -178,15 +177,15 @@ def run_python(
             "ok": False,
             "verdict": "blocked",
             "error": deny,
-            "code": src[:500],
         }
 
     # Chemin IDE sandbox si activé + backend dispo ; sinon refus hôte.
     ide_out = _try_run_via_ide(src, user_id=uid, timeout_s=timeout_s)
     if ide_out is not None:
-        ide_out["code"] = src[:500]
+        # Ne pas renvoyer le source au client (fuite / prompt injection).
         ide_out["path"] = used_path
         ide_out["user_id"] = uid
+        ide_out.pop("code", None)
         return ide_out
 
     del timeout_s
@@ -199,7 +198,6 @@ def run_python(
         ),
         "stdout": "",
         "stderr": "",
-        "code": src[:500],
         "path": used_path,
         "user_id": uid,
     }
@@ -211,41 +209,124 @@ def _try_run_via_ide(
     user_id: str = "",
     timeout_s: float | None = None,
 ) -> dict[str, Any] | None:
-    """Exécute le snippet dans un workspace IDE éphémère, ou None si indisponible."""
+    """Enqueue HITL ou exécute dans un workspace IDE éphémère."""
     try:
         from ide import config
         from ide.service import get_ide_service
-        from memory.trust import wrap_untrusted_data
     except Exception:
         return None
 
     if not config.IDE_ENABLED:
         return None
 
-    # Pas d'exécution sandbox sans validation humaine quand HITL est exigé.
+    try:
+        svc = get_ide_service()
+        if not svc.enabled or svc.get_backend() is None:
+            return None
+    except Exception:
+        return None
+
+    uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
+
+    # Même politique HITL que ide_exec : file d'approbation → modal.
     if getattr(config, "IDE_REQUIRE_HITL", True):
+        try:
+            from ide import approvals
+
+            queued = approvals.enqueue(
+                uid,
+                "run_python",
+                slug="",
+                args={"code": src, "timeout_s": timeout_s},
+            )
+            return {
+                "ok": False,
+                "verdict": "needs_hitl",
+                "error": "run_python via IDE requiert une approbation HITL",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+                "needs_hitl": True,
+                "status": "needs_hitl",
+                "hitl_pending": True,
+                "approval_id": queued.get("id"),
+                "kind": "run_python",
+            }
+        except Exception:
+            return {
+                "ok": False,
+                "verdict": "needs_hitl",
+                "error": "run_python via IDE requiert une approbation HITL",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+                "needs_hitl": True,
+                "status": "needs_hitl",
+            }
+
+    return execute_approved_ide_python(
+        code=src, user_id=uid, timeout_s=timeout_s
+    )
+
+
+def execute_approved_ide_python(
+    *,
+    code: str,
+    user_id: str = "",
+    timeout_s: float | None = None,
+) -> dict[str, Any]:
+    """Exécution post-HITL (ou HITL off) dans un workspace éphémère."""
+    try:
+        from ide import config
+        from ide.service import get_ide_service
+        from memory.trust import wrap_untrusted_data
+    except Exception:
         return {
             "ok": False,
-            "verdict": "needs_hitl",
-            "error": "run_python via IDE requiert une approbation HITL",
+            "verdict": "ide_error",
+            "error": "exécution IDE indisponible",
             "stdout": "",
             "stderr": "",
             "via": "ide",
-            "needs_hitl": True,
-            "status": "needs_hitl",
         }
 
     try:
         svc = get_ide_service()
         if not svc.enabled or svc.get_backend() is None:
-            return None
+            return {
+                "ok": False,
+                "verdict": "ide_error",
+                "error": "IDE indisponible",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+            }
 
         import time
         import uuid
 
         uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
+        src = (code or "").strip()
+        if not src:
+            return {
+                "ok": False,
+                "verdict": "ide_error",
+                "error": "code vide",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+            }
+        if len(src) > _MAX_CHARS:
+            return {
+                "ok": False,
+                "verdict": "blocked",
+                "error": f"code trop long ({len(src)} > {_MAX_CHARS})",
+                "stdout": "",
+                "stderr": "",
+                "via": "ide",
+            }
+
         slug = f"pyrun-{uuid.uuid4().hex[:12]}"
-        # Plafonner le timeout client (DoS).
         max_to = float(getattr(config, "IDE_EXEC_TIMEOUT_S", 120) or 120)
         to = max_to if timeout_s is None else min(float(timeout_s), max_to)
         created = svc.create_workspace(slug, user_id=uid)
@@ -285,6 +366,7 @@ def _try_run_via_ide(
             ok = ex.get("status") == "ok" and exit_code == 0
             return {
                 "ok": ok,
+                "status": "ok" if ok else "error",
                 "verdict": "ok" if ok else "ide_exec",
                 "error": None if ok else "exécution IDE échouée",
                 "stdout": wrap_untrusted_data(stdout, source="ide") if stdout else "",
@@ -293,13 +375,10 @@ def _try_run_via_ide(
                 "via": "ide",
             }
         finally:
-            # confirm=True : sinon delete est no-op sous IDE_REQUIRE_HITL
-            # (workspace pyrun orphelin). Éphémère → force cleanup.
             try:
                 svc.delete_workspace(slug, confirm=True, user_id=uid)
             except Exception:
                 pass
-            # Filet : rmtree direct si le service a échoué silencieusement
             try:
                 from ide.paths import workspace_dir
 

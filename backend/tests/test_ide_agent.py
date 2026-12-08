@@ -25,6 +25,9 @@ def ide_root(tmp_path, monkeypatch):
     monkeypatch.setenv("IDE_HOST_FREE_MIN_MB", "1")
     monkeypatch.setenv("IDE_REQUIRE_HITL", "1")
     monkeypatch.setenv("IDE_OUTPUT_MAX_BYTES", "65536")
+    # .env local peut avoir AUTH_ENABLED=1 : hors requête HTTP, forcer off.
+    monkeypatch.setenv("AUTH_ENABLED", "0")
+    monkeypatch.setattr("auth.config.AUTH_ENABLED", False)
     config.reload_from_env()
     reset_ide_service_for_tests()
     yield root

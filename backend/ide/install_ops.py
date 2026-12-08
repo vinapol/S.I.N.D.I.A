@@ -203,6 +203,16 @@ def npm_ci(
         ]
         hosts = list(lock_summary.get("hosts") or ["registry.npmjs.org"])
         lock_sha = str(lock_summary["sha256"])
+        pkg_path = ws / "package.json"
+        if not pkg_path.is_file() or pkg_path.is_symlink():
+            return error_result(
+                "package.json absent — npm ci refusé",
+                duration_ms=_ms(t0),
+                rejected=True,
+            )
+        from ide.npm_lock_validate import sha256_file
+
+        pkg_sha = sha256_file(pkg_path)
 
         # Quota avant proposition / exécution
         fits, snap = _node_modules_quota(slug)
@@ -227,6 +237,7 @@ def npm_ci(
                 "packages": display,
                 "hosts": hosts,
                 "lockfile_sha256": lock_sha,
+                "package_json_sha256": pkg_sha,
                 "versions": [p.get("version") or "" for p in display],
                 "created_at": time.time(),
                 "expires_at": time.time() + DEFAULT_HITL_TTL_S,
@@ -259,9 +270,12 @@ def npm_ci(
                 packages=display,
                 hosts=hosts,
                 lockfile_sha256=lock_sha,
+                package_json_sha256=pkg_sha,
                 hitl_pending=True,
                 installed=False,
-                stdout=_format_npm_ci_hitl_summary(display, hosts, lock_sha),
+                stdout=_format_npm_ci_hitl_summary(
+                    display, hosts, lock_sha, pkg_sha
+                ),
             )
         return _execute_npm_ci(
             backend,
@@ -270,6 +284,7 @@ def npm_ci(
             t0=t0,
             proposal_id=None,
             expected_lock_sha=lock_sha,
+            expected_package_json_sha=pkg_sha,
         )
     except Exception as exc:  # noqa: BLE001
         _LOG.warning("npm_ci error: %s", type(exc).__name__)
@@ -398,6 +413,7 @@ def install_execute_approved(
 
         if mgr == "npm_ci":
             expected_sha = str(prop.get("lockfile_sha256") or "").strip()
+            expected_pkg = str(prop.get("package_json_sha256") or "").strip()
             result = _execute_npm_ci(
                 backend,
                 ws_slug,
@@ -405,6 +421,7 @@ def install_execute_approved(
                 t0=t0,
                 proposal_id=key,
                 expected_lock_sha=expected_sha or None,
+                expected_package_json_sha=expected_pkg or None,
             )
         else:
             result = _execute_install(
@@ -604,10 +621,12 @@ def _format_npm_ci_hitl_summary(
     packages: list[dict[str, str]],
     hosts: list[str],
     lock_sha: str,
+    pkg_sha: str = "",
 ) -> str:
     lines = [
         "HITL npm ci:",
         f"  lockfile_sha256: {lock_sha}",
+        f"  package_json_sha256: {pkg_sha}",
         f"  hosts: {', '.join(hosts) or 'registry.npmjs.org'}",
         "  packages:",
     ]
@@ -726,9 +745,15 @@ def _execute_npm_ci(
     t0: float,
     proposal_id: str | None,
     expected_lock_sha: str | None = None,
+    expected_package_json_sha: str | None = None,
 ) -> dict[str, Any]:
     """Exécute npm ci. Fake : marqueur local, aucun réseau."""
-    from ide.npm_lock_validate import LockfileError, assert_lockfile_unchanged, validate_lockfile
+    from ide.npm_lock_validate import (
+        LockfileError,
+        assert_lockfile_unchanged,
+        assert_package_json_unchanged,
+        validate_lockfile,
+    )
     from ide.paths import PathError, workspace_dir
 
     argv = _npm_ci_argv()
@@ -742,6 +767,8 @@ def _execute_npm_ci(
             lock_summary = assert_lockfile_unchanged(lock_path, expected_lock_sha)
         else:
             lock_summary = validate_lockfile(lock_path)
+        if expected_package_json_sha:
+            assert_package_json_unchanged(ws / "package.json", expected_package_json_sha)
     except (PathError, LockfileError) as exc:
         return error_result(str(exc), duration_ms=_ms(t0), rejected=True)
 

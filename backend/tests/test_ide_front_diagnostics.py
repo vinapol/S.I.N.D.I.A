@@ -80,7 +80,9 @@ def test_vitest_and_structured_diagnostics(tmp_path, monkeypatch):
     det = svc.detect_test_runner("vitefix", user_id=UID)
     assert det["detected"] is True
     assert det["runner"] == "vitest"
-    assert det["argv"][:3] == ["npx", "vitest", "run"]
+    assert det["argv"][:3] == ["npx", "--no-install", "vitest"] or det["argv"][0].endswith(
+        "/node_modules/.bin/vitest"
+    )
 
     out = run_diagnostics(_FrontBackend(), "vitefix")
     # run_diagnostics lit le workspace via l'user actif — le service l'a posé

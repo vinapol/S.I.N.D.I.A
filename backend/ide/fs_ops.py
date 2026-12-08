@@ -21,6 +21,15 @@ from ide.quota import check_write_allowed, quota_snapshot
 from ide.types import error_result, make_result
 
 
+def _is_ide_reserved(rel: str) -> bool:
+    """``.ide/**`` réservé — aucun outil d'écriture générique."""
+    norm = (rel or "").strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    return norm == ".ide" or norm.startswith(".ide/")
+
+
 def list_dir(slug: str, rel: str = ".") -> dict[str, Any]:
     t0 = time.monotonic()
     try:
@@ -104,6 +113,12 @@ def write_file(
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     try:
+        if _is_ide_reserved(rel):
+            return error_result(
+                "écriture refusée sous .ide/** (réservé)",
+                duration_ms=_ms(t0),
+                refused=True,
+            )
         ws = workspace_dir(slug)
         if isinstance(content, bytes):
             raw = content
