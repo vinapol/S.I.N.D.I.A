@@ -559,11 +559,20 @@ def _touch_user_lru(user_id: str) -> None:
                 _cache.pop(key, None)
 
 
-def get_lexicon(name: str, user_id: str | None = None) -> Lexicon:
+def get_lexicon(
+    name: str,
+    user_id: str | None = None,
+    *,
+    strict_overlay: bool = False,
+) -> Lexicon:
     """Vue effective : base commune ∪ surcouche active de ``user_id``.
 
-    I9 — version utilisateur lue avant le cache ; erreur overlay remontée
-    (pas de repli silencieux qui diverge de l'audit / base).
+    I9 — version utilisateur lue avant le cache (évite un hit stale après
+    rollback / accept).
+
+    Surcouche en erreur :
+    - lecture chat (défaut) → log + base commune seule (pas de crash chat) ;
+    - admin / écriture (``strict_overlay=True``) → remonte l'exception.
     """
     if name not in LEXICON_NAMES:
         raise LexiconValidationError(f"lexique inconnu: {name}")
@@ -586,11 +595,22 @@ def get_lexicon(name: str, user_id: str | None = None) -> Lexicon:
     try:
         adds, removes, uver = active_overlay(user_id, name)
     except Exception as exc:
-        log.error(
-            "surcouche lexique indisponible (%s) — pas de repli",
-            type(exc).__name__,
-        )
-        raise
+        if strict_overlay:
+            log.error(
+                "surcouche lexique indisponible (%s) — fail-fast admin/écriture",
+                type(exc).__name__,
+            )
+            raise
+        global _overlay_warned
+        if not _overlay_warned:
+            _overlay_warned = True
+            log.warning(
+                "surcouche lexique indisponible (%s) — base commune seule (chat)",
+                type(exc).__name__,
+            )
+        _touch_user_lru(user_id)
+        _cache[key] = (now, common)
+        return common
 
     hit = _cache.get(key)
     if hit is not None:

@@ -32,7 +32,8 @@ def lexicons_list(request: Request):
     uid = _uid(request)
     items = []
     for name in sorted(LEXICON_NAMES):
-        lex = get_lexicon(name, uid)
+        # Admin / chargement panel : fail-fast si overlay cassée (I9).
+        lex = get_lexicon(name, uid, strict_overlay=True)
         items.append(
             {
                 "name": name,
@@ -48,7 +49,8 @@ def lexicon_get(name: str, request: Request):
     uid = _uid(request)
     if name not in LEXICON_NAMES:
         return {"ok": False, "error": "lexique_inconnu"}
-    lex = get_lexicon(name, uid)
+    # Admin / chargement panel : fail-fast si overlay cassée (I9).
+    lex = get_lexicon(name, uid, strict_overlay=True)
     return {
         "ok": True,
         "name": name,

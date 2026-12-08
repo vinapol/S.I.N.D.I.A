@@ -163,25 +163,27 @@ def canonical_args(args: dict[str, Any] | None) -> dict[str, Any]:
     return json.loads(json.dumps(raw, sort_keys=True, default=str))
 
 
+class ApprovalHmacConfigError(RuntimeError):
+    """Secret HMAC approvals absent — fail-closed (pas de défaut prévisible)."""
+
+
 def _approval_hmac_key() -> bytes:
-    """Clé serveur pour signer ``args_hash`` (I14)."""
+    """Clé serveur pour signer ``args_hash`` (I14).
+
+    Exige ``IDE_APPROVAL_HMAC_SECRET`` ou ``AUTH_SECRET`` (env). Jamais de
+    clé publique / chaîne figée / secret auto-généré silencieux.
+    """
     raw = (os.getenv("IDE_APPROVAL_HMAC_SECRET") or os.getenv("AUTH_SECRET") or "").strip()
     if not raw:
-        try:
-            from auth.config import get_secret
-
-            raw = (get_secret() or "").strip()
-        except Exception:
-            raw = ""
-    if not raw:
-        # Fail-closed distinct : clé dérivée stable locale si secret absent
-        # (tests hors auth) — jamais une empreinte non signée seule.
-        raw = "sindia-ide-approvals-dev-only"
+        raise ApprovalHmacConfigError(
+            "secret HMAC approvals manquant "
+            "(définir IDE_APPROVAL_HMAC_SECRET ou AUTH_SECRET)"
+        )
     return raw.encode("utf-8")
 
 
 def compute_args_hash(op: str, slug: str, args: dict[str, Any] | None) -> str:
-    """HMAC-SHA256 des args (I14) — une altération en base sans la clé échoue."""
+    """HMAC-SHA256 des args (I14) — refuse si aucun secret n'est configuré."""
     payload = {
         "op": str(op or ""),
         "slug": str(slug or ""),

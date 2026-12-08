@@ -116,6 +116,33 @@ def test_i9_cache_invalide_sur_version(monkeypatch):
     assert calls["n"] > n1
 
 
+def test_i9_overlay_erreur_chat_degrade(monkeypatch):
+    """Chemin chat : overlay cassée → base commune, pas de crash."""
+    from core.lexicons import get_lexicon, reload
+
+    reload()
+    monkeypatch.setattr(
+        "core.lexicon_entries.active_overlay",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("db down")),
+    )
+    lex = get_lexicon("plan_infeasible", "u-chat")
+    assert lex.name == "plan_infeasible"
+    assert lex.user_version == 0
+
+
+def test_i9_overlay_erreur_admin_fail_fast(monkeypatch):
+    """Admin / écriture : overlay cassée → raise (strict_overlay)."""
+    from core.lexicons import get_lexicon, reload
+
+    reload()
+    monkeypatch.setattr(
+        "core.lexicon_entries.active_overlay",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("db down")),
+    )
+    with pytest.raises(RuntimeError, match="db down"):
+        get_lexicon("plan_infeasible", "u-admin", strict_overlay=True)
+
+
 # ---------------------------------------------------------------------------
 # I10 / I11
 # ---------------------------------------------------------------------------
@@ -198,6 +225,16 @@ def test_i14_args_hash_hmac(monkeypatch):
     assert h1 == expect
     # SHA256 brut ≠ HMAC
     assert h1 != hashlib.sha256(blob.encode()).hexdigest()
+
+
+def test_i14_refuse_sans_secret(monkeypatch):
+    """Sans IDE_APPROVAL_HMAC_SECRET ni AUTH_SECRET → refuse (fail-closed)."""
+    from ide import approvals
+
+    monkeypatch.delenv("IDE_APPROVAL_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("AUTH_SECRET", raising=False)
+    with pytest.raises(approvals.ApprovalHmacConfigError):
+        approvals.compute_args_hash("ide_fs_write", "s", {"path": "a"})
 
 
 # ---------------------------------------------------------------------------
