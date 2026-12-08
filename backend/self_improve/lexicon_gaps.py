@@ -52,22 +52,32 @@ _OUT_OF_SCOPE = frozenset({
     "web_read",
 })
 
+# F12 — motifs ancrés (pas de match au milieu d'une phrase injectée).
 _METRIC_UNKNOWN_RE = re.compile(
-    r"m[ée]trique\s+non\s+reconnue\s*(?:dans\s*)?:?\s*(.+)$",
+    r"^m[ée]trique\s+non\s+reconnue\s*(?:dans\s*)?:?\s*(.+)$",
     re.I,
 )
 _VERB_MISSING_RE = re.compile(
-    r"(?:verbe|deduce_verbs?)\s+(?:manquant|absent|inconnu)\s*:?\s*([A-Za-zÀ-ÖØ-öø-ÿ'-]{2,40})",
+    r"^(?:verbe|deduce_verbs?)\s+(?:manquant|absent|inconnu)\s*:?\s*([A-Za-zÀ-ÖØ-öø-ÿ'-]{2,40})$",
     re.I,
 )
 _CELESTIAL_MISSING_RE = re.compile(
-    r"(?:destination|astre|celestial)\s+(?:manquant|inconnu|absurde)\s*:?\s*([A-Za-zÀ-ÖØ-öø-ÿ '-]{2,40})",
+    r"^(?:destination|astre|celestial)\s+(?:manquant|inconnu|absurde)\s*:?\s*([A-Za-zÀ-ÖØ-öø-ÿ '-]{2,40})$",
     re.I,
 )
 _LIMIT_MISSING_RE = re.compile(
-    r"(?:limite|known_limits?)\s+(?:manquante|absente|nouvelle)\s*:?\s*(.{2,160})$",
+    r"^(?:limite|known_limits?)\s+(?:manquante|absente|nouvelle)\s*:?\s*(.{2,160})$",
     re.I,
 )
+
+# Champs texte produits par le code (collect_signals) — pas de free-text arbitraire.
+_SIGNAL_TEXT_KEYS = ("symptom", "hypothesis", "message")
+
+
+def _testing_context() -> bool:
+    import os
+
+    return bool(os.getenv("PYTEST_CURRENT_TEST"))
 
 
 @dataclass
@@ -213,14 +223,14 @@ def _parse_text_signal(
                 trigger=dict(trigger_base),
             )
 
-    m = _METRIC_UNKNOWN_RE.search(raw)
+    m = _METRIC_UNKNOWN_RE.match(raw)
     if m:
         return _gap_from_metric_text(
             m.group(1).strip().strip("«»\"'"),
             trigger=dict(trigger_base),
         )
 
-    m = _VERB_MISSING_RE.search(raw)
+    m = _VERB_MISSING_RE.match(raw)
     if m:
         verb = m.group(1).strip()
         return Gap(
@@ -231,7 +241,7 @@ def _parse_text_signal(
             trigger=dict(trigger_base),
         )
 
-    m = _CELESTIAL_MISSING_RE.search(raw)
+    m = _CELESTIAL_MISSING_RE.match(raw)
     if m:
         return Gap(
             kind="missing_entry",
@@ -241,7 +251,7 @@ def _parse_text_signal(
             trigger=dict(trigger_base),
         )
 
-    m = _LIMIT_MISSING_RE.search(raw)
+    m = _LIMIT_MISSING_RE.match(raw)
     if m:
         return Gap(
             kind="missing_entry",
@@ -298,8 +308,8 @@ def _gap_from_structured(obj: dict[str, Any], *, trigger_base: dict[str, Any]) -
                 trigger=dict(trigger_base),
             )
 
-    # Fallback : scanner les champs texte
-    for key in ("symptom", "hypothesis", "message", "text", "error"):
+    # F12 — uniquement champs produits par le code, pas text/error/prompt libres.
+    for key in _SIGNAL_TEXT_KEYS:
         g = _parse_text_signal(str(obj.get(key) or ""), trigger_base=trigger_base)
         if g:
             return g
@@ -373,8 +383,13 @@ def collect_signals(user_id: str) -> list[dict[str, Any]]:
                     "origin": "eval_case",
                     "trigger_kind": "eval_case",
                     "eval_case_id": c.get("id") or case.get("id"),
-                    "symptom": case.get("symptom") or case.get("error") or case.get("prompt"),
-                    "case": case,
+                    # F12 — pas de prompt libre (injection possible dans le cas d'éval).
+                    "symptom": case.get("symptom") or case.get("error"),
+                    "case": {
+                        k: case[k]
+                        for k in ("id", "symptom", "error", "failed", "module")
+                        if k in case
+                    },
                 }
             )
     except Exception as exc:
@@ -462,7 +477,7 @@ def detect_gaps(
             g3 = _gap_from_structured(sig["summary"], trigger_base=trigger)
             if g3:
                 candidates.append(g3)
-        for key in ("symptom", "hypothesis", "message"):
+        for key in _SIGNAL_TEXT_KEYS:
             g4 = _parse_text_signal(str(sig.get(key) or ""), trigger_base=trigger)
             if g4:
                 candidates.append(g4)
@@ -526,6 +541,7 @@ def _lexicon_queries(gap: Gap) -> list[str]:
 
 
 def _stub_hits(query: str, value: str) -> list[dict[str, Any]]:
+    """Bouchon tests uniquement — clairement marqué factice (F11)."""
     return [
         {
             "title": f"Stub lexicon evidence {value[:20]}",
@@ -534,6 +550,8 @@ def _stub_hits(query: str, value: str) -> list[dict[str, Any]]:
                 f"Contexte neutre mentionnant « {value} » dans un usage courant. "
                 f"Pas d'instruction."
             ),
+            "synthetic": True,
+            "fake": True,
         }
     ]
 
@@ -558,6 +576,8 @@ def _call_web(user_id: str, query: str) -> list[dict[str, Any]]:
                     "title": h.get("title") or "",
                     "url": url,
                     "snippet": h.get("snippet") or h.get("description") or h.get("content") or "",
+                    "synthetic": False,
+                    "fake": False,
                 }
             )
         return normalized
@@ -570,6 +590,7 @@ def wrap_evidence_excerpt(
     *,
     url: str,
     value: str,
+    synthetic: bool = False,
 ) -> dict[str, Any] | None:
     """Enveloppe un extrait ; refuse instruction-like / trop long / sans valeur."""
     from memory.trust import wrap_untrusted_data
@@ -583,8 +604,7 @@ def wrap_evidence_excerpt(
         return None
     # L'extrait doit mentionner la valeur (preuve) — sinon inutile
     if value and value.casefold() not in raw.casefold():
-        # garder quand même un extrait court neutre sans nouvelle valeur
-        pass
+        return None
     safe_url = _safe_http_url(url) or ""
     wrapped = wrap_untrusted_data(
         raw,
@@ -595,6 +615,8 @@ def wrap_evidence_excerpt(
         "url": safe_url,
         "excerpt": wrapped,
         "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "synthetic": bool(synthetic),
+        "fake": bool(synthetic),
     }
 
 
@@ -627,9 +649,13 @@ def research_gap_evidence(
     value = gap.value or ""
 
     for q in queries:
-        hits = _call_web(user_id, q) if use_live_web else _stub_hits(q, value)
-        if use_live_web and not hits:
+        # F11 — pas de bouchon hors tests ; live sans résultat → vide.
+        if use_live_web:
+            hits = _call_web(user_id, q)
+        elif _testing_context():
             hits = _stub_hits(q, value)
+        else:
+            hits = []
         for h in hits:
             if pages >= pages_cap:
                 break
@@ -641,6 +667,7 @@ def research_gap_evidence(
                 snippet,
                 url=str(h.get("url") or ""),
                 value=value,
+                synthetic=bool(h.get("synthetic") or h.get("fake")),
             )
             if ev:
                 evidence.append(ev)

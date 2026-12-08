@@ -12,7 +12,16 @@ class SelfCycleRunBody(BaseModel):
 
 
 def self_cycle_run(body: SelfCycleRunBody):
-    from self_improve.config import is_enabled, is_owner_user, owner_user_id, refresh
+    """Réservé au propriétaire — identité jeton prioritaire (F10)."""
+    from auth.bind_user import peek_bound_user
+    from self_improve.config import (
+        UserIdRequired,
+        is_enabled,
+        is_owner_user,
+        owner_user_id,
+        refresh,
+        require_user_id,
+    )
     from self_improve.scheduler import run_background_cycle
 
     refresh()
@@ -23,7 +32,22 @@ def self_cycle_run(body: SelfCycleRunBody):
             "error": "self_improve_disabled",
             "proposals": [],
         }
-    if not is_owner_user(body.user_id):
+
+    # F10 : ne jamais faire confiance au seul body.user_id client.
+    bound = peek_bound_user()
+    try:
+        uid = require_user_id(bound or body.user_id)
+    except UserIdRequired:
+        return {
+            "ok": False,
+            "ran": False,
+            "error": "owner_required",
+            "owner": owner_user_id(),
+            "proposals": [],
+        }
+    if bound:
+        uid = bound
+    if not is_owner_user(uid):
         return {
             "ok": False,
             "ran": False,
@@ -32,7 +56,7 @@ def self_cycle_run(body: SelfCycleRunBody):
             "proposals": [],
         }
     return run_background_cycle(
-        body.user_id,
+        uid,
         max_research=body.max_research,
         persist_proposals=True,
         require_owner=True,
