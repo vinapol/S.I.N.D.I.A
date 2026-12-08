@@ -98,26 +98,40 @@ def ensure_workspace_dir(slug: str, user_id: str | None = None) -> Path:
 
 
 def _chown_workspace_for_ide(path: Path) -> None:
-    """Attribue le workspace à uid/gid 1000 si possible (image IDE non-root)."""
+    """Attribue le workspace à uid/gid 1000 si possible (image IDE non-root).
+
+    Utilise ``os.lchown`` (équivalent ``chown -h``) pour ne jamais suivre
+    de lien symbolique vers une cible hors workspace.
+    """
     import os
     import stat as stmod
 
+    def _lchown_nofollow(target: Path) -> None:
+        # Ne pas suivre les symlinks (os.chown les derefencerait).
+        if target.is_symlink():
+            return
+        os.lchown(target, 1000, 1000)
+
     try:
-        os.chown(path, 1000, 1000)
+        _lchown_nofollow(path)
     except OSError:
         # Sans capabilities CAP_CHOWN : best-effort chmod u+rwx pour le propriétaire.
         try:
-            mode = path.stat().st_mode
+            if path.is_symlink():
+                return
+            mode = path.lstat().st_mode
             path.chmod(mode | stmod.S_IRWXU)
         except OSError:
             return
         return
     for child in (path / ".home", path / ".ide_owner"):
-        if child.exists():
-            try:
-                os.chown(child, 1000, 1000)
-            except OSError:
-                pass
+        # Ne jamais suivre / chown une cible via symlink (fuite hors workspace).
+        if not child.exists(follow_symlinks=False) or child.is_symlink():
+            continue
+        try:
+            _lchown_nofollow(child)
+        except OSError:
+            pass
 
 
 def assert_workspace_owner(slug: str, user_id: str | None = None) -> Path:

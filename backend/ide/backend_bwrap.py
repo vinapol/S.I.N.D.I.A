@@ -4,8 +4,8 @@ Limitations documentées (v1) :
 - Pas d'install paquet, pas de processus longs (timeout court).
 - Isolation partielle (namespaces) ; moins forte que podman.
 - Exécution host binaries visibles via bind /usr /bin (read-only).
-- Limites : cgroup v2 (memory/pids) si délégué, sinon RLIMIT_AS/CPU
-  (pas RLIMIT_NPROC user-wide). Prefère Podman pour des cgroups réels.
+- Limites : cgroup v2 (memory/pids) si délégué + RLIMIT_AS/NPROC/CPU
+  (NPROC conserve un filet anti fork-bomb si cgroup non délégué).
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ from ide.types import error_result, make_result
 def _try_enter_cgroup() -> None:
     """Best-effort cgroup v2 (F16) — mémoire + pids pour ce process tree.
 
-    ``RLIMIT_NPROC`` compte *tout* l'utilisateur : retiré. Prefère un sous-cgroup
-    délégué si writable ; sinon RLIMIT_AS / RLIMIT_CPU seulement.
+    Prefère un sous-cgroup délégué si writable. ``RLIMIT_NPROC`` reste appliqué
+    en filet (anti fork-bomb) même quand la délégation cgroup échoue.
     """
     mem_bytes = max(256, int(config.IDE_MEMORY_MB)) * 1024 * 1024
     pids = max(16, int(config.IDE_PIDS))
@@ -52,13 +52,19 @@ def _try_enter_cgroup() -> None:
 
 
 def _preexec_limits() -> None:
-    """Limites process : cgroup v2 si possible, sinon AS/CPU (pas NPROC user-wide)."""
+    """Limites process : cgroup v2 si possible + AS/NPROC/CPU (filet fork-bomb)."""
     _try_enter_cgroup()
     # Marge pour Node (F16) : plancher 512 MiB même si IDE_MEMORY_MB bas.
     mem_bytes = max(512, int(config.IDE_MEMORY_MB)) * 1024 * 1024
+    nproc = max(16, int(config.IDE_PIDS))
     cpu_s = max(1, int(float(config.IDE_EXEC_TIMEOUT_S)))
     try:
         resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+    except (ValueError, OSError):
+        pass
+    try:
+        # Filet anti fork-bomb : cgroup pids.max peut être indisponible (no délégation).
+        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
     except (ValueError, OSError):
         pass
     try:

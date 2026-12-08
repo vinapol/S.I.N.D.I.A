@@ -75,14 +75,40 @@ def test_f20_probe_cache(monkeypatch):
     probe.clear_probe_cache_for_tests()
 
 
-def test_f16_bwrap_no_nproc_in_preexec():
+def test_f16_bwrap_keeps_nproc_in_preexec():
+    """Anti fork-bomb : RLIMIT_NPROC doit rester même avec cgroup best-effort."""
     import inspect
 
     from ide import backend_bwrap as bw
 
     src = inspect.getsource(bw._preexec_limits)
-    assert "RLIMIT_NPROC" not in src
+    assert "RLIMIT_NPROC" in src
     assert "RLIMIT_AS" in src
+    assert "IDE_PIDS" in src
+
+
+def test_f21_chown_does_not_follow_symlinks(tmp_path, monkeypatch):
+    """os.chown suivrait un symlink hors workspace ; lchown / skip requis."""
+    from ide import paths as paths_mod
+
+    monkeypatch.setattr(paths_mod.config, "SINDIA_IDE_ROOT", str(tmp_path))
+    outside = tmp_path / "outside-secret"
+    outside.write_text("keep-owner", encoding="utf-8")
+    before = outside.stat()
+
+    ws = tmp_path / "ws" / "u1" / "demo"
+    ws.mkdir(parents=True)
+    (ws / ".ide_owner").write_text("u1", encoding="utf-8")
+    # .home pointe hors workspace — ne doit PAS chown la cible.
+    (ws / ".home").symlink_to(outside)
+
+    paths_mod._chown_workspace_for_ide(ws)
+
+    after = outside.stat()
+    assert (after.st_uid, after.st_gid) == (before.st_uid, before.st_gid)
+    assert (ws / ".home").is_symlink()
+    assert not (ws / ".ide_owner").is_symlink()
+    assert ws.is_dir() and not ws.is_symlink()
 
 
 def test_containerfile_ignore_scripts():
