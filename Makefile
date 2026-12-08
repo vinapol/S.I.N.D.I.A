@@ -138,9 +138,16 @@ desktop: ## App desktop Tauri (loopback ; Vite sur $(FRONTEND_PORT) s'il tourne 
 mobile-env: ## Écrit EXPO_PUBLIC_API_BASE (IPv4 LAN) dans mobile/.env
 	@echo "→ Mobile : l'API doit écouter le LAN — make backend SINDIA_BIND_LAN=1"
 	@echo "  (AUTH_ENABLED=1 + mot de passe bootstrap non trivial)"
+	@echo "  F24 : ne mets PAS EXPO_PUBLIC_AUTH_PASSWORD — saisie à l'écran LoginGate"
 	./scripts/mobile-lan-env.sh
 
-mobile: mobile-env ## Lance l'app mobile (Expo --lan). Prérequis : make backend SINDIA_BIND_LAN=1
+# F24 — Metro en local par défaut (bundle non exposé au Wi-Fi voisin).
+# Pour LAN : make mobile-lan
+mobile: ## Lance Expo en localhost (évite fuite du bundle sur le Wi-Fi)
+	@echo "→ Metro localhost (F24). Pour Wi-Fi : make mobile-lan"
+	cd $(MOBILE) && exec env -u CI script -qec "npx expo start --localhost" /dev/null
+
+mobile-lan: mobile-env ## Expo --lan (prérequis : make backend SINDIA_BIND_LAN=1)
 	cd $(MOBILE) && exec env -u CI script -qec "npx expo start --lan" /dev/null
 
 speak: ## Synthétise TEXT avec Pocket TTS (make speak TEXT="...")

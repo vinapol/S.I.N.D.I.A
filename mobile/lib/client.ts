@@ -16,10 +16,29 @@ export const DEFAULT_USER_ID =
 
 /** Auth mobile — Bearer (AUTH_ENABLED côté backend). */
 const AUTH_USER = process.env.EXPO_PUBLIC_AUTH_USER ?? DEFAULT_USER_ID;
-const AUTH_PASSWORD = process.env.EXPO_PUBLIC_AUTH_PASSWORD ?? "";
+// F24 — ne jamais embarquer le mot de passe dans le bundle EXPO_PUBLIC_*.
+// Le mot de passe se saisit à l'écran (setAuthCredentials) ; le jeton reste en mémoire.
+let _sessionUser = AUTH_USER;
+let _sessionPassword: string | null = null;
 
 let _token: string | null = null;
 let _loginPromise: Promise<string | null> | null = null;
+
+/** Enregistre identifiants saisis (pas via EXPO_PUBLIC_AUTH_PASSWORD). */
+export function setAuthCredentials(userId: string, password: string): void {
+  _sessionUser = (userId || AUTH_USER).trim() || AUTH_USER;
+  _sessionPassword = password || null;
+  _token = null;
+}
+
+export function clearAuthSession(): void {
+  _sessionPassword = null;
+  _token = null;
+}
+
+export function hasAuthCredentials(): boolean {
+  return Boolean(_sessionPassword);
+}
 
 export type ChatReply = {
   ok: boolean;
@@ -30,7 +49,10 @@ export type ChatReply = {
 };
 
 const AUTH_401 =
-  "Authentification refusée (HTTP 401). Renseigne EXPO_PUBLIC_AUTH_USER et EXPO_PUBLIC_AUTH_PASSWORD dans mobile/.env — les mêmes valeurs que le compte backend (AUTH_BOOTSTRAP_USER / AUTH_BOOTSTRAP_PASSWORD quand AUTH_ENABLED=1).";
+  "Authentification refusée (HTTP 401). Connecte-toi avec le compte backend (pas de mot de passe dans le bundle).";
+
+const AUTH_REQUIRED =
+  "Connexion requise : saisis utilisateur et mot de passe (jamais EXPO_PUBLIC_AUTH_PASSWORD).";
 
 function err(res: Response, fallback: string): Error {
   if (res.status === 401) return new Error(AUTH_401);
@@ -38,9 +60,12 @@ function err(res: Response, fallback: string): Error {
 }
 
 export async function login(
-  user_id = AUTH_USER,
-  password = AUTH_PASSWORD,
+  user_id = _sessionUser,
+  password: string | null = _sessionPassword,
 ): Promise<string | null> {
+  if (!password) {
+    throw new Error(AUTH_REQUIRED);
+  }
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -55,14 +80,19 @@ export async function login(
   }
   _token = typeof data?.token === "string" ? data.token : null;
   if (!_token) throw new Error("login sans token");
+  _sessionUser = user_id;
+  _sessionPassword = password;
   return _token;
 }
 
-/** Assure un Bearer valide (login auto via EXPO_PUBLIC_AUTH_*). */
+/** Assure un Bearer valide (credentials saisis, jamais le bundle). */
 export async function ensureAuth(): Promise<void> {
   if (_token) return;
+  if (!_sessionPassword) {
+    throw new Error(AUTH_REQUIRED);
+  }
   if (!_loginPromise) {
-    _loginPromise = login().finally(() => {
+    _loginPromise = login(_sessionUser, _sessionPassword).finally(() => {
       _loginPromise = null;
     });
   }
