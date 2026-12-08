@@ -7,6 +7,7 @@ from api._deps import *  # noqa: F403
 
 router = APIRouter(tags=["ide"])
 
+from api.handlers.ide.ide_preview import ide_preview as _ide_preview
 from api.handlers.ide.ide_status import ide_status as _ide_status
 from api.handlers.ide.ide_approvals import (
     ide_approvals_accept as _ide_approvals_accept,
@@ -14,6 +15,18 @@ from api.handlers.ide.ide_approvals import (
     ide_approvals_reject as _ide_approvals_reject,
 )
 
+router.add_api_route(
+    '/ide/preview/{slug}/{path:path}',
+    _ide_preview,
+    methods=['GET'],
+    name='ide_preview',
+)
+router.add_api_route(
+    '/ide/preview/{slug}',
+    _ide_preview,
+    methods=['GET'],
+    name='ide_preview_index',
+)
 router.add_api_route(
     '/ide/status',
     _ide_status,
