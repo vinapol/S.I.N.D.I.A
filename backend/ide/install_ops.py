@@ -158,30 +158,56 @@ def npm_ci(
 ) -> dict[str, Any]:
     """``npm ci`` depuis package-lock.json, HITL obligatoire si configuré.
 
-    L'egress de cette phase est limité à ``registry.npmjs.org``.
-    Le runtime hors install reste ``--network none``.
+    Egress : proxy filtrant ``registry.npmjs.org`` uniquement (pas pasta libre).
+    Chaque ``resolved`` du lockfile est validé. ``.npmrc`` workspace ignoré.
+    Runtime hors install : ``--network none``.
     """
     t0 = time.monotonic()
     try:
+        from ide.npm_lock_validate import LockfileError, validate_lockfile
         from ide.paths import PathError, workspace_dir
 
         try:
             ws = workspace_dir(slug)
         except PathError as exc:
             return error_result(str(exc), duration_ms=_ms(t0))
-        if not (ws / "package-lock.json").is_file():
+        lock_path = ws / "package-lock.json"
+        if not lock_path.is_file() or lock_path.is_symlink():
             return error_result(
                 "package-lock.json absent — npm ci refusé",
                 duration_ms=_ms(t0),
                 rejected=True,
             )
-        display = [
+        try:
+            lock_summary = validate_lockfile(lock_path)
+        except LockfileError as exc:
+            return error_result(
+                f"lockfile refusé: {exc}",
+                duration_ms=_ms(t0),
+                rejected=True,
+            )
+
+        display = list(lock_summary["packages"]) or [
             {
-                "name": "(lockfile)",
+                "name": "(aucune dépendance)",
                 "version": "package-lock.json",
                 "raw": "npm ci --ignore-scripts",
+                "host": "registry.npmjs.org",
             }
         ]
+        hosts = list(lock_summary.get("hosts") or ["registry.npmjs.org"])
+        lock_sha = str(lock_summary["sha256"])
+
+        # Quota avant proposition / exécution
+        fits, snap = _node_modules_quota(slug)
+        if not fits:
+            return error_result(
+                f"quota disque dépassé avant npm ci (IDE_DISK_MB={snap.get('limit_mb')})",
+                duration_ms=_ms(t0),
+                quota=snap,
+                rejected=True,
+            )
+
         if config.IDE_REQUIRE_HITL:
             proposal_id = str(uuid.uuid4())
             uid = (user_id or "").strip()
@@ -193,15 +219,18 @@ def npm_ci(
                 "user_id": uid,
                 "manager": "npm_ci",
                 "packages": display,
-                "versions": ["package-lock.json"],
+                "hosts": hosts,
+                "lockfile_sha256": lock_sha,
+                "versions": [p.get("version") or "" for p in display],
                 "created_at": time.time(),
                 "expires_at": time.time() + DEFAULT_HITL_TTL_S,
                 "network": {
-                    "mode": "npm_registry_proxy",
+                    "mode": "filtering_proxy",
                     "egress": ["registry.npmjs.org"],
                     "runtime": "none",
                     "note": (
-                        "npm ci via proxy limité à registry.npmjs.org. "
+                        "npm ci via proxy filtrant (registry.npmjs.org seulement). "
+                        "Pas de pasta/LAN libre. .npmrc workspace ignoré. "
                         "Hors install : --network none."
                     ),
                 },
@@ -219,12 +248,19 @@ def npm_ci(
                 proposal_id=proposal_id,
                 manager="npm_ci",
                 packages=display,
+                hosts=hosts,
+                lockfile_sha256=lock_sha,
                 hitl_pending=True,
                 installed=False,
-                stdout=_format_hitl_summary("npm_ci", display),
+                stdout=_format_npm_ci_hitl_summary(display, hosts, lock_sha),
             )
         return _execute_npm_ci(
-            backend, slug, timeout_s=timeout_s, t0=t0, proposal_id=None
+            backend,
+            slug,
+            timeout_s=timeout_s,
+            t0=t0,
+            proposal_id=None,
+            expected_lock_sha=lock_sha,
         )
     except Exception as exc:  # noqa: BLE001
         _LOG.warning("npm_ci error: %s", type(exc).__name__)
@@ -352,12 +388,14 @@ def install_execute_approved(
         ws_slug = str(prop.get("slug") or slug)
 
         if mgr == "npm_ci":
+            expected_sha = str(prop.get("lockfile_sha256") or "").strip()
             result = _execute_npm_ci(
                 backend,
                 ws_slug,
                 timeout_s=timeout_s,
                 t0=t0,
                 proposal_id=key,
+                expected_lock_sha=expected_sha or None,
             )
         else:
             result = _execute_install(
@@ -369,9 +407,13 @@ def install_execute_approved(
                 t0=t0,
                 proposal_id=key,
             )
-        if result.get("status") == "ok":
+        # Ne marque « executed » que si réellement OK (pas stub npm manquant).
+        if result.get("status") == "ok" and not result.get("npm_unavailable"):
             prop["status"] = "executed"
             prop["executed_at"] = time.time()
+        else:
+            # Jeton déjà consommé ; proposition reste approved pour audit.
+            prop["last_error"] = result.get("error") or result.get("status")
         result = dict(result)
         result["proposal_id"] = key
         result["approved"] = True
@@ -549,6 +591,25 @@ def _format_hitl_summary(manager: str, packages: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def _format_npm_ci_hitl_summary(
+    packages: list[dict[str, str]],
+    hosts: list[str],
+    lock_sha: str,
+) -> str:
+    lines = [
+        "HITL npm ci:",
+        f"  lockfile_sha256: {lock_sha}",
+        f"  hosts: {', '.join(hosts) or 'registry.npmjs.org'}",
+        "  packages:",
+    ]
+    for p in packages[:50]:
+        host = p.get("host") or "registry.npmjs.org"
+        lines.append(f"    - {p.get('name')} @ {p.get('version')} ({host})")
+    if len(packages) > 50:
+        lines.append(f"    … +{len(packages) - 50} autres")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # Exécution (stub offline-safe)
 # ---------------------------------------------------------------------------
@@ -558,12 +619,36 @@ def _npm_ci_argv() -> list[str]:
     return ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
 
 
-def _npm_ci_env() -> dict[str, str]:
-    return {
+def _npm_ci_env(proxy_url: str | None = None) -> dict[str, str]:
+    """Env npm : registry officiel + ignore configs workspace + proxy forcé."""
+    env = {
         "npm_config_registry": "https://registry.npmjs.org/",
         "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/",
         "npm_config_ignore_scripts": "true",
+        # Ignore .npmrc du workspace / home (Ultron).
+        "npm_config_userconfig": "/dev/null",
+        "npm_config_globalconfig": "/dev/null",
+        "npm_config_omit_lockfile_registry_url": "false",
+        "NPM_CONFIG_USERCONFIG": "/dev/null",
+        "NPM_CONFIG_GLOBALCONFIG": "/dev/null",
     }
+    if proxy_url:
+        env.update(
+            {
+                "HTTP_PROXY": proxy_url,
+                "HTTPS_PROXY": proxy_url,
+                "ALL_PROXY": proxy_url,
+                "http_proxy": proxy_url,
+                "https_proxy": proxy_url,
+                "all_proxy": proxy_url,
+                "NO_PROXY": "",
+                "no_proxy": "",
+                "npm_config_proxy": proxy_url,
+                "npm_config_https_proxy": proxy_url,
+                "npm_config_noproxy": "",
+            }
+        )
+    return env
 
 
 def _node_modules_quota(slug: str) -> tuple[bool, dict[str, Any]]:
@@ -576,6 +661,54 @@ def _node_modules_quota(slug: str) -> tuple[bool, dict[str, Any]]:
     return (not bool(snap.get("over_soft"))), snap
 
 
+def _cleanup_node_modules(slug: str) -> None:
+    """Supprime node_modules après dépassement de quota (best-effort)."""
+    import shutil
+
+    from ide.paths import workspace_dir
+
+    try:
+        nm = workspace_dir(slug) / "node_modules"
+        if nm.is_dir() and not nm.is_symlink():
+            shutil.rmtree(nm, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        _LOG.warning("cleanup node_modules failed for %s", slug)
+
+
+def _hide_workspace_npmrc(slug: str):
+    """Context manager : masque ``.npmrc`` workspace pendant npm ci."""
+    from contextlib import contextmanager
+
+    from ide.paths import workspace_dir
+
+    @contextmanager
+    def _cm():
+        ws = workspace_dir(slug)
+        npmrc = ws / ".npmrc"
+        backup = ws / ".npmrc.sindia-bak"
+        moved = False
+        try:
+            if npmrc.exists() or npmrc.is_symlink():
+                try:
+                    if backup.exists() or backup.is_symlink():
+                        backup.unlink()
+                    npmrc.rename(backup)
+                    moved = True
+                except OSError:
+                    moved = False
+            yield
+        finally:
+            if moved and backup.exists():
+                try:
+                    if npmrc.exists() or npmrc.is_symlink():
+                        npmrc.unlink()
+                    backup.rename(npmrc)
+                except OSError:
+                    pass
+
+    return _cm()
+
+
 def _execute_npm_ci(
     backend: ExecBackend,
     slug: str,
@@ -583,12 +716,39 @@ def _execute_npm_ci(
     timeout_s: float | None,
     t0: float,
     proposal_id: str | None,
+    expected_lock_sha: str | None = None,
 ) -> dict[str, Any]:
     """Exécute npm ci. Fake : marqueur local, aucun réseau."""
+    from ide.npm_lock_validate import LockfileError, assert_lockfile_unchanged, validate_lockfile
+    from ide.paths import PathError, workspace_dir
+
     argv = _npm_ci_argv()
-    env = _npm_ci_env()
     backend_name = getattr(backend, "name", "")
     egress = ["registry.npmjs.org"]
+
+    try:
+        ws = workspace_dir(slug)
+        lock_path = ws / "package-lock.json"
+        if expected_lock_sha:
+            lock_summary = assert_lockfile_unchanged(lock_path, expected_lock_sha)
+        else:
+            lock_summary = validate_lockfile(lock_path)
+    except (PathError, LockfileError) as exc:
+        return error_result(str(exc), duration_ms=_ms(t0), rejected=True)
+
+    fits0, snap0 = _node_modules_quota(slug)
+    if not fits0:
+        return error_result(
+            f"quota disque dépassé avant npm ci (IDE_DISK_MB={snap0.get('limit_mb')})",
+            duration_ms=_ms(t0),
+            quota=snap0,
+        )
+
+    # Délai max borné
+    max_t = float(getattr(config, "IDE_EXEC_TIMEOUT_S", 120.0))
+    effective_timeout = min(float(timeout_s) if timeout_s is not None else max_t, max_t)
+
+    env = _npm_ci_env()
 
     if backend_name == "fake":
         marker_rel = ".ide/npm-ci.json"
@@ -597,8 +757,12 @@ def _execute_npm_ci(
                 "manager": "npm_ci",
                 "argv": argv,
                 "env_registry": env["npm_config_registry"],
+                "env_userconfig": env["npm_config_userconfig"],
                 "egress": egress,
+                "proxy": "filtering_proxy",
                 "runtime_network": "none",
+                "lockfile_sha256": lock_summary["sha256"],
+                "hosts": lock_summary.get("hosts") or egress,
                 "proposal_id": proposal_id,
             },
             ensure_ascii=False,
@@ -613,60 +777,78 @@ def _execute_npm_ci(
             "(nm / '.installed').write_text('ok', encoding='utf-8')\n"
             "print(p.as_posix())\n"
         )
-        result = backend.exec(
-            slug,
-            ["python3", "-c", script],
-            cwd=".",
-            stdin=payload,
-            timeout_s=timeout_s,
-        )
+        with _hide_workspace_npmrc(slug):
+            result = backend.exec(
+                slug,
+                ["python3", "-c", script],
+                cwd=".",
+                stdin=payload,
+                timeout_s=effective_timeout,
+            )
         out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
         fits, snap = _node_modules_quota(slug)
         out["node_modules_fits"] = fits
         out["quota"] = snap
         out["install_egress"] = egress
         out["network_runtime"] = "none"
+        out["network_install"] = "filtering_proxy"
+        out["lockfile_sha256"] = lock_summary["sha256"]
+        out["hosts"] = lock_summary.get("hosts") or egress
         out["argv"] = argv
         out["manager"] = "npm_ci"
         if out.get("status") == "ok" and not fits:
-            limit = snap.get("limit_mb")
+            _cleanup_node_modules(slug)
             out["status"] = "error"
-            out["error"] = (
-                f"node_modules dépasse IDE_DISK_MB={limit}"
-            )
+            out["error"] = f"node_modules dépasse IDE_DISK_MB={snap.get('limit_mb')}"
+            out["cleaned_up"] = True
         elif out.get("status") == "ok":
             out["installed"] = True
             out["files_changed"] = list(
-                dict.fromkeys([*(out.get("files_changed") or []), marker_rel, "node_modules/.installed"])
+                dict.fromkeys(
+                    [*(out.get("files_changed") or []), marker_rel, "node_modules/.installed"]
+                )
             )
         out.setdefault("duration_ms", _ms(t0))
         return out
 
     runner = getattr(backend, "exec_npm_ci", None)
-    if callable(runner):
-        result = runner(slug, argv, env=env, timeout_s=timeout_s)
-        out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
-    else:
-        out = make_result(
-            status="ok",
-            exit_code=0,
-            stdout=(
-                "npm ci non exécuté : backend sans phase proxy registry.npmjs.org. "
-                "Runtime hors install : --network none."
-            ),
-            offline_stub=True,
+    if not callable(runner):
+        # Ultron : npm indisponible → erreur, ne pas marquer exécuté.
+        return error_result(
+            "npm ci indisponible: backend sans exec_npm_ci / proxy filtrant",
+            duration_ms=_ms(t0),
+            npm_unavailable=True,
+            manager="npm_ci",
+            proposal_id=proposal_id,
             argv=argv,
         )
+
+    with _hide_workspace_npmrc(slug):
+        result = runner(slug, argv, env=env, timeout_s=effective_timeout)
+    out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
+
+    if out.get("npm_unavailable"):
+        out["status"] = "error"
+        out.setdefault(
+            "error",
+            "npm indisponible dans le bac à sable",
+        )
+
     fits, snap = _node_modules_quota(slug)
     out["node_modules_fits"] = fits
     out["quota"] = snap
     out["install_egress"] = egress
     out["network_runtime"] = "none"
+    out["network_install"] = out.get("network_install") or "filtering_proxy"
     out["manager"] = "npm_ci"
     out["proposal_id"] = proposal_id
+    out["lockfile_sha256"] = lock_summary["sha256"]
+    out["hosts"] = lock_summary.get("hosts") or egress
     if out.get("status") == "ok" and not fits:
+        _cleanup_node_modules(slug)
         out["status"] = "error"
         out["error"] = f"node_modules dépasse IDE_DISK_MB={snap.get('limit_mb')}"
+        out["cleaned_up"] = True
     out.setdefault("duration_ms", _ms(t0))
     return out
 

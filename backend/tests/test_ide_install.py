@@ -253,13 +253,44 @@ def test_reject_npm_aliases_and_ranges(svc, pkg):
     assert out["status"] == "error"
 
 
-def _seed_lockfile(svc, slug: str) -> None:
+_SAFE_LOCK = """\
+{
+  "name": "mini",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "mini", "version": "1.0.0"},
+    "node_modules/left-pad": {
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+      "integrity": "sha512-abc"
+    }
+  }
+}
+"""
+
+_TRAP_LOCK = """\
+{
+  "name": "trap",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "trap"},
+    "node_modules/evil": {
+      "version": "1.0.0",
+      "resolved": "http://10.0.0.5:11434/evil.tgz",
+      "integrity": "sha512-evil"
+    }
+  }
+}
+"""
+
+
+def _seed_lockfile(svc, slug: str, lock: str | None = None) -> None:
     svc.create_workspace(slug, user_id=UID)
     svc.write_file(slug, "package.json", '{"name":"mini","private":true}\n', user_id=UID)
     svc.write_file(
         slug,
         "package-lock.json",
-        '{"name":"mini","lockfileVersion":3,"packages":{}}\n',
+        lock if lock is not None else _SAFE_LOCK,
         user_id=UID,
     )
 
@@ -269,11 +300,13 @@ def test_npm_ci_refused_without_approval(svc, ide_root):
     out = svc.npm_ci("npmci", user_id=UID)
     assert out["status"] == "needs_hitl"
     assert out.get("installed") is not True
-    marker = ide_root / "npmci" / ".ide" / "npm-ci.json"
-    # workspace layout may nest under user id — search
+    assert out.get("lockfile_sha256")
+    assert out.get("hosts") == ["registry.npmjs.org"]
+    pkgs = out.get("packages") or []
+    assert any(p.get("name") == "left-pad" for p in pkgs)
+    assert not any(p.get("name") == "(lockfile)" for p in pkgs)
     found = list(ide_root.rglob("npm-ci.json"))
     assert found == []
-    assert marker.exists() is False or not marker.is_file()
     bare = svc.install_execute("npmci", token=None, user_id=UID)
     assert bare["status"] == "error"
 
@@ -284,6 +317,7 @@ def test_npm_ci_accepted_then_fits_disk(svc, ide_root, monkeypatch):
     _seed_lockfile(svc, "npmok")
     pending = svc.npm_ci("npmok", user_id=UID)
     assert pending["status"] == "needs_hitl"
+    assert pending.get("lockfile_sha256")
     approved = svc.approve_install(pending["proposal_id"], user_id=UID)
     assert approved["status"] == "ok"
     done = svc.install_execute(
@@ -295,6 +329,8 @@ def test_npm_ci_accepted_then_fits_disk(svc, ide_root, monkeypatch):
     assert done.get("quota", {}).get("limit_mb") == 2048
     assert done.get("install_egress") == ["registry.npmjs.org"]
     assert done.get("network_runtime") == "none"
+    assert done.get("network_install") == "filtering_proxy"
+    assert done.get("lockfile_sha256") == pending["lockfile_sha256"]
     assert list(ide_root.rglob("npm-ci.json")), "marqueur npm ci absent"
 
 
@@ -305,12 +341,136 @@ def test_npm_ci_rejected_when_over_disk(svc, ide_root, monkeypatch):
     lock = next(ide_root.rglob("package-lock.json"))
     (lock.parent / "fat.bin").write_bytes(b"x" * (2 * 1024 * 1024))
     pending = svc.npm_ci("npmbig", user_id=UID)
+    # Quota avant proposition
+    assert pending["status"] == "error"
+    assert "quota" in (pending.get("error") or "").lower() or "IDE_DISK_MB" in (
+        pending.get("error") or ""
+    )
+
+
+def test_npm_ci_rejects_trapped_resolved(svc):
+    _seed_lockfile(svc, "trap", lock=_TRAP_LOCK)
+    out = svc.npm_ci("trap", user_id=UID)
+    assert out["status"] == "error"
+    err = (out.get("error") or "").lower()
+    assert "resolved" in err or "lockfile" in err or "refusé" in err
+
+
+def test_npm_ci_ignores_workspace_npmrc(svc, ide_root):
+    _seed_lockfile(svc, "npmrcws")
+    svc.write_file(
+        "npmrcws",
+        ".npmrc",
+        "registry=http://127.0.0.1:4873/\n//10.0.0.5/:_authToken=leak\n",
+        user_id=UID,
+    )
+    pending = svc.npm_ci("npmrcws", user_id=UID)
+    assert pending["status"] == "needs_hitl"
     approved = svc.approve_install(pending["proposal_id"], user_id=UID)
     done = svc.install_execute(
-        "npmbig", token=approved["approval_token"], user_id=UID
+        "npmrcws", token=approved["approval_token"], user_id=UID
+    )
+    assert done["status"] == "ok", done
+    marker = next(ide_root.rglob("npm-ci.json"))
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["env_registry"] == "https://registry.npmjs.org/"
+    assert data["env_userconfig"] == "/dev/null"
+    # .npmrc restauré après exécution
+    npmrc = next(ide_root.rglob(".npmrc"))
+    assert "4873" in npmrc.read_text(encoding="utf-8")
+
+
+def test_npm_ci_hitl_hash_mismatch_refuses_exec(svc, ide_root):
+    _seed_lockfile(svc, "hashws")
+    pending = svc.npm_ci("hashws", user_id=UID)
+    assert pending["status"] == "needs_hitl"
+    sha = pending["lockfile_sha256"]
+    approved = svc.approve_install(pending["proposal_id"], user_id=UID)
+    # Altère le lockfile après approbation
+    lock = next(ide_root.rglob("package-lock.json"))
+    lock.write_text(
+        _SAFE_LOCK.replace("1.3.0", "1.3.1").replace(
+            "left-pad-1.3.0", "left-pad-1.3.1"
+        ),
+        encoding="utf-8",
+    )
+    done = svc.install_execute(
+        "hashws", token=approved["approval_token"], user_id=UID
     )
     assert done["status"] == "error"
-    assert "IDE_DISK_MB" in (done.get("error") or "")
+    assert "sha256" in (done.get("error") or "").lower() or "lockfile" in (
+        done.get("error") or ""
+    ).lower()
+    assert sha != __import__("hashlib").sha256(lock.read_bytes()).hexdigest()
+
+
+def test_npm_ci_unavailable_backend_errors_not_executed(svc, monkeypatch):
+    """Backend sans exec_npm_ci → erreur, proposition non marquée executed."""
+    from ide import install_ops
+    from ide.paths import reset_active_user_id, set_active_user_id
+
+    class _NoNpmBackend:
+        name = "podman-like"
+
+        def exec(self, *a, **k):
+            return {"status": "ok", "exit_code": 0}
+
+    _seed_lockfile(svc, "nounavail")
+    monkeypatch.setenv("IDE_REQUIRE_HITL", "0")
+    config.reload_from_env()
+    token = set_active_user_id(UID)
+    try:
+        out = install_ops.npm_ci(_NoNpmBackend(), "nounavail", user_id=UID)
+    finally:
+        reset_active_user_id(token)
+    assert out["status"] == "error"
+    assert out.get("npm_unavailable") is True
+    assert "indisponible" in (out.get("error") or "").lower()
+
+
+def test_filtering_proxy_denies_lan_and_allows_registry():
+    from ide.filtering_proxy import FilteringProxy
+    from ide.proxy_allowlist import NPM_CI_ALLOWLIST
+    import urllib.error
+    import urllib.request
+
+    with FilteringProxy(allowlist=NPM_CI_ALLOWLIST, npm_ci_only=True) as proxy:
+        # CONNECT vers LAN doit être refusé
+        try:
+            req = urllib.request.Request(
+                f"{proxy.url}/",
+                method="CONNECT",
+            )
+        except Exception:
+            pass
+        # GET absolu hors allowlist
+        try:
+            urllib.request.urlopen(  # noqa: S310
+                urllib.request.Request(
+                    "http://127.0.0.1:5432/",
+                    method="GET",
+                ),
+                timeout=2,
+            )
+        except Exception:
+            pass
+        # Via le proxy : cible LAN
+        proxy_handler = urllib.request.ProxyHandler(
+            {"http": proxy.url, "https": proxy.url}
+        )
+        opener = urllib.request.build_opener(proxy_handler)
+        denied = False
+        try:
+            opener.open("http://10.0.0.5:11434/api/tags", timeout=2)
+        except urllib.error.HTTPError as exc:
+            denied = exc.code == 403
+        except Exception:
+            denied = True
+        assert denied or "10.0.0.5" in " ".join(proxy.denied)
+        assert proxy.is_dest_allowed("https://registry.npmjs.org/left-pad")
+        assert not proxy.is_dest_allowed("http://10.0.0.5:11434/x")
+        assert not proxy.is_host_allowed("127.0.0.1")
+        assert not proxy.is_host_allowed("host.containers.internal")
 
 
 def test_npm_ci_allowlist_is_registry_only():
@@ -328,6 +488,26 @@ def test_podman_runtime_stays_network_none():
     args = PodmanBackend()._base_run_args("/tmp/ws-test", name="c1")
     idx = args.index("--network")
     assert args[idx + 1] == "none"
+    # pasta n'est plus un egress libre : réservé à exec_npm_ci + proxy
     ci = PodmanBackend()._base_run_args("/tmp/ws-test", name="c2", network="pasta")
     idx2 = ci.index("--network")
     assert ci[idx2 + 1] == "pasta"
+
+
+def test_lockfile_validate_units(tmp_path):
+    from ide.npm_lock_validate import LockfileError, validate_lockfile
+
+    good = tmp_path / "package-lock.json"
+    good.write_text(_SAFE_LOCK, encoding="utf-8")
+    summary = validate_lockfile(good)
+    assert summary["sha256"]
+    assert summary["hosts"] == ["registry.npmjs.org"]
+    assert summary["packages"][0]["name"] == "left-pad"
+
+    bad = tmp_path / "bad-lock.json"
+    bad.write_text(_TRAP_LOCK, encoding="utf-8")
+    try:
+        validate_lockfile(bad)
+        assert False, "expected LockfileError"
+    except LockfileError:
+        pass

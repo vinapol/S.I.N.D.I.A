@@ -167,11 +167,20 @@ class PodmanBackend(ExecBackend):
                 return error_result(str(exc), duration_ms=_ms(t0))
 
             container_cwd = "/ws" if (cwd or ".") in (".", "", "/") else f"/ws/{cwd.lstrip('/')}"
-            net = network if network in {"none", "pasta"} else "none"
+            # Runtime : none. pasta uniquement via exec_npm_ci (+ proxy filtrant).
+            net = "pasta" if network == "pasta" else "none"
             cmd = self._base_run_args(str(ws.resolve()), name=name, network=net)
             if env:
                 for k, v in env.items():
                     cmd.extend(["-e", f"{k}={v}"])
+            # Pendant npm ci (pasta) : écrase .npmrc workspace (Ultron).
+            if net == "pasta":
+                try:
+                    npmrc = ws / ".npmrc"
+                    if npmrc.exists() or npmrc.is_symlink():
+                        cmd.extend(["-v", "/dev/null:/ws/.npmrc:ro"])
+                except OSError:
+                    pass
 
             timeout = (
                 float(timeout_s)
@@ -184,8 +193,6 @@ class PodmanBackend(ExecBackend):
             runtime_timeout = max(1, int(math.ceil(timeout)) + 1)
             cmd.extend(["--timeout", str(runtime_timeout)])
             cmd.extend(["-w", container_cwd, self.image, *([str(a) for a in argv])])
-            # Le chemin ci-dessus reste --network none (défaut). npm ci passe
-            # par exec_npm_ci, jamais par cet exec runtime.
 
             run_kwargs: dict[str, Any] = {
                 "capture_output": True,
@@ -264,24 +271,88 @@ class PodmanBackend(ExecBackend):
         env: dict[str, str] | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
-        """Phase install : réseau pasta + registre npm uniquement.
+        """Phase install : proxy filtrant registry.npmjs.org (pas pasta libre).
 
-        ``exec`` runtime reste ``--network none``.
+        Architecture (Ultron) :
+        - proxy HTTP(S) allowlist sur 127.0.0.1 (hôte) ;
+        - conteneur via pasta **uniquement** pour joindre ce proxy (gateway) ;
+        - ``HTTPS_PROXY`` / ``npm_config_*_proxy`` forcés ; ``NO_PROXY`` vide ;
+        - runtime hors install : ``--network none`` (``exec`` par défaut).
+
+        Le proxy refuse tout hôte hors ``registry.npmjs.org`` (CONNECT/GET).
         """
-        from ide.proxy_allowlist import is_npm_ci_url_allowed
+        from ide.filtering_proxy import FilteringProxy
+        from ide.proxy_allowlist import NPM_CI_ALLOWLIST, is_npm_ci_url_allowed
 
-        registry = str((env or {}).get("npm_config_registry") or "")
+        base_env = dict(env or {})
+        registry = str(base_env.get("npm_config_registry") or "")
         if not is_npm_ci_url_allowed(registry):
             return error_result(
                 "egress npm ci refusé (seul registry.npmjs.org est autorisé)"
             )
-        return self.exec(
+
+        # Vérifie npm dans l'image avant de marquer quoi que ce soit.
+        probe = self.exec(
             slug,
-            argv,
-            env=env,
-            timeout_s=timeout_s,
-            network="pasta",
+            ["sh", "-c", "command -v npm >/dev/null && npm --version"],
+            timeout_s=min(30.0, float(timeout_s) if timeout_s else 30.0),
+            network="none",
         )
+        if not isinstance(probe, dict) or probe.get("status") != "ok":
+            return error_result(
+                "npm indisponible dans le bac à sable",
+                npm_unavailable=True,
+                probe=probe if isinstance(probe, dict) else None,
+            )
+
+        with FilteringProxy(allowlist=NPM_CI_ALLOWLIST, npm_ci_only=True) as proxy:
+            # Gateway hôte visible depuis pasta (pas de LAN libre côté appli :
+            # tout HTTP(S) doit passer le proxy filtrant).
+            proxy_url = proxy.url
+            # Depuis le conteneur pasta, 127.0.0.1 est le conteneur — on expose
+            # le proxy via l'IP gateway host.containers.internal uniquement pour
+            # le proxy (destinations filtrées ensuite).
+            container_proxy = f"http://host.containers.internal:{proxy.port}"
+            run_env = {
+                **base_env,
+                "HTTP_PROXY": container_proxy,
+                "HTTPS_PROXY": container_proxy,
+                "ALL_PROXY": container_proxy,
+                "http_proxy": container_proxy,
+                "https_proxy": container_proxy,
+                "all_proxy": container_proxy,
+                "NO_PROXY": "",
+                "no_proxy": "",
+                "npm_config_proxy": container_proxy,
+                "npm_config_https_proxy": container_proxy,
+                "npm_config_noproxy": "",
+                "npm_config_userconfig": "/dev/null",
+                "npm_config_globalconfig": "/dev/null",
+                "NPM_CONFIG_USERCONFIG": "/dev/null",
+                "NPM_CONFIG_GLOBALCONFIG": "/dev/null",
+                # Garde-fou : n'autorise pas un registry alternatif via env.
+                "npm_config_registry": "https://registry.npmjs.org/",
+            }
+            # pasta: map gateway pour joindre le proxy hôte ; pas d'egress
+            # applicatif hors proxy (lockfile pré-validé + proxy deny).
+            result = self.exec(
+                slug,
+                argv,
+                env=run_env,
+                timeout_s=timeout_s,
+                network="pasta",
+            )
+            out = dict(result) if isinstance(result, dict) else error_result("exec invalide")
+            out["network_install"] = "filtering_proxy"
+            out["proxy_url_host"] = proxy_url
+            out["proxy_denied"] = list(proxy.denied)
+            out["proxy_allowed_count"] = len(proxy.allowed)
+            out["install_egress"] = ["registry.npmjs.org"]
+            out["network_runtime"] = "none"
+            if proxy.denied and out.get("status") == "ok":
+                # Des tentatives hors allowlist ont été vues — signaler.
+                out["proxy_violations"] = list(proxy.denied)
+            return out
 
 
 def _ms(t0: float) -> int:
