@@ -64,6 +64,11 @@ def test_signature_copule_appartenance_est_un():
     assert signature("Paris est une ville") == {
         "sujet": "paris", "verbe": "est_un", "objet": "ville", "polarite": True,
     }
+    # « la » aligné positivement / négativement (revue Friday).
+    assert signature("Paris est la capitale")["verbe"] == "est_un"
+    assert signature("Paris n'est pas la capitale") == {
+        "sujet": "paris", "verbe": "est_un", "objet": "capitale", "polarite": False,
+    }
 
 
 def test_signature_copule_attribut_est():
@@ -133,6 +138,26 @@ def test_conflit_appartenance_polarite_opposee():
         signature("Paris est une ville"),
         signature("Paris n'est pas une ville"),
     )
+    assert _conflict_between(
+        signature("Paris est la capitale"),
+        signature("Paris n'est pas la capitale"),
+    )
+
+
+def test_conflit_appartenance_si_source_externe():
+    """User vs web/doc : objets différents → conflit (anti-poison RAG)."""
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="user",
+        source_b="doc:encyclo.txt",
+    )
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="web",
+        source_b="user",
+    )
 
 
 def test_conflit_attribut_objets_differents():
@@ -172,13 +197,23 @@ def test_detect_and_mark_marque_nouveau_et_rivaux():
 
 
 def test_detect_and_mark_appartenance_multi_sans_rival():
-    """Dauphins poissons puis mammifères : plus de marquage automatique."""
+    """Dauphins poissons puis mammifères (user↔user) : pas de marquage."""
     rival = {"id": "r1", "content": "les dauphins sont des poissons",
              "source": "user", "confiance": 1.0}
     conn = FakeConn(rivals=[rival])
     assert detect_and_mark(
-        conn, "moise", "les dauphins sont des mammifères", "n1"
+        conn, "moise", "les dauphins sont des mammifères", "n1", source="user"
     ) == []
+
+
+def test_detect_and_mark_appartenance_vs_web():
+    rival = {"id": "r1", "content": "les dauphins sont des poissons",
+             "source": "web", "confiance": 0.6}
+    conn = FakeConn(rivals=[rival])
+    out = detect_and_mark(
+        conn, "moise", "les dauphins sont des mammifères", "n1", source="user"
+    )
+    assert [r["id"] for r in out] == ["r1"]
 
 
 def test_detect_and_mark_ne_branche_rien_si_pas_de_rival():

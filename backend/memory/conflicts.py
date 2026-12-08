@@ -34,19 +34,30 @@ def __getattr__(name: str):
 
 _ARTICLE_RE = re.compile(r"^(?:les?|la|l'|un|une|des|de\s+la|du|de\s+l')\s+", re.I)
 
+# Articles d'appartenance — même liste pour copule positive et négation
+# (évite « est la capitale » → est vs « n'est pas la capitale » → est_un).
+_MEMBERSHIP_ARTICLE = r"(?:un|une|des|les?|la|l'|de\s+la|du|de\s+l')"
+_MEMBERSHIP_ARTICLE_RE = re.compile(rf"^{_MEMBERSHIP_ARTICLE}\s+", re.I)
+
 # Groupe 2 = article d'appartenance (capturé) ; absent → attribut à valeur unique.
 _COPULE_RE = re.compile(
-    r"(?i)^(.+?)\s+(?:est|sont)\s+(?:(un|une|des|de\s+la|du|de\s+l')\s+)?(.+?)\s*[.!?]?\s*$"
+    rf"(?i)^(.+?)\s+(?:est|sont)\s+(?:({_MEMBERSHIP_ARTICLE})\s+)?(.+?)\s*[.!?]?\s*$"
 )
 
 _NEG_RE = re.compile(r"(?i)^(.+?)\s+ne\s+(\S+?)(?:\s+(.+?))?\s+pas\s*(.*)$")
 
-_OBJ_APRES_PAS_RE = re.compile(r"^(?:de\s+la|de\s+l'|du|des|de|le|la|les|l'|un|une)\s+", re.I)
+# Strip objet après « pas » : articles + « de » partitif (mange pas de …).
+_OBJ_APRES_PAS_RE = re.compile(
+    rf"^(?:{_MEMBERSHIP_ARTICLE}|de)\s+", re.I
+)
 
 
 def _norm_objet_apres_pas(s: str) -> str:
     return _norm_entity(_OBJ_APRES_PAS_RE.sub("", (s or "").strip()))
 
+
+def _is_user_source(source: str | None) -> bool:
+    return (source or "user").strip().casefold() == "user"
 _VERBE_RE = re.compile(
     r"(?i)^(.+?)\s+(\S+?)\s+(?:(?:de\s+la|du|des|de|un|une|le|la|l')\s+)?(.+?)\s*[.!?]?\s*$"
 )
@@ -81,8 +92,8 @@ def signature(content: str, user_id: str | None = None) -> dict | None:
         if verbe == "sont":
             verbe = "est"
         objet_raw = (m.group(4) or m.group(3) or "").strip()
-        # Même distinction attribut / appartenance que la copule positive.
-        if verbe == "est" and _OBJ_APRES_PAS_RE.match(objet_raw):
+        # Même liste d'articles que la copule positive.
+        if verbe == "est" and _MEMBERSHIP_ARTICLE_RE.match(objet_raw):
             verbe = "est_un"
         return {"sujet": _norm_entity(m.group(1)),
                 "verbe": verbe,
@@ -109,14 +120,21 @@ def signature(content: str, user_id: str | None = None) -> dict | None:
     return None
 
 
-def _conflict_between(sig_a: dict | None, sig_b: dict | None) -> bool:
+def _conflict_between(
+    sig_a: dict | None,
+    sig_b: dict | None,
+    *,
+    source_a: str | None = None,
+    source_b: str | None = None,
+) -> bool:
     """Rivalité : polarité opposée sur le même triplet, ou attribut « est »
     à valeur unique avec un objet différent.
 
-    ``est_un`` (appartenance / classification) autorise plusieurs objets
-    positifs (« Paris est une ville » et « Paris est une capitale »).
+    ``est_un`` (appartenance) : multi-appartenance **user↔user** autorisée
+    (« Paris est une ville » + « … une capitale »). Dès qu'une source n'est
+    pas ``user`` (web, doc, …), objets différents → conflit (anti-poison RAG).
     TODO: si le graphe expose un jour des ensembles disjoints, deux
-    ``est_un`` vers des ensembles disjoints devront devenir un conflit.
+    ``est_un`` user vers des ensembles disjoints devront devenir un conflit.
     """
     if not sig_a or not sig_b:
         return False
@@ -124,13 +142,29 @@ def _conflict_between(sig_a: dict | None, sig_b: dict | None) -> bool:
         return False
     if sig_a["polarite"] != sig_b["polarite"]:
         return True
-    # Attribut à valeur unique seulement (« mon langage préféré est … »).
+    # Attribut à valeur unique (« mon langage préféré est … »).
     if sig_a["verbe"] == "est" and sig_a["objet"] != sig_b["objet"]:
+        return True
+    # Appartenance : multi OK seulement entre deux faits user.
+    if (
+        sig_a["verbe"] == "est_un"
+        and sig_a["objet"] != sig_b["objet"]
+        and not (
+            _is_user_source(source_a) and _is_user_source(source_b)
+        )
+    ):
         return True
     return False
 
 
-def find_rivals(conn, user_id: str, content: str, exclude_id: str | None = None) -> list[dict]:
+def find_rivals(
+    conn,
+    user_id: str,
+    content: str,
+    exclude_id: str | None = None,
+    *,
+    source: str | None = None,
+) -> list[dict]:
     """Faits vivants rivaux du contenu donné (sans marquage)."""
     sig = signature(content)
     if sig is None:
@@ -149,17 +183,40 @@ def find_rivals(conn, user_id: str, content: str, exclude_id: str | None = None)
     for row in rows or []:
         if exclude_id and str(row["id"]) == str(exclude_id):
             continue
-        if _conflict_between(sig, signature(row["content"])):
+        if _conflict_between(
+            sig,
+            signature(row["content"]),
+            source_a=source,
+            source_b=row.get("source"),
+        ):
             rivals.append(row)
     return rivals
 
 
-def detect_and_mark(conn, user_id: str, content: str, fact_id: str) -> list[dict]:
+def detect_and_mark(
+    conn,
+    user_id: str,
+    content: str,
+    fact_id: str,
+    *,
+    source: str | None = None,
+) -> list[dict]:
     """À l'écriture : marque conflit=TRUE sur le nouveau fait et ses rivaux.
 
     Les deux coexistent — rien n'est supprimé. Retourne les rivaux détectés.
     """
-    rivals = find_rivals(conn, user_id, content, exclude_id=fact_id)
+    if source is None:
+        try:
+            row = conn.execute(
+                "SELECT source FROM facts WHERE id = %s",
+                (str(fact_id),),
+            ).fetchone()
+            source = (row or {}).get("source") if row else None
+        except Exception:
+            source = None
+    rivals = find_rivals(
+        conn, user_id, content, exclude_id=fact_id, source=source
+    )
     if not rivals:
         return []
     ids = [str(r["id"]) for r in rivals] + [str(fact_id)]
@@ -233,7 +290,12 @@ def filter_winners(rows: list[dict]) -> list[dict]:
         sig = signature(row.get("content") or "")
         remplacé = False
         for i, g in enumerate(gagnants):
-            if not _conflict_between(sig, signature(g.get("content") or "")):
+            if not _conflict_between(
+                sig,
+                signature(g.get("content") or ""),
+                source_a=row.get("source"),
+                source_b=g.get("source"),
+            ):
                 continue
             if _rank(row) > _rank(g):
                 gagnants[i] = row
@@ -271,7 +333,13 @@ def resolve_fact(user_id: str, fact_id: str) -> dict:
         ).fetchone()
         if not winner:
             return {"ok": False, "error": "fait introuvable"}
-        losers = find_rivals(conn, user_id, winner["content"], exclude_id=str(winner["id"]))
+        losers = find_rivals(
+            conn,
+            user_id,
+            winner["content"],
+            exclude_id=str(winner["id"]),
+            source=winner.get("source"),
+        )
         conn.execute(
             "UPDATE facts SET conflit = FALSE WHERE id = ANY(%s)",
             ([str(l["id"]) for l in losers] + [str(winner["id"])],),

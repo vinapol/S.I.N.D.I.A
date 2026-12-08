@@ -51,7 +51,8 @@ def extract_candidates(content: str) -> list[dict]:
     from core.system_relations import is_system_relation
 
     est_pluriel = bool(_PLURIEL_RE.match(text))
-    if sig["verbe"] == "est":
+    # ``est_un`` (signature conflits) = même taxonomie subset/instance que ``est``.
+    if sig["verbe"] in ("est", "est_un"):
         kind = "subset" if est_pluriel else "instance"
         return [{"kind": kind, "gauche": sig["sujet"], "rel": "", "droite": sig["objet"]}]
     rel = sig["verbe"]
