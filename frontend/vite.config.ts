@@ -8,6 +8,8 @@ declare const process: { env: Record<string, string | undefined> };
 // Un lancement sur 5176 exige BACKEND_CORS_DEV=1 côté API.
 const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 const frontendPort = Number(process.env.FRONTEND_PORT ?? 5175);
+// I1 : loopback par défaut (pas d'écoute LAN). Opt-in : FRONTEND_HOST=0.0.0.0
+const frontendHost = process.env.FRONTEND_HOST?.trim() || "127.0.0.1";
 
 /** Proxy durable : évite les 502 brefs (restart backend / Gmail lent). */
 const proxyOpts = {
@@ -44,7 +46,7 @@ export default defineConfig({
   // Tauri attend Vite sur le port figé ; évite clearScreen qui masque les logs Rust.
   clearScreen: false,
   server: {
-    host: true,
+    host: frontendHost,
     port: frontendPort,
     strictPort: true,
     proxy: {
