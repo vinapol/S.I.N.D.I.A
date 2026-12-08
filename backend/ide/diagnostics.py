@@ -47,7 +47,12 @@ def run_diagnostics(
                 skipped.append(name)
                 continue
             ran.append(name)
-            result = backend.exec(slug, list(argv), cwd=".", timeout_s=timeout_s)
+            try:
+                result = backend.exec(
+                    slug, list(argv), cwd=".", timeout_s=timeout_s, network="none"
+                )
+            except TypeError:
+                result = backend.exec(slug, list(argv), cwd=".", timeout_s=timeout_s)
             diagnostics.extend(
                 _parse_output(
                     name,

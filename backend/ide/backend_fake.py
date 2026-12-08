@@ -43,6 +43,8 @@ class FakeBackend(ExecBackend):
         stdin: str | None = None,
         timeout_s: float | None = None,
         env: dict[str, str] | None = None,
+        network: str = "none",
+        **_extra: Any,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         self.calls.append(
@@ -52,6 +54,7 @@ class FakeBackend(ExecBackend):
                 "argv": list(argv),
                 "cwd": cwd,
                 "stdin": stdin,
+                "network": network or "none",
             }
         )
         try:

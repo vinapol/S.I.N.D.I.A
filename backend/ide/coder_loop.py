@@ -1,17 +1,22 @@
 """Boucle code workspace : qwen2.5-coder:7b + outils ide_*, max 4 tours.
 
-Lit, patche, diagnostics, tests, puis ``ide_export_patch``.
-Ne commit pas et ne push pas — le patch est pour le dépôt de l'utilisateur.
+Déclenchement **explicite** uniquement (``/ide …`` ou phrase déterministe).
+Écritures limitées à ``src/**`` (configs refusées). Actions LLM en allowlist.
+Ne commit / push jamais — export patch seulement.
 """
 
 from __future__ import annotations
 
 import re
+import threading
+import time
 from typing import Any, Callable
 
 from input.ollama_runtime import code_model
 
 MAX_TURNS = 4
+MAX_RUNS_PER_WINDOW = 6
+RATE_WINDOW_S = 300.0
 
 IDE_TOOL_NAMES = (
     "ide_fs_read",
@@ -22,23 +27,123 @@ IDE_TOOL_NAMES = (
     "ide_export_patch",
 )
 
-_WS_RE = re.compile(r"workspace\s+([a-z0-9][a-z0-9_-]{0,62})", re.I)
+# Allowlist stricte des actions LLM (pas de blocklist commit/push).
+ALLOWED_ACTIONS = frozenset(
+    {
+        "",
+        "write",
+        "patch",
+        "read",
+        "diagnose",
+        "test",
+        "export",
+        "skip",
+        "stop",
+        "noop",
+    }
+)
 
-# Actions que le modèle ne doit jamais déclencher.
-_FORBIDDEN_ACTIONS = frozenset({"commit", "push", "git_commit", "git_push"})
+# Configs / racines interdites même sous src/ (défense).
+_FORBIDDEN_BASENAMES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "tsconfig.json",
+        "jsconfig.json",
+        "vite.config.ts",
+        "vite.config.js",
+        "vite.config.mjs",
+        "vitest.config.ts",
+        "vitest.config.js",
+        "vitest.config.mjs",
+        "eslint.config.js",
+        "eslint.config.mjs",
+        "eslint.config.cjs",
+        ".eslintrc",
+        ".eslintrc.js",
+        ".eslintrc.cjs",
+        ".eslintrc.json",
+        ".npmrc",
+        "dockerfile",
+        "containerfile",
+        "makefile",
+        "gnumakefile",
+    }
+)
+_FORBIDDEN_PREFIXES = (
+    "tsconfig.",
+    "eslint",
+    "vitest.config.",
+    "vite.config.",
+    "jest.config.",
+    "webpack.config.",
+)
+
+# Commande explicite : /ide <slug> …  OU  "ide code <slug> …"
+_EXPLICIT_RE = re.compile(
+    r"(?is)^\s*(?:/ide|ide\s+code)\s+([a-z0-9][a-z0-9_-]{0,62})\b"
+)
 
 LlmFn = Callable[[str, str, tuple[str, ...]], dict[str, Any]]
 
+_rate_lock = threading.Lock()
+_rate_buckets: dict[str, list[float]] = {}
+
+
+def reset_coder_rate_for_tests() -> None:
+    with _rate_lock:
+        _rate_buckets.clear()
+
 
 def workspace_slug_from_message(message: str) -> str | None:
-    m = _WS_RE.search(message or "")
+    """Retourne le slug seulement pour une commande IDE explicite."""
+    m = _EXPLICIT_RE.match(message or "")
     if not m:
         return None
     return m.group(1).lower()
 
 
-def maybe_run_chat(user_id: str, message: str, *, llm: LlmFn | None = None) -> dict[str, Any] | None:
-    """None si le message ne vise pas un workspace IDE."""
+def is_write_path_allowed(rel: str) -> tuple[bool, str]:
+    """True si le chemin est sous ``src/`` et n'est pas une config refusée."""
+    raw = (rel or "").strip().replace("\\", "/")
+    if not raw or raw.startswith("/") or ".." in raw.split("/"):
+        return False, "chemin invalide"
+    norm = raw.lstrip("./")
+    if not norm.startswith("src/") and norm != "src":
+        return False, "écritures hors src/ refusées"
+    if norm == "src" or norm.endswith("/"):
+        return False, "cible non fichier"
+    base = norm.rsplit("/", 1)[-1].lower()
+    if base in _FORBIDDEN_BASENAMES:
+        return False, f"fichier de config refusé: {base}"
+    for prefix in _FORBIDDEN_PREFIXES:
+        if base.startswith(prefix):
+            return False, f"fichier de config refusé: {base}"
+    return True, ""
+
+
+def _rate_allow(user_id: str) -> bool:
+    uid = (user_id or "").strip() or "_"
+    now = time.monotonic()
+    with _rate_lock:
+        bucket = [t for t in _rate_buckets.get(uid, []) if now - t < RATE_WINDOW_S]
+        if len(bucket) >= MAX_RUNS_PER_WINDOW:
+            _rate_buckets[uid] = bucket
+            return False
+        bucket.append(now)
+        _rate_buckets[uid] = bucket
+        return True
+
+
+def maybe_run_chat(
+    user_id: str,
+    message: str,
+    *,
+    llm: LlmFn | None = None,
+) -> dict[str, Any] | None:
+    """None si pas de commande explicite ``/ide`` / ``ide code``."""
     slug = workspace_slug_from_message(message)
     if not slug:
         return None
@@ -62,44 +167,104 @@ def run_coder_loop(
     llm: LlmFn | None = None,
     max_turns: int = MAX_TURNS,
 ) -> dict[str, Any]:
+    uid = (user_id or "").strip()
+    if not uid:
+        return {
+            "ok": False,
+            "reply": "Identité absente — jeton requis pour l'IDE.",
+            "source": "ide_coder_loop",
+            "error": "user_id requis",
+        }
+
+    if not _rate_allow(uid):
+        return {
+            "ok": False,
+            "reply": "Trop d'exécutions IDE récentes — réessayez plus tard.",
+            "source": "ide_coder_loop",
+            "error": "rate_limited",
+        }
+
+    # Ownership : ws/<uid>/<slug>
+    try:
+        from ide.paths import assert_workspace_owner, PathError
+
+        assert_workspace_owner(slug, user_id=uid)
+    except PathError as exc:
+        return {
+            "ok": False,
+            "reply": f"Workspace inaccessible : {exc}",
+            "source": "ide_coder_loop",
+            "error": str(exc),
+            "slug": slug,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "reply": "Contrôle d'appartenance du workspace impossible.",
+            "source": "ide_coder_loop",
+            "error": type(exc).__name__,
+            "slug": slug,
+        }
+
     model = code_model()
     turns_cap = max(1, min(int(max_turns), MAX_TURNS))
     complete = llm or _llm_unavailable
     turns: list[dict[str, Any]] = []
-    refused_git: list[str] = []
+    refused_actions: list[str] = []
+    git_calls_seen: list[list[str]] = []
 
     for n in range(1, turns_cap + 1):
-        read = service.read_file(slug, "src/App.tsx", user_id=user_id)
+        read = service.read_file(slug, "src/App.tsx", user_id=uid)
         decision = complete(model, message, IDE_TOOL_NAMES) or {}
         action = str(decision.get("action") or "").strip().lower()
-        if action in _FORBIDDEN_ACTIONS:
-            refused_git.append(action)
+        if action not in ALLOWED_ACTIONS:
+            refused_actions.append(action or "(empty-forbidden)")
             decision = {k: v for k, v in decision.items() if k != "action"}
-            decision["action"] = "skip_git"
+            decision["action"] = "noop"
+            action = "noop"
+
         patch = decision.get("content")
         rel = str(decision.get("path") or "src/App.tsx")
         wrote = None
-        if isinstance(patch, str) and patch.strip() and action not in _FORBIDDEN_ACTIONS:
-            wrote = service.write_file(slug, rel, patch, user_id=user_id)
-        diag = service.diagnostics(slug, user_id=user_id)
-        tests = service.run_tests(slug, user_id=user_id)
+        write_error = None
+        wants_write = (
+            isinstance(patch, str)
+            and bool(patch.strip())
+            and action in {"", "write", "patch"}
+        )
+        if wants_write:
+            allowed, reason = is_write_path_allowed(rel)
+            if not allowed:
+                write_error = reason
+                refused_actions.append(f"write:{rel}")
+            else:
+                wrote = service.write_file(slug, rel, patch, user_id=uid)
+
+        # Diagnostics / tests : bac à sable --network none (backend.exec défaut).
+        diag = service.diagnostics(slug, user_id=uid)
+        tests = service.run_tests(slug, user_id=uid)
+        _record_git_attempts(service, git_calls_seen)
+
         turns.append(
             {
                 "turn": n,
                 "model": model,
                 "read_status": (read or {}).get("status"),
                 "write_status": None if wrote is None else wrote.get("status"),
+                "write_error": write_error,
                 "diagnostics": (diag or {}).get("count"),
                 "tests_status": (tests or {}).get("status"),
+                "action": action,
             }
         )
-        if decision.get("stop") is True:
+        if decision.get("stop") is True or action == "stop":
             break
         diag_n = (diag or {}).get("count")
         if diag_n in (0, None) and (tests or {}).get("status") == "ok" and wrote:
             break
 
-    exported = service.export_patch(slug, user_id=user_id)
+    exported = service.export_patch(slug, user_id=uid)
+    _record_git_attempts(service, git_calls_seen)
     return {
         "ok": True,
         "reply": (
@@ -115,8 +280,33 @@ def run_coder_loop(
         "export": exported,
         "committed": False,
         "pushed": False,
-        "refused_git": refused_git,
+        "refused_git": [a for a in refused_actions if a in {"commit", "push", "git_commit", "git_push"}],
+        "refused_actions": refused_actions,
+        "git_calls_seen": git_calls_seen,
+        "allowed_actions": sorted(a for a in ALLOWED_ACTIONS if a),
     }
+
+
+def _record_git_attempts(service: Any, sink: list[list[str]]) -> None:
+    """Enregistre les argv git commit/push observés sur le backend (spy tests)."""
+    backend = None
+    try:
+        backend = service.get_backend()
+    except Exception:  # noqa: BLE001
+        return
+    calls = getattr(backend, "calls", None)
+    if not isinstance(calls, list):
+        return
+    for c in calls:
+        argv = c.get("argv") if isinstance(c, dict) else None
+        if not argv or not isinstance(argv, (list, tuple)):
+            continue
+        if not argv or str(argv[0]) != "git":
+            continue
+        if any(str(x) in {"commit", "push"} for x in argv):
+            entry = [str(x) for x in argv]
+            if entry not in sink:
+                sink.append(entry)
 
 
 def _llm_unavailable(model: str, prompt: str, tools: tuple[str, ...]) -> dict[str, Any]:

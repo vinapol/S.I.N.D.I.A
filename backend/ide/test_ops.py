@@ -68,7 +68,12 @@ def run_tests(
         argv = list(detected.get("argv") or [])
         if extra_args:
             argv.extend(str(a) for a in extra_args)
-        result = backend.exec(slug, argv, cwd=".", timeout_s=timeout_s)
+        try:
+            result = backend.exec(
+                slug, argv, cwd=".", timeout_s=timeout_s, network="none"
+            )
+        except TypeError:
+            result = backend.exec(slug, argv, cwd=".", timeout_s=timeout_s)
         if isinstance(result, dict):
             result = dict(result)
             result.setdefault("runner", detected.get("runner"))

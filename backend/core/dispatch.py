@@ -644,9 +644,27 @@ def dispatch(
     message: str,
     history: list[dict[str, Any]] | None = None,
 ) -> dict:
+    # Identité : jeton lié d'abord (jamais spoof payload seul pour l'IDE).
     user_id = payload.get("user_id", DEFAULT_USER_ID)
+    try:
+        from auth.bind_user import peek_bound_user
 
-    # IDE : demande de code ciblant un workspace → coder 7b + outils ide_*.
+        bound = peek_bound_user()
+        if bound:
+            user_id = bound
+    except Exception as exc:
+        # Ne pas avaler silencieusement une panne d'auth (Ultron).
+        from auth.config import AUTH_ENABLED
+
+        if AUTH_ENABLED:
+            return {
+                "ok": False,
+                "reply": "Authentification indisponible pour l'IDE.",
+                "source": "ide_coder_loop",
+                "error": f"auth_bind_failed:{type(exc).__name__}",
+            }
+
+    # IDE : commande explicite /ide <slug> ou « ide code <slug> » → coder 7b.
     if message:
         try:
             from ide import config as ide_config
@@ -657,8 +675,13 @@ def dispatch(
                 ide_out = maybe_run_chat(str(user_id), message)
                 if ide_out is not None:
                     return ide_out
-        except Exception:
-            pass
+        except Exception as exc:
+            return {
+                "ok": False,
+                "reply": "Boucle IDE indisponible.",
+                "source": "ide_coder_loop",
+                "error": type(exc).__name__,
+            }
 
     # Création réelle de fichier (écrit sur disque, pas seulement un fence)
     if intent == "CREATE_FILE" and message:
