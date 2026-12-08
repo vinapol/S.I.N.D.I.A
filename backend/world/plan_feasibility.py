@@ -60,11 +60,10 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def assess_feasibility(goal: str, user_id: str | None = None) -> dict[str, Any]:
-    """Évalue si un objectif de plan est faisable (lexique fermé).
+def assess_feasibility_lexicon(goal: str, lex) -> dict[str, Any]:
+    """Comme ``assess_feasibility`` mais sur un objet ``Lexicon`` déjà fusionné."""
+    from core.lexicons import compile_alternation
 
-    Retour : ``{feasible, reason, alternative}``.
-    """
     g = (goal or "").strip()
     if not g:
         return {
@@ -72,35 +71,47 @@ def assess_feasibility(goal: str, user_id: str | None = None) -> dict[str, Any]:
             "reason": "objectif vide",
             "alternative": "Précise un but concret et réaliste à planifier.",
         }
-
-    alts = _alts(user_id)
-
-    if _time_travel(user_id).search(g):
+    texts = lex.texts
+    alt_space = texts.get(
+        "alt_space",
+        "Je peux te préparer un plan pour suivre une mission spatiale "
+        "(actualité, docs, agenda de veille).",
+    )
+    alt_time = texts.get(
+        "alt_time",
+        "Je peux te préparer un plan réaliste pour un projet d'écriture "
+        "ou de recherche sur le voyage dans le temps (fiction).",
+    )
+    if compile_alternation(lex.group_list("time_travel")).search(g):
         return {
             "feasible": False,
             "reason": "le voyage dans le temps n'est pas réalisable",
-            "alternative": alts["alt_time"],
+            "alternative": alt_time,
         }
-
-    celestial = bool(_celestial(user_id).search(g))
-    space = bool(_space(user_id).search(g))
-    travel = bool(_travel(user_id).search(g))
-    soon = bool(_absurd_delay(user_id).search(g))
-
-    # Astre / planète hors portée + intention de voyage (ou délai absurde).
+    celestial = bool(compile_alternation(lex.group_list("celestial")).search(g))
+    space = bool(compile_alternation(lex.group_list("space")).search(g))
+    travel = bool(compile_alternation(lex.group_list("travel")).search(g))
+    soon = bool(compile_alternation(lex.group_list("absurd_delay")).search(g))
     if celestial and (travel or soon):
         return {
             "feasible": False,
             "reason": "cette destination céleste est hors de portée",
-            "alternative": alts["alt_space"],
+            "alternative": alt_space,
         }
-
-    # « voyage dans l'espace / en orbite » hors mission réelle.
     if space and travel:
         return {
             "feasible": False,
             "reason": "un voyage spatial n'est pas planifiable ici",
-            "alternative": alts["alt_space"],
+            "alternative": alt_space,
         }
-
     return {"feasible": True, "reason": "", "alternative": ""}
+
+
+def assess_feasibility(goal: str, user_id: str | None = None) -> dict[str, Any]:
+    """Évalue si un objectif de plan est faisable (lexique fermé).
+
+    Retour : ``{feasible, reason, alternative}``.
+    """
+    from core.lexicons import get_lexicon
+
+    return assess_feasibility_lexicon(goal, get_lexicon("plan_infeasible", user_id))

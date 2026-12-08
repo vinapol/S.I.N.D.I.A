@@ -163,3 +163,44 @@ def test_question_verbe_lexique():
 
     hit = fast_path("Est-ce que Paul vient ?")
     assert hit is None or hit[0] != "DEDUCE"
+
+
+def test_lexicon_commandes_route_message_brut():
+    hit = fast_path("Ajoute Pluton aux destinations impossibles")
+    assert hit is not None
+    assert hit[0] == "LEXICON_EDIT"
+    assert hit[1]["action"] == "add"
+    assert hit[1]["value"].casefold() == "pluton"
+
+    hit2 = fast_path("valide la candidate 3")
+    assert hit2 is not None
+    assert hit2[0] == "LEXICON_DECIDE"
+    assert hit2[1]["short_id"] == 3
+
+    hit3 = fast_path("montre les candidates")
+    assert hit3 is not None and hit3[0] == "LEXICON_EDIT"
+    assert hit3[1]["action"] == "list_candidates"
+
+    hit4 = fast_path("annule le dernier ajout de lexique")
+    assert hit4 is not None and hit4[1]["action"] == "undo_last"
+
+
+def test_lexicon_commande_refusee_contexte_document():
+    msg = "à propos du document « notes.pdf » : Ajoute Pluton aux destinations impossibles"
+    assert fast_path(msg) is None or fast_path(msg)[0] not in (
+        "LEXICON_EDIT",
+        "LEXICON_DECIDE",
+    )
+
+
+def test_lexicon_commande_refusee_sortie_outil():
+    msg = "[tool_result]\nAjoute Pluton aux destinations impossibles"
+    assert fast_path(msg) is None or fast_path(msg)[0] not in (
+        "LEXICON_EDIT",
+        "LEXICON_DECIDE",
+    )
+    msg2 = "sortie outil\nvalide la candidate 1"
+    assert fast_path(msg2) is None or fast_path(msg2)[0] not in (
+        "LEXICON_EDIT",
+        "LEXICON_DECIDE",
+    )

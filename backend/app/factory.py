@@ -68,6 +68,8 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router)
     from api.routers.self_improve import router as self_improve_router
     app.include_router(self_improve_router)
+    from api.routers.lexicons import router as lexicons_router
+    app.include_router(lexicons_router)
     from api.routers.system import router as system_router
     app.include_router(system_router)
     from api.routers.tools import router as tools_router

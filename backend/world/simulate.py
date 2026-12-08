@@ -105,6 +105,75 @@ def _parse_segment(
     }
 
 
+def _parse_segment_aliases(
+    segment: str,
+    aliases: list[tuple[re.Pattern[str], str]],
+) -> dict[str, Any] | None:
+    raw = (segment or "").strip()
+    if not raw:
+        return None
+    metrique: str | None = None
+    span: tuple[int, int] | None = None
+    for pat, name in aliases:
+        m = pat.search(raw)
+        if m:
+            metrique = name
+            span = (m.start(), m.end())
+            break
+    if metrique is None or span is None:
+        return None
+    valeur = _valeur_proche(raw, span)
+    if metrique in {"nuit", "weekend"} and valeur is None:
+        valeur = 1.0
+    if valeur is None:
+        valeur = _DEFAULT_VALEURS.get(metrique, 1.0)
+    return {
+        "metrique": metrique,
+        "valeur": float(valeur),
+        "op": _op_from_text(raw),
+        "raw": raw,
+    }
+
+
+def parse_hypotheses_lexicon(text: str, lex) -> tuple[list[dict[str, Any]], str]:
+    """Parse SIMULATE sur un ``Lexicon`` déjà fusionné (témoins L2)."""
+    from core.lexicons import compile_alternation
+
+    raw = (text or "").strip()
+    if not raw:
+        return [], ""
+    aliases: list[tuple[re.Pattern[str], str]] = []
+    ordered = (
+        list(lex._group_lists.keys())
+        if getattr(lex, "_group_lists", None)
+        else list(lex.groups.keys())
+    )
+    for metric in ordered:
+        vals = lex.group_list(metric)
+        if vals:
+            aliases.append((compile_alternation(vals), metric))
+
+    masked = _RANGE_ET.sub(lambda m: m.group(0).replace(" et ", " __ET__ "), raw)
+    parts = [p.replace(" __ET__ ", " et ").strip() for p in _SEG_SPLIT.split(masked)]
+    parts = [p for p in parts if p]
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for part in parts:
+        hyp = _parse_segment_aliases(part, aliases)
+        if hyp is None:
+            continue
+        key = str(hyp["metrique"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(hyp)
+    if not out:
+        hyp = _parse_segment_aliases(raw, aliases)
+        if hyp is not None:
+            out.append(hyp)
+    return out, ""
+
+
 def parse_hypotheses(
     text: str,
     user_id: str | None = None,
