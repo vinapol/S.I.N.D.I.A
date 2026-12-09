@@ -50,6 +50,7 @@ export const CODE_LANGS = new Set([
 const DOC_LABELS: Record<string, string> = {
   mail: "brouillon",
   plan: "plan",
+  "hitl-plan": "plan",
   simulation: "simulation",
   prospect: "prospection",
   agenda: "agenda",
@@ -225,9 +226,26 @@ export function isInvoiceLang(lang: string): boolean {
   return l === "invoice" || l === "facture" || l === "pdf";
 }
 
+/** Fence plan HITL (proposition détaillée → carte, pas JSON brut). */
+export function isHitlPlanLang(lang: string): boolean {
+  return (lang || "").toLowerCase() === "hitl-plan";
+}
+
+function planGoalFromBody(body: string): string {
+  try {
+    const data = JSON.parse(body) as { goal?: string; plan_id?: string };
+    const goal = (data.goal || "").replace(/^:\s*/, "").trim();
+    if (goal) return goal.slice(0, 80);
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
 function artifactKind(lang: string): ArtifactKind {
   const l = lang.toLowerCase();
   if (l === "mail") return "mail";
+  if (isHitlPlanLang(l)) return "document";
   if (isCodeLang(l)) return "code";
   // Tableurs / notes .md → Docs (workspace Artefacts)
   if (l === "md" || l === "markdown" || l === "doc") return "document";
@@ -236,6 +254,7 @@ function artifactKind(lang: string): ArtifactKind {
 }
 
 function artifactShort(kind: ArtifactKind, lang: string): string {
+  if (isHitlPlanLang(lang)) return "PLAN";
   if (kind === "code") {
     if (lang.startsWith("py")) return "PY";
     if (lang === "ts" || lang === "tsx") return "TS";
@@ -251,6 +270,9 @@ function artifactShort(kind: ArtifactKind, lang: string): string {
 
 function artifactTitle(kind: ArtifactKind, lang: string, body: string, index: number): string {
   const first = body.trim().split("\n")[0]?.slice(0, 64) || "";
+  if (isHitlPlanLang(lang)) {
+    return planGoalFromBody(body) || `Plan ${index + 1}`;
+  }
   if (kind === "mail") {
     const sujet = body.match(/^(?:Objet|Subject)\s*:\s*(.+)$/im);
     return sujet?.[1]?.trim() || first || `Brouillon mail ${index + 1}`;

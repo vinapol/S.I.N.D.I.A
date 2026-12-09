@@ -2350,6 +2350,14 @@ html, body, #root {
   flex-wrap: wrap;
 }
 
+.ws-hitl-plan {
+  padding: 0.35rem 0.5rem 0.75rem;
+}
+
+.ws-hitl-plan .hitl-plan-card {
+  margin: 0;
+}
+
 .ws-reply-btn {
   margin-left: auto;
   min-height: 28px;

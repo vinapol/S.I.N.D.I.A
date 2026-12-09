@@ -22,6 +22,10 @@ import { ToolRequestsPanel } from "../components/ToolRequestsPanel/ToolRequestsP
 import { MemoryGraph3D } from "../components/MemoryView/MemoryGraph3D";
 import { RelationsCandidates } from "../components/MemoryView/RelationsCandidates";
 import { WorldPlansPanel } from "../components/WorldPlansPanel/WorldPlansPanel";
+import {
+  HitlPlanCard,
+  parseHitlPlanPayload,
+} from "../components/HitlPlanCard/HitlPlanCard";
 import { DailyDigestPanel } from "../components/DailyDigestPanel/DailyDigestPanel";
 import { StructuredTemplatesPanel } from "../components/StructuredTemplatesPanel/StructuredTemplatesPanel";
 import {
@@ -40,6 +44,7 @@ import type { WorkspaceArtifact } from "../utils/fences";
 import {
   artifactContentKey,
   artifactFromChannelAlert,
+  isHitlPlanLang,
   isInvoiceLang,
   parseInvoiceFence,
   replyPromptForArtifact,
@@ -203,7 +208,11 @@ function ArtifactViewer({
     art.lang === "mail-in" ||
     art.source === "alert-slack";
   const isOutboundMail = art.kind === "mail" && !isInbox;
-  const editable = !isInbox && !isInvoiceLang(art.lang);
+  const hitlPlan = isHitlPlanLang(art.lang)
+    ? parseHitlPlanPayload(art.body)
+    : null;
+  const editable =
+    !isInbox && !isInvoiceLang(art.lang) && !hitlPlan;
   const [text, setText] = useState(art.body);
   const [previewHtml, setPreviewHtml] = useState(false);
   const [status, setStatus] = useState("");
@@ -234,17 +243,19 @@ function ArtifactViewer({
   const badge =
     art.source === "alert-mail" || art.lang === "mail-in"
       ? "Mail reçu"
-      : art.kind === "mail"
-        ? "Brouillon"
-        : art.source === "alert-slack"
-          ? "Slack"
-          : invoiceMedia
-            ? "Facture"
-            : art.kind === "code"
-              ? "Code"
-              : art.kind === "texte"
-                ? "Texte"
-                : "Document";
+      : hitlPlan
+        ? "Plan"
+        : art.kind === "mail"
+          ? "Brouillon"
+          : art.source === "alert-slack"
+            ? "Slack"
+            : invoiceMedia
+              ? "Facture"
+              : art.kind === "code"
+                ? "Code"
+                : art.kind === "texte"
+                  ? "Texte"
+                  : "Document";
 
   async function onCopy() {
     try {
@@ -357,7 +368,7 @@ function ArtifactViewer({
                 {sent ? "Envoyé" : "Envoyer"}
               </button>
             </>
-          ) : (
+          ) : hitlPlan ? null : (
             <button
               type="button"
               className="bubble-code-btn"
@@ -379,7 +390,16 @@ function ArtifactViewer({
           ) : null}
         </span>
       </div>
-      {invoiceMedia ? (
+      {hitlPlan ? (
+        <div className="ws-hitl-plan">
+          <HitlPlanCard
+            payload={hitlPlan}
+            onDone={() => {
+              setStatus("Décision enregistrée");
+            }}
+          />
+        </div>
+      ) : invoiceMedia ? (
         <div className="ws-invoice-preview">
           <div className="ws-invoice-meta">
             <a href={invoiceMedia} target="_blank" rel="noreferrer">

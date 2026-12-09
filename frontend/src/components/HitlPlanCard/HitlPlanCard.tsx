@@ -154,7 +154,19 @@ export function HitlPlanCard({ payload, onDone }: Props) {
       {steps.length > 0 ? (
         <ol className="hitl-plan-steps">
           {steps.map((s, i) => (
-            <li key={`${payload.plan_id}-${i}`}>{s.label || s.kind || "étape"}</li>
+            <li key={`${payload.plan_id}-${i}`} className="hitl-plan-step">
+              <span className="hitl-plan-step-idx" aria-hidden="true">
+                {i + 1}
+              </span>
+              <span className="hitl-plan-step-body">
+                <span className="hitl-plan-step-label">
+                  {s.label || s.kind || "étape"}
+                </span>
+                {s.kind && s.label && s.kind !== s.label ? (
+                  <span className="hitl-plan-step-kind">{s.kind}</span>
+                ) : null}
+              </span>
+            </li>
           ))}
         </ol>
       ) : null}
