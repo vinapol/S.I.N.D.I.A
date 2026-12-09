@@ -10,6 +10,21 @@ from input import ollama_chat as oc
 from session import projects as proj
 
 
+def test_is_remote_provider_fail_closed_on_db_error(monkeypatch, caplog):
+    """Postgres / migration KO → rester local, ne pas basculer Scaleway."""
+    import logging
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+
+    def boom(_uid=None):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(proj, "project_forces_local_llm", boom)
+    with caplog.at_level(logging.WARNING, logger="sindia.llm"):
+        assert lp.is_remote_provider("moise") is False
+    assert any("fail-closed" in r.message for r in caplog.records)
+
+
 def test_sensitive_project_never_calls_remote(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
     monkeypatch.setenv("LLM_API_KEY", "scw-should-not-be-used")
