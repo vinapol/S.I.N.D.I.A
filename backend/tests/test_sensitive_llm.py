@@ -10,12 +10,6 @@ from input import ollama_chat as oc
 from session import projects as proj
 
 
-def test_default_sensitive_recherche_contrat():
-    assert proj.default_sensitive_data("Recherche contrat", "pro") is True
-    assert proj.default_sensitive_data("Autre", "pro") is False
-    assert proj.default_sensitive_data("Recherche contrat", "code") is False
-
-
 def test_sensitive_project_never_calls_remote(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
     monkeypatch.setenv("LLM_API_KEY", "scw-should-not-be-used")
@@ -65,6 +59,27 @@ def test_sensitive_project_never_calls_remote(monkeypatch):
     )
     assert text == "local-only"
     assert remote_hits["n"] == 0
+
+
+def test_recherche_contrat_can_use_remote_when_flag_off(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setenv("LLM_API_KEY", "scw-ok")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.scaleway.ai/v1")
+    monkeypatch.setenv("LLM_REMOTE_RETRIES", "1")
+
+    monkeypatch.setattr(
+        proj,
+        "get_active_project",
+        lambda _uid=None: {
+            "id": "p-rc",
+            "name": "Recherche contrat",
+            "kind": "pro",
+            "sensitive_data": False,
+            "active": True,
+        },
+    )
+    assert proj.project_forces_local_llm("moise") is False
+    assert lp.is_remote_provider("moise") is True
 
 
 def test_non_sensitive_can_use_remote(monkeypatch):
