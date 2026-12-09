@@ -876,6 +876,9 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         intent = "FILL_RELATIONS"
         if not out.get("content") and not out.get("query"):
             out["content"] = msg
+    # PROSPECT avant SEARCH_WEB : « cherche des prospects… » match wants_web_search
+    elif _wants_prospect(msg) and intent in {"CHITCHAT", "RECALL", "SEARCH_WEB"}:
+        return "PROSPECT", _nulled(content=msg, text=msg, query=None)
     elif wants_web_search(msg) and intent in {"CHITCHAT", "RECALL"}:
         intent = "SEARCH_WEB"
         if not out.get("query"):
@@ -1550,6 +1553,28 @@ def _wants_sheet_query(msg: str) -> bool:
     # Priorité / top sans .md explicite mais avec tableur joint
     has_prio = bool(re.search(r"(?i)priorit", text))
     return has_action and (has_md or has_prio)
+
+
+_PROSPECT_RE = re.compile(
+    r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
+    r"pipeline\s+(?:commercial|sdr|vente)|"
+    r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b"
+)
+_PROSPECT_MAIL_BLOCK_RE = re.compile(
+    r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)\b"
+)
+
+
+def _wants_prospect(msg: str) -> bool:
+    """Liste / leads MCP — pas brouillon mail ni tableur joint."""
+    text = msg or ""
+    if not _PROSPECT_RE.search(text):
+        return False
+    if _PROSPECT_MAIL_BLOCK_RE.search(text):
+        return False
+    if _wants_sheet_query(text):
+        return False
+    return True
 
 
 def _wants_structured_document(msg: str) -> bool:
@@ -2381,13 +2406,8 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     ):
         return "SELF_WEAKNESSES", _nulled(text=msg, content=msg, query=None)
 
-    # Prospection (listes / leads — pas le mot « pipeline » seul)
-    if re.search(
-        r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
-        r"pipeline\s+(?:commercial|sdr|vente)|"
-        r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
-        msg,
-    ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
+    # Prospection (listes / leads — pas brouillon mail / tableur)
+    if _wants_prospect(msg):
         return "PROSPECT", _nulled(content=msg, text=msg, query=None)
 
     # Phase 12 — « et si… » / « simule… » → SIMULATE
