@@ -77,10 +77,12 @@ def ollama_chat(
     think: bool = False,
     timeout: float = 90.0,
     skip_mode_switch: bool = False,
+    user_id: str | None = None,
 ) -> str:
     """Retourne le content assistant. Lève httpx.HTTPError / RuntimeError si échec.
 
     Signature stable quel que soit ``LLM_PROVIDER``.
+    ``user_id`` : si le projet actif a ``sensitive_data``, force Ollama local.
     """
     if not skip_mode_switch:
         try:
@@ -89,7 +91,17 @@ def ollama_chat(
             pass
     model_name = model or get_model_name(role)
 
-    if is_remote_provider():
+    # Contexte projet actif (session) si user_id omis
+    uid = user_id
+    if uid is None:
+        try:
+            from core.identity import DEFAULT_USER_ID
+
+            uid = DEFAULT_USER_ID
+        except Exception:
+            uid = None
+
+    if is_remote_provider(uid):
         from input.llm_provider import (
             fallback_local_enabled,
             openai_compat_chat,

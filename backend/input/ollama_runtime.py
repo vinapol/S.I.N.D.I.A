@@ -78,10 +78,10 @@ def llm_provider() -> str:
     return _p()
 
 
-def is_remote_provider() -> bool:
+def is_remote_provider(user_id: str | None = None) -> bool:
     from input.llm_provider import is_remote_provider as _r
 
-    return _r()
+    return _r(user_id)
 
 
 def list_loaded(base_url: str | None = None) -> list[dict[str, Any]]:

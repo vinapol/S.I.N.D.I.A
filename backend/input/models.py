@@ -35,10 +35,15 @@ def get_llm_client(base_url: str | None = None, api_key: str | None = None) -> O
     )
 
 
-def client_for(role: str) -> tuple[OpenAI, str]:
+def client_for(
+    role: str,
+    *,
+    user_id: str | None = None,
+) -> tuple[OpenAI, str]:
     """Retourne (client, model_name) pour un rôle.
 
     Bascule Ollama (instruct XOR coder) avant l'appel si possible.
+    Projet ``sensitive_data`` → client local même si LLM_PROVIDER distant.
     """
     try:
         from input.ollama_runtime import ensure_mode, mode_for_role
@@ -46,4 +51,26 @@ def client_for(role: str) -> tuple[OpenAI, str]:
         ensure_mode(mode_for_role(role))
     except Exception:
         pass
+
+    force_local = False
+    try:
+        from input.llm_provider import is_remote_provider, llm_provider
+
+        if llm_provider() == "openai_compat" and not is_remote_provider(user_id):
+            force_local = True
+    except Exception:
+        force_local = False
+
+    if force_local:
+        local_base = (
+            os.getenv("OLLAMA_LOCAL_URL")
+            or os.getenv("EMBEDDING_BASE_URL")
+            or "http://127.0.0.1:11434/v1"
+        )
+        if not local_base.rstrip("/").endswith("/v1"):
+            local_base = local_base.rstrip("/") + "/v1"
+        return (
+            get_llm_client(base_url=local_base, api_key="ollama"),
+            get_model_name(role),
+        )
     return get_llm_client(), get_model_name(role)

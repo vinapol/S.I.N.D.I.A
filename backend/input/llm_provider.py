@@ -24,8 +24,19 @@ def llm_provider() -> Provider:
     return "ollama"
 
 
-def is_remote_provider() -> bool:
-    return llm_provider() == "openai_compat"
+def is_remote_provider(user_id: str | None = None) -> bool:
+    """False si Ollama, ou si le projet actif force le local (données sensibles)."""
+    if llm_provider() != "openai_compat":
+        return False
+    if user_id:
+        try:
+            from session.projects import project_forces_local_llm
+
+            if project_forces_local_llm(user_id):
+                return False
+        except Exception:
+            pass
+    return True
 
 
 def fallback_local_enabled() -> bool:
