@@ -1,0 +1,161 @@
+"""Sélection du provider LLM : Ollama local vs API OpenAI-compatible (Scaleway…).
+
+La clé API ne doit jamais apparaître dans les logs.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Any, Literal
+
+import httpx
+
+Provider = Literal["ollama", "openai_compat"]
+
+_log = logging.getLogger("sindia.llm")
+
+
+def llm_provider() -> Provider:
+    raw = (os.getenv("LLM_PROVIDER") or "ollama").strip().casefold()
+    if raw in {"openai_compat", "openai", "scaleway", "remote", "mistral"}:
+        return "openai_compat"
+    return "ollama"
+
+
+def is_remote_provider() -> bool:
+    return llm_provider() == "openai_compat"
+
+
+def fallback_local_enabled() -> bool:
+    return (os.getenv("LLM_FALLBACK_LOCAL") or "1").strip().lower() not in {
+        "",
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def openai_compat_base(base_url: str | None = None) -> str:
+    """Base …/v1 pour /chat/completions."""
+    base = (base_url or os.getenv("LLM_BASE_URL") or "").rstrip("/")
+    if not base:
+        return "https://api.scaleway.ai/v1"
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    return base
+
+
+def api_key() -> str:
+    return (os.getenv("LLM_API_KEY") or "").strip()
+
+
+def _timeout() -> float:
+    raw = (os.getenv("LLM_REMOTE_TIMEOUT") or os.getenv("LLM_TIMEOUT") or "90").strip()
+    try:
+        return max(5.0, float(raw))
+    except ValueError:
+        return 90.0
+
+
+def _max_retries() -> int:
+    raw = (os.getenv("LLM_REMOTE_RETRIES") or "3").strip()
+    try:
+        return max(1, min(int(raw), 6))
+    except ValueError:
+        return 3
+
+
+def _redact_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for k, v in (headers or {}).items():
+        if k.casefold() in {"authorization", "x-api-key", "api-key"}:
+            out[k] = "***"
+        else:
+            out[k] = v
+    return out
+
+
+def openai_compat_chat(
+    messages: list[dict[str, Any]],
+    *,
+    model: str,
+    temperature: float = 0.0,
+    timeout: float | None = None,
+    base_url: str | None = None,
+) -> str:
+    """POST {base}/chat/completions (Bearer). Ne logue jamais la clé."""
+    key = api_key()
+    if not key:
+        raise RuntimeError(
+            "LLM_PROVIDER=openai_compat mais LLM_API_KEY est vide "
+            "(mets la clé dans backend/.env uniquement)"
+        )
+    url = f"{openai_compat_base(base_url)}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": False,
+    }
+    to = timeout if timeout is not None else _timeout()
+    retries = _max_retries()
+    last_err: Exception | None = None
+
+    for attempt in range(retries):
+        try:
+            with httpx.Client(timeout=to) as client:
+                r = client.post(url, headers=headers, json=payload)
+            if r.status_code in {429, 500, 502, 503, 504}:
+                _log.warning(
+                    "llm remote %s (attempt %s/%s) headers=%s",
+                    r.status_code,
+                    attempt + 1,
+                    retries,
+                    _redact_headers(dict(r.request.headers)),
+                )
+                last_err = httpx.HTTPStatusError(
+                    f"HTTP {r.status_code}",
+                    request=r.request,
+                    response=r,
+                )
+                time.sleep(min(2 ** attempt, 8))
+                continue
+            r.raise_for_status()
+            data = r.json() or {}
+            choices = data.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"openai_compat: pas de choices ({model})")
+            msg = choices[0].get("message") or {}
+            content = (msg.get("content") or "").strip()
+            if content:
+                return content
+            raise RuntimeError(f"openai_compat: content vide ({model})")
+        except httpx.HTTPStatusError as exc:
+            last_err = exc
+            code = exc.response.status_code if exc.response is not None else 0
+            if code in {429, 500, 502, 503, 504} and attempt + 1 < retries:
+                time.sleep(min(2 ** attempt, 8))
+                continue
+            raise
+        except (httpx.TransportError, httpx.TimeoutException) as exc:
+            last_err = exc
+            _log.warning(
+                "llm remote transport error attempt %s/%s: %s",
+                attempt + 1,
+                retries,
+                type(exc).__name__,
+            )
+            if attempt + 1 < retries:
+                time.sleep(min(2 ** attempt, 8))
+                continue
+            raise
+
+    assert last_err is not None
+    raise last_err
