@@ -45,6 +45,83 @@ _MACHINE_RE = re.compile(
     r"(?i)\b(cpu|ram|disque|machine|serveur|anomalie\s+machine)\b"
 )
 
+# Locutions figées : ne pas en tirer un « sujet » (ex. « partir » via « à partir de »)
+_FROZEN_PHRASES_RE = re.compile(
+    r"(?i)\b(?:"
+    r"[àa]\s+partir\s+de|"
+    r"au\s+lieu\s+de|"
+    r"en\s+fonction\s+de|"
+    r"[àa]\s+propos\s+de"
+    r")\b"
+)
+_DOC_SUBJECT_RE = re.compile(
+    r"(?i)(?:document|doc)\s*[«\"'](?P<title>.+?)[»\"']"
+    r"|\bfichier\s+[«\"']?(?P<file>[\w.\- ]+\.(?:xlsx|xlsm|csv|tsv|ods|txt|md|py|json))[»\"']?"
+    r"|\[joint:\s*(?P<joint>[^|\]]+)"
+)
+_SUJET_STOP = frozenset(
+    {
+        "code",
+        "apprendre",
+        "explorer",
+        "errance",
+        "pour",
+        "une",
+        "des",
+        "les",
+        "plan",
+        "faire",
+        "dans",
+        "ce",
+        "cette",
+        "cet",
+        "avec",
+        "sans",
+        "sous",
+        "sur",
+        "par",
+        "que",
+        "qui",
+        "dont",
+        "fichier",
+        "document",
+        "joint",
+        "partir",  # résidu éventuel de « à partir »
+        "lieu",
+        "fonction",
+        "propos",
+    }
+)
+
+
+def extract_sujet_from_goal(goal: str) -> str:
+    """Sujet d'errance : document joint prioritaire, locutions figées ignorées."""
+    g = (goal or "").strip()
+    if not g:
+        return "structures"
+
+    m_doc = _DOC_SUBJECT_RE.search(g)
+    if m_doc:
+        raw = (
+            m_doc.group("title")
+            or m_doc.group("file")
+            or m_doc.group("joint")
+            or ""
+        ).strip()
+        # « name.xlsx | id=… » → name
+        raw = raw.split("|", 1)[0].strip()
+        stem = re.sub(r"\.[A-Za-z0-9]+$", "", raw).strip()
+        if stem:
+            return stem[:80]
+
+    cleaned = _FROZEN_PHRASES_RE.sub(" ", g)
+    tokens = [
+        t
+        for t in re.split(r"[^\w]+", cleaned.casefold())
+        if len(t) > 2 and t not in _SUJET_STOP
+    ]
+    return tokens[0] if tokens else "structures"
+
 
 def is_plan_utterance(message: str) -> bool:
     return bool(_GOAL_PREFIX.match((message or "").strip()))
@@ -349,25 +426,7 @@ def _code_steps(goal: str) -> list[dict]:
         ]
         return steps[:MAX_STEPS]
 
-    tokens = [
-        t
-        for t in re.split(r"[^\w]+", g.casefold())
-        if len(t) > 2
-        and t
-        not in {
-            "code",
-            "apprendre",
-            "explorer",
-            "errance",
-            "pour",
-            "une",
-            "des",
-            "les",
-            "plan",
-            "faire",
-        }
-    ]
-    sujet = tokens[0] if tokens else "structures"
+    sujet = extract_sujet_from_goal(g)
     return [
         {
             "kind": "explore_sujet",
@@ -1307,6 +1366,7 @@ __all__ = [
     "decide_plan",
     "detect_scenario",
     "extract_goal",
+    "extract_sujet_from_goal",
     "format_plan_reply",
     "is_plan_utterance",
     "list_plans",

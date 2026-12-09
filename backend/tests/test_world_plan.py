@@ -30,6 +30,28 @@ def test_build_code_steps():
     assert steps[0]["kind"] == "explore_sujet"
 
 
+def test_extract_sujet_ignores_a_partir_de():
+    """Locutions figées → pas de sujet « partir » ; document joint prioritaire."""
+    phrase = (
+        "à partir du document « prospects_freelance » "
+        "(id=98ca7f23-a86b-4603-a3e4-198d4a1523d6) fichier prospects_freelance.xlsx : "
+        "dans ce fichier extrait les startup top priorité et note les dan un .md"
+    )
+    sujet = wp.extract_sujet_from_goal(phrase)
+    assert sujet == "prospects_freelance"
+    assert sujet.casefold() != "partir"
+
+    steps, _ = wp.build_steps("moise", phrase, "code")
+    assert steps[0]["kind"] == "explore_sujet"
+    assert steps[0]["action"]["sujets"] == ["prospects_freelance"]
+    assert "partir" not in (steps[0].get("label") or "").casefold()
+
+    assert wp.extract_sujet_from_goal("apprendre le code au lieu de rust") != "lieu"
+    assert "partir" not in wp.extract_sujet_from_goal(
+        "à partir de ce fichier analyse le graphe"
+    ).casefold()
+
+
 def test_build_daily_goal_steps_executable():
     triage, _ = wp.build_steps(
         "moise", "Traiter les mails utiles en attente (triage HITL)", "organisation"
