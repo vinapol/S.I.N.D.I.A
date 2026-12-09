@@ -709,21 +709,25 @@ def dispatch(
             pass
 
     # L3 — contestation faisabilité (« si, c'est faisable »)
+    # I13 — n'intercepter que s'il y a eu un refus récent (sinon laisser le chat).
     if message:
         try:
             from core.lexicon_hitl import is_feasibility_contest, on_feasibility_contest
 
             if is_feasibility_contest(message):
                 hitl = on_feasibility_contest(str(user_id), message)
-                return {
-                    "ok": bool(hitl.get("ok")),
-                    "reply": hitl.get("reply")
-                    or hitl.get("error")
-                    or "contestation enregistrée",
-                    "lexicon_hitl": hitl,
-                    "deterministic": True,
-                    **({} if hitl.get("ok") else {"error": hitl.get("error")}),
-                }
+                if hitl.get("skipped") or hitl.get("error") == "pas_de_refus_recent":
+                    pass
+                else:
+                    return {
+                        "ok": bool(hitl.get("ok")),
+                        "reply": hitl.get("reply")
+                        or hitl.get("error")
+                        or "contestation enregistrée",
+                        "lexicon_hitl": hitl,
+                        "deterministic": True,
+                        **({} if hitl.get("ok") else {"error": hitl.get("error")}),
+                    }
         except Exception:
             pass
 

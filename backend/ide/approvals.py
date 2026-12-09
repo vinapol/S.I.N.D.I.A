@@ -10,7 +10,9 @@ Ne réutilise pas ``self_improve/hitl_decisions.py``.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -161,14 +163,38 @@ def canonical_args(args: dict[str, Any] | None) -> dict[str, Any]:
     return json.loads(json.dumps(raw, sort_keys=True, default=str))
 
 
+class ApprovalHmacConfigError(RuntimeError):
+    """Secret HMAC approvals absent — fail-closed (pas de défaut prévisible)."""
+
+
+def _approval_hmac_key() -> bytes:
+    """Clé serveur pour signer ``args_hash`` (I14).
+
+    Exige ``IDE_APPROVAL_HMAC_SECRET`` ou ``AUTH_SECRET`` (env). Jamais de
+    clé publique / chaîne figée / secret auto-généré silencieux.
+    """
+    raw = (os.getenv("IDE_APPROVAL_HMAC_SECRET") or os.getenv("AUTH_SECRET") or "").strip()
+    if not raw:
+        raise ApprovalHmacConfigError(
+            "secret HMAC approvals manquant "
+            "(définir IDE_APPROVAL_HMAC_SECRET ou AUTH_SECRET)"
+        )
+    return raw.encode("utf-8")
+
+
 def compute_args_hash(op: str, slug: str, args: dict[str, Any] | None) -> str:
+    """HMAC-SHA256 des args (I14) — refuse si aucun secret n'est configuré."""
     payload = {
         "op": str(op or ""),
         "slug": str(slug or ""),
         "args": canonical_args(args),
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+    return hmac.new(
+        _approval_hmac_key(),
+        blob.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def _has_exposed_port(args: dict[str, Any]) -> bool:

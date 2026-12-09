@@ -79,9 +79,9 @@ class IdeService:
         elif name == "bwrap":
             self._backend = BwrapBackend()
         elif name == "fake":
-            import os
+            from core.testing_flags import is_testing
 
-            if not os.getenv("PYTEST_CURRENT_TEST") and self._forced_backend is None:
+            if not is_testing() and self._forced_backend is None:
                 # Fail-closed : fake interdit hors tests (sauf injection explicite)
                 return None
             self._backend = FakeBackend()

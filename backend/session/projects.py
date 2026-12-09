@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any
 from core.identity import DEFAULT_USER_ID
+
+_LOG = logging.getLogger("sindia.session.projects")
 
 
 _SELECT_COLS = """
@@ -68,7 +71,9 @@ def _ensure(conn: Any) -> None:
         )
         conn.commit()
         _SCHEMA_READY = True
-    except Exception:
+    except Exception as exc:
+        # I24 — ne plus avaler l'erreur DDL sans trace.
+        _LOG.exception("DDL code_projects échoué : %s", type(exc).__name__)
         try:
             conn.rollback()
         except Exception:

@@ -6,14 +6,21 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ -z "${ENGINE:-}" ]]; then
+# I22 — préférer SINDIA_ENGINE / SINDIA_COMPOSE (pas ENGINE générique).
+if [[ -n "${SINDIA_ENGINE:-}" ]]; then
+  ENGINE="$SINDIA_ENGINE"
+elif [[ -z "${ENGINE:-}" ]]; then
   if command -v docker >/dev/null 2>&1; then
     ENGINE=docker
   else
     ENGINE=podman
   fi
 fi
-COMPOSE="${COMPOSE:-$ENGINE compose}"
+case "$ENGINE" in
+  docker|podman) ;;
+  *) echo "refuse: ENGINE=$ENGINE (attendu docker|podman)" >&2; exit 1;;
+esac
+COMPOSE="${SINDIA_COMPOSE:-${COMPOSE:-$ENGINE compose}}"
 
 echo "== $ENGINE =="
 if "$ENGINE" info >/dev/null 2>&1; then

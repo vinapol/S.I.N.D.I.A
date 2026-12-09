@@ -132,15 +132,15 @@ def _stem_overlap(a: str, b: str) -> bool:
 
 
 def _out_of_scope_target(raw: str | None) -> bool:
+    """I11 — comparaison exacte sur cibles énumérées (pas de sous-chaîne)."""
     if not raw:
         return False
     low = str(raw).strip().casefold().replace("\\", "/")
     if low in _OUT_OF_SCOPE:
         return True
-    for key in _OUT_OF_SCOPE:
-        if key in low or low.endswith("/" + key) or low.startswith(key + "/"):
-            return True
-    return False
+    # Chemin explicite dont le dernier segment est une cible connue.
+    tail = low.rsplit("/", 1)[-1]
+    return tail in _OUT_OF_SCOPE
 
 
 def _map_metric_alias(unknown: str) -> tuple[str, str | None]:
@@ -206,22 +206,19 @@ def _parse_text_signal(
     if not raw:
         return None
 
-    # Hors portée explicite
+    # Hors portée explicite — tokens exacts seulement (I11, pas « author » ⊂ « auth »).
     low = raw.casefold()
+    tokens = set(re.findall(r"[a-z0-9_./-]+", low))
     for key in _OUT_OF_SCOPE:
-        if key in low and (
-            "enrich" in low
-            or "ajoute" in low
-            or "lexique" in low
-            or "lexicon" in low
-            or "manque" in low
-        ):
-            return Gap(
-                kind="missing_entry",
-                out_of_scope=True,
-                target_hint=key,
-                trigger=dict(trigger_base),
-            )
+        key_tokens = {key, key.replace("/", "_"), key.replace("/", ".")}
+        if tokens & key_tokens or key in tokens:
+            if tokens & {"enrich", "ajoute", "lexique", "lexicon", "manque"}:
+                return Gap(
+                    kind="missing_entry",
+                    out_of_scope=True,
+                    target_hint=key,
+                    trigger=dict(trigger_base),
+                )
 
     m = _METRIC_UNKNOWN_RE.match(raw)
     if m:
@@ -602,7 +599,7 @@ def wrap_evidence_excerpt(
         raw = raw[:MAX_EXCERPT_CHARS]
     if _looks_like_instruction_excerpt(raw):
         return None
-    # L'extrait doit mentionner la valeur (preuve) — sinon inutile
+    # I10 — sans la valeur dans l'extrait, pas de preuve.
     if value and value.casefold() not in raw.casefold():
         return None
     safe_url = _safe_http_url(url) or ""

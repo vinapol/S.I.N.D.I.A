@@ -43,15 +43,67 @@ def test_from_line_pins_sha256_digest(containerfile_text: str, spec: dict) -> No
         assert digest == expected, f"digest Containerfile ({digest}) ≠ spec ({expected})"
 
 
+def _parse_apt_packages(containerfile_text: str) -> list[str]:
+    """Liste ordonnée des paquets ``apt-get install`` (I18 — pas de sous-chaîne)."""
+    pkgs: list[str] = []
+    in_install = False
+    for ln in containerfile_text.splitlines():
+        s = ln.strip()
+        if "apt-get" in s and "install" in s:
+            in_install = True
+        if not in_install:
+            continue
+        # Fin du RUN (ligne sans \ de continuation après install)
+        tokens = s.rstrip("\\").split()
+        for tok in tokens:
+            if tok.startswith("-") or tok in {
+                "RUN",
+                "apt-get",
+                "install",
+                "update",
+                "&&",
+                ";",
+                "rm",
+                "-rf",
+                "/var/lib/apt/lists/*",
+            }:
+                continue
+            if tok.endswith(".list") or "/" in tok:
+                continue
+            if re.fullmatch(r"[a-z0-9][a-z0-9+._-]+", tok):
+                pkgs.append(tok)
+        if in_install and not s.endswith("\\"):
+            if "apt-get" not in s or "install" not in s:
+                in_install = False
+    return pkgs
+
+
 def test_spec_system_packages_present_in_containerfile(
     containerfile_text: str, spec: dict
 ) -> None:
     packages = spec.get("packages") or {}
-    system = packages.get("system") or []
+    system = list(packages.get("system") or [])
     assert system, "packages.system vide dans la spec"
-    body = containerfile_text
-    missing = [pkg for pkg in system if pkg not in body]
-    assert not missing, f"paquets spec absents du Containerfile : {missing}"
+    parsed = _parse_apt_packages(containerfile_text)
+    missing = [pkg for pkg in system if pkg not in parsed]
+    assert not missing, (
+        f"paquets spec absents de apt-get install parsé : {missing} "
+        f"(trouvés={parsed})"
+    )
+
+
+def test_spec_network_none_and_non_root_caps(spec: dict, containerfile_text: str) -> None:
+    """I18 — réseau runtime none + caps drop ALL + USER non-root."""
+    install = spec.get("install") or {}
+    network = install.get("network") or {}
+    assert network.get("runtime_default") == "none"
+    caps = spec.get("caps") or {}
+    assert "ALL" in (caps.get("drop") or [])
+    assert re.search(r"(?im)^USER\s+1000", containerfile_text)
+    assert "--network" not in containerfile_text or "none" in containerfile_text.lower()
+    # Doc / notes : isolation réseau au runtime
+    notes = " ".join((spec.get("packages") or {}).get("notes") or [])
+    assert "network" in notes.lower() or network.get("runtime_default") == "none"
 
 
 def test_linter_pins_aligned(containerfile_text: str, spec: dict) -> None:

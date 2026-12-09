@@ -225,8 +225,8 @@ def resolve_fact_source(
             return claimed_s
         return f"doc:{claimed_s}" if claimed_s else "doc:upload"
     if ch != "server":
-        # Canal inconnu → fail-closed (jamais faire confiance au claim)
-        return "user"
+        # Canal inconnu → fail-closed (I17) : jamais confiance user / claim.
+        raise ValueError(f"channel_unknown:{ch}")
     # server / internal : le code de confiance pose la source
     if not claimed_s:
         return "system"

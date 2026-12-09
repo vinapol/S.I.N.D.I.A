@@ -115,6 +115,23 @@ def resolve_user_id(user_id: str | None = None) -> str:
     return text
 
 
+def resolve_system_user_id(user_id: str | None = None) -> str:
+    """I20 — scopes système : n'écrase jamais avec le jeton HTTP lié.
+
+    Utiliser pour perception / jobs fond / SYSTEM_USER, pas pour les
+    requêtes utilisateur authentifiées.
+    """
+    text = (user_id or "").strip()
+    if text:
+        return text
+    from core.identity import DEFAULT_USER_ID
+
+    system = (
+        __import__("os").getenv("PERCEPTION_SYSTEM_USER_ID") or "sindia-system"
+    ).strip()
+    return system or DEFAULT_USER_ID
+
+
 def _state_user_id(request: Request) -> str | None:
     raw = request.scope.get("state")
     if isinstance(raw, dict):

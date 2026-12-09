@@ -57,27 +57,31 @@ class FakeConn:
 # ---------------------------------------------------------------- signatures
 
 def test_signature_copule_appartenance_est_un():
-    """Article → appartenance (`est_un`), pas attribut à valeur unique."""
+    """Article indéfini → appartenance (`est_un`), pas attribut à valeur unique."""
     assert signature("les dauphins sont des poissons") == {
         "sujet": "dauphin", "verbe": "est_un", "objet": "poisson", "polarite": True,
     }
     assert signature("Paris est une ville") == {
         "sujet": "paris", "verbe": "est_un", "objet": "ville", "polarite": True,
     }
-    # « la » aligné positivement / négativement (revue Friday).
-    assert signature("Paris est la capitale")["verbe"] == "est_un"
-    assert signature("Paris n'est pas la capitale") == {
-        "sujet": "paris", "verbe": "est_un", "objet": "capitale", "polarite": False,
-    }
 
 
 def test_signature_copule_attribut_est():
-    """Sans article → attribut (`est`), ex. langage préféré / port."""
+    """Sans article / article défini → attribut (`est`), ex. langage / port / la X."""
     assert signature("mon langage préféré est TypeScript") == {
         "sujet": "mon langage prefere", "verbe": "est",
         "objet": "typescript", "polarite": True,
     }
     assert signature("le port est 8000")["verbe"] == "est"
+    # I3 — « le/la/les » = attribut exclusif (pas multi-appartenance).
+    assert signature("Paris est la capitale") == {
+        "sujet": "paris", "verbe": "est", "objet": "capitale", "polarite": True,
+    }
+    assert signature("Paris n'est pas la capitale") == {
+        "sujet": "paris", "verbe": "est", "objet": "capitale", "polarite": False,
+    }
+    assert signature("mon langage préféré est le python")["verbe"] == "est"
+    assert signature("mon langage préféré est le rust")["verbe"] == "est"
 
 
 def test_signature_negation_copule():
@@ -122,14 +126,18 @@ def test_conflit_polarite_opposee_meme_triplet():
 
 
 def test_pas_de_conflit_appartenance_objets_differents():
-    """Ville + capitale (2.4) : multi-appartenance autorisée, pas de rival."""
+    """Ville + capitale (2.4) : multi-appartenance user↔user autorisée."""
     assert not _conflict_between(
         signature("Paris est une ville"),
         signature("Paris est une capitale"),
+        source_a="user",
+        source_b="user",
     )
     assert not _conflict_between(
         signature("les dauphins sont des poissons"),
         signature("les dauphins sont des mammifères"),
+        source_a="user",
+        source_b="user",
     )
 
 
@@ -141,6 +149,32 @@ def test_conflit_appartenance_polarite_opposee():
     assert _conflict_between(
         signature("Paris est la capitale"),
         signature("Paris n'est pas la capitale"),
+    )
+
+
+def test_conflit_attribut_le_x_entre_faits_user():
+    """I3 — « est le python » vs « est le rust » : conflit même user↔user."""
+    assert _conflict_between(
+        signature("mon langage préféré est le python"),
+        signature("mon langage préféré est le rust"),
+        source_a="user",
+        source_b="user",
+    )
+
+
+def test_source_absente_traitee_comme_externe():
+    """I2 — source None/vide n'est pas « user » : conflit d'appartenance."""
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="user",
+        source_b=None,
+    )
+    assert _conflict_between(
+        signature("les dauphins sont des mammifères"),
+        signature("les dauphins sont des poissons"),
+        source_a="",
+        source_b="user",
     )
 
 
@@ -252,6 +286,14 @@ def test_filter_winners_garde_appartenances_multiples():
     ]
     out = filter_winners(rows)
     assert {r["id"] for r in out} == {"a", "b"}
+
+
+def test_appartenance_sans_source_traitee_externe():
+    """I2 — sans source explicite, multi-appartenance → conflit."""
+    assert _conflict_between(
+        signature("Paris est une ville"),
+        signature("Paris est une capitale"),
+    )
 
 
 def test_filter_winners_recence_degage_sinon():

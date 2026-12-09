@@ -168,10 +168,10 @@ def probe_all() -> dict[str, Any]:
             selected = "disabled"
             reason = "auto: aucun backend"
     elif prefer == "fake":
-        # Réservé pytest uniquement — refuse en production
-        import os
+        # I23 — réservé au drapeau injecté par conftest, pas à l'env.
+        from core.testing_flags import is_testing
 
-        if os.getenv("PYTEST_CURRENT_TEST"):
+        if is_testing():
             selected = "fake"
             reason = "IDE_BACKEND=fake (pytest)"
         else:
