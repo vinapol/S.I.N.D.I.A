@@ -240,14 +240,23 @@ def _row(r: Any) -> dict[str, Any]:
 
 
 def project_forces_local_llm(user_id: str = DEFAULT_USER_ID) -> bool:
-    """Projet actif avec ``sensitive_data`` explicite → jamais d'appel LLM distant.
+    """True → forcer Ollama (projet sensible **ou** lecture projets impossible).
 
-    Opt-in uniquement (plus de forçage auto sur « Recherche contrat »).
+    Fail-closed : si ``list_projects`` échoue (Postgres coupé, migration
+    absente), on force le local — ``get_active_project`` ne suffit pas car
+    il transforme une panne en liste vide / ``None``.
     """
-    proj = get_active_project(user_id)
-    if not proj:
-        return False
-    return bool(proj.get("sensitive_data"))
+    out = list_projects(user_id)
+    if not out.get("ok"):
+        _LOG.warning(
+            "project_forces_local_llm: list_projects KO (%s) — fail-closed local",
+            (out.get("error") or "unknown")[:120],
+        )
+        return True
+    for p in out.get("projects") or []:
+        if p.get("active"):
+            return bool(p.get("sensitive_data"))
+    return False
 
 
 def context_for_chat(user_id: str = DEFAULT_USER_ID, project_id: str | None = None) -> str:
