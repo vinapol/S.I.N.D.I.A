@@ -215,17 +215,15 @@ def test_workspace_isolation_between_users(svc, ide_root):
 
 def test_fake_backend_refused_outside_pytest(monkeypatch, ide_root):
     monkeypatch.setenv("IDE_BACKEND", "fake")
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     config.reload_from_env()
-    # Simule hors pytest : probe refuse fake
-    import os
-    # PYTEST_CURRENT_TEST is set by pytest itself — temporarily clear for probe
-    old = os.environ.pop("PYTEST_CURRENT_TEST", None)
+    # I23 — simule hors pytest via drapeau process-local (pas PYTEST_CURRENT_TEST).
+    from core.testing_flags import set_testing
+
+    set_testing(False)
     try:
         probed = probe_all()
         assert probed.get("selected") != "fake"
         assert "refusé" in (probed.get("reason") or "").lower() or probed.get("selected") == "disabled"
     finally:
-        if old is not None:
-            os.environ["PYTEST_CURRENT_TEST"] = old
+        set_testing(True)
         config.reload_from_env()

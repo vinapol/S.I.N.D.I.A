@@ -94,7 +94,7 @@ export default function LoginGate({ onAuthed }: Props) {
 
 const styles = StyleSheet.create({
   wrap: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'center',
     padding: space.lg,
