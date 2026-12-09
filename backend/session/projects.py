@@ -15,8 +15,10 @@ _LOG = logging.getLogger("sindia.session.projects")
 _SELECT_COLS = """
     id::text AS id, user_id, name, kind, description, root_path, stack, targets,
     test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-    remote_url, default_branch, clone_path, created_at
+    remote_url, default_branch, clone_path, sensitive_data, created_at
 """
+
+_RECHERCHE_CONTRAT = re.compile(r"(?i)^\s*recherche\s+contrat\s*$")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._\-]+")
 
@@ -68,6 +70,10 @@ def _ensure(conn: Any) -> None:
         )
         conn.execute(
             "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS project_id UUID"
+        )
+        conn.execute(
+            "ALTER TABLE code_projects "
+            "ADD COLUMN IF NOT EXISTS sensitive_data BOOLEAN NOT NULL DEFAULT FALSE"
         )
         conn.commit()
         _SCHEMA_READY = True
@@ -228,10 +234,28 @@ def _row(r: Any) -> dict[str, Any]:
         "remote_url": r.get("remote_url"),
         "default_branch": r.get("default_branch") or "main",
         "clone_path": r.get("clone_path"),
+        "sensitive_data": bool(r.get("sensitive_data")),
         "created_at": r["created_at"].isoformat()
         if r.get("created_at") and hasattr(r["created_at"], "isoformat")
         else r.get("created_at"),
     }
+
+
+def default_sensitive_data(name: str, kind: str) -> bool:
+    """True par défaut pour le projet Pro « Recherche contrat »."""
+    if (kind or "").casefold() != "pro":
+        return False
+    return bool(_RECHERCHE_CONTRAT.match((name or "").strip()))
+
+
+def project_forces_local_llm(user_id: str = DEFAULT_USER_ID) -> bool:
+    """Projet actif avec données sensibles → jamais d'appel LLM distant."""
+    proj = get_active_project(user_id)
+    if not proj:
+        return False
+    if proj.get("sensitive_data"):
+        return True
+    return default_sensitive_data(str(proj.get("name") or ""), str(proj.get("kind") or ""))
 
 
 def context_for_chat(user_id: str = DEFAULT_USER_ID, project_id: str | None = None) -> str:
@@ -326,6 +350,7 @@ def create_project(
     default_branch: str = "main",
     clone_path: str | None = None,
     activate: bool = False,
+    sensitive_data: bool | None = None,
 ) -> dict[str, Any]:
     kind = (kind or "code").strip().casefold()
     if kind not in ("pro", "code"):
@@ -333,6 +358,10 @@ def create_project(
     name = (name or "").strip()
     if not name:
         return {"ok": False, "error": "nom requis"}
+    if sensitive_data is None:
+        sensitive_data = default_sensitive_data(name, kind)
+    else:
+        sensitive_data = bool(sensitive_data)
 
     root: str | None = None
     starter_rel: str | None = None
@@ -374,8 +403,8 @@ def create_project(
             INSERT INTO code_projects
                 (user_id, name, kind, description, root_path, stack, targets,
                  test_cmd, lint_cmd, ignore_globs, active, remote_provider,
-                 remote_url, default_branch, clone_path)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 remote_url, default_branch, clone_path, sensitive_data)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING {_SELECT_COLS}
             """,
             (
@@ -394,6 +423,7 @@ def create_project(
                 remote_url,
                 default_branch or "main",
                 clone_path,
+                sensitive_data,
             ),
         ).fetchone()
         conn.commit()
@@ -476,11 +506,14 @@ def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, An
         "remote_url",
         "default_branch",
         "clone_path",
+        "sensitive_data",
     }
     sets = []
     params: list[Any] = []
     for k, v in fields.items():
-        if k not in allowed or v is None:
+        if k not in allowed:
+            continue
+        if v is None and k != "sensitive_data":
             continue
         if k == "root_path":
             try:
@@ -494,6 +527,8 @@ def update_project(user_id: str, project_id: str, **fields: Any) -> dict[str, An
             v = str(cand)
         if k == "kind" and v not in ("pro", "code"):
             return {"ok": False, "error": "kind invalide"}
+        if k == "sensitive_data":
+            v = bool(v)
         sets.append(f"{k} = %s")
         params.append(v)
     if not sets:

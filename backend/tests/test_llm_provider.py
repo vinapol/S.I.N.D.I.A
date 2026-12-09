@@ -17,6 +17,11 @@ def _reset_provider(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("LLM_FALLBACK_LOCAL", "1")
     monkeypatch.delenv("LLM_API_KEY", raising=False)
+    # Pas de projet sensible actif qui forcerait le local pendant les tests provider
+    monkeypatch.setattr(
+        "session.projects.project_forces_local_llm",
+        lambda _uid=None: False,
+    )
     yield
 
 
