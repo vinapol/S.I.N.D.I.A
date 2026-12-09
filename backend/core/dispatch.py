@@ -380,7 +380,7 @@ def _graph_context(user_id: str, message: str) -> list[dict]:
     try:
         from world.graph_prior import recall_lines
 
-        rows = recall_lines(user_id, message, limit=12)
+        rows = recall_lines(user_id, message, limit=24)
         out: list[dict] = []
         for r in rows:
             content = str(r.get("content") or "").strip()
@@ -1002,11 +1002,27 @@ def _dispatch_routed(
     except Exception:
         pass
 
+    # Reprise HITL tableur (ex. réponse « Priorité » après ask_user)
+    try:
+        from tools.sheet_query import peek_pending_sheet, resume_sheet_filter_answer
+
+        sid = str((payload or {}).get("session_id") or "").strip()
+        if sid and peek_pending_sheet(sid) and intent != "SHEET_QUERY":
+            resumed = resume_sheet_filter_answer(user_id, sid, message or "")
+            if resumed is not None:
+                return resumed
+    except Exception:
+        pass
+
     # Tableur déterministe : propose filtre (LLM borné aux en-têtes) + sheet_query
     if intent == "SHEET_QUERY":
         import re as _re
 
-        from tools.sheet_query import propose_sheet_filter, sheet_query
+        from tools.sheet_query import (
+            propose_sheet_filter,
+            set_pending_sheet,
+            sheet_query,
+        )
 
         msg = str(message or payload.get("content") or "")
         m_file = _re.search(
@@ -1017,25 +1033,46 @@ def _dispatch_routed(
         fichier = ""
         if m_file:
             fichier = (m_file.group(1) or m_file.group(2) or m_file.group(3) or "").strip()
-        if not fichier:
-            m_id = _re.search(r"(?i)id\s*=\s*([0-9a-f-]{8,})", msg)
-            if m_id:
+        document_id = None
+        m_id = _re.search(r"(?i)id\s*=\s*([0-9a-f-]{8,})", msg)
+        if m_id:
+            document_id = m_id.group(1)
+            if not fichier:
                 try:
-                    from memory.documents import read_document
+                    from memory.documents import resolve_document_path
 
-                    doc = read_document(user_id, document_id=m_id.group(1))
-                    if doc.get("ok"):
-                        fichier = str((doc.get("data") or {}).get("filename") or "")
+                    resolved = resolve_document_path(user_id, document_id)
+                    if resolved.get("ok"):
+                        fichier = str(resolved.get("path") or "")
+                        if not fichier:
+                            fichier = str(resolved.get("filename") or "")
                 except Exception:
                     pass
-        if not fichier:
+        if not fichier and not document_id:
             return {
                 "ok": False,
                 "reply": "Indique le fichier tableur (chemin ou pièce jointe).",
                 "deterministic": True,
             }
-        prop = propose_sheet_filter(user_id, fichier=fichier, demande=msg)
+        prop = propose_sheet_filter(
+            user_id,
+            fichier=fichier,
+            demande=msg,
+            document_id=document_id,
+        )
         if not prop.get("ok"):
+            sid = str((payload or {}).get("session_id") or "").strip()
+            if prop.get("ask_user") and sid:
+                set_pending_sheet(
+                    sid,
+                    {
+                        "user_id": user_id,
+                        "fichier": fichier,
+                        "document_id": document_id,
+                        "headers": prop.get("headers") or [],
+                        "demande": msg,
+                    },
+                )
             return {
                 "ok": False,
                 "reply": prop.get("reply") or prop.get("error") or "filtre impossible",
@@ -1048,8 +1085,9 @@ def _dispatch_routed(
             fichier=fichier,
             filtre=prop.get("filtre") or {},
             export_name="extrait_tableur.md",
+            document_id=document_id,
         )
-        return {
+        out = {
             "ok": bool(res.get("ok")),
             "reply": res.get("reply")
             or res.get("error")
@@ -1061,13 +1099,30 @@ def _dispatch_routed(
             "deterministic": True,
             **({} if res.get("ok") else {"error": res.get("error")}),
         }
+        if res.get("document_id"):
+            out["document_id"] = res["document_id"]
+        return out
 
-    # Phase 15 — plan court HITL
+    # Phase 15 — plan dynamique HITL (LLM, sans templates)
     if intent == "PLANIFY":
         from world.plan import format_plan_reply, propose_plan
+        from world.plan_generate import parse_doc_hints
 
         goal = payload.get("goal") or payload.get("content") or message
-        res = propose_plan(user_id, str(goal))
+        doc_hints = {}
+        if payload.get("document_id"):
+            doc_hints["document_id"] = str(payload["document_id"]).strip()
+        if payload.get("filename") or payload.get("title"):
+            doc_hints["filename"] = str(
+                payload.get("filename") or payload.get("title") or ""
+            ).strip()
+        # Marqueurs [joint:…] dans le message / goal
+        parsed = parse_doc_hints(str(goal), doc_hints or None)
+        if message and message != goal:
+            parsed = parse_doc_hints(str(message), parsed)
+        res = propose_plan(
+            user_id, str(goal), doc_hints=parsed or None
+        )
         return {
             "ok": bool(res.get("ok")),
             "reply": format_plan_reply(res),
@@ -1209,29 +1264,41 @@ def _dispatch_routed(
 
         memory_facts: list[dict] = []
         try:
-            hit = recall_memory(user_id=user_id, query=message)
+            from world.graph_prior import seed_recall_message
+
+            recall_q = seed_recall_message(message, history)
+        except Exception:
+            recall_q = message
+        try:
+            hit = recall_memory(user_id=user_id, query=recall_q)
             if hit.get("ok"):
                 memory_facts = list(hit.get("data") or [])[:4]
         except Exception:
             memory_facts = []
 
-        # Graphe d'abord (recall + parcours profil construit/porte_sur/…)
-        memory_facts = _graph_context(user_id, message) + memory_facts
+        # Graphe d'abord (recall_lines : instances/pairs avant walk profil)
+        memory_facts = _graph_context(user_id, recall_q) + memory_facts
         try:
             from world.graph_prior import walk_profile_for_message
 
-            for row in walk_profile_for_message(user_id, message, limit=8):
+            # Walk profil en complément (sans écraser les faits recall déjà en tête)
+            existing = {
+                (f.get("content") or "").casefold()
+                for f in memory_facts
+                if isinstance(f, dict)
+            }
+            for row in walk_profile_for_message(user_id, recall_q, limit=8):
                 c = (row.get("content") or "").strip()
-                if c:
-                    memory_facts.insert(
-                        0, {**row, "content": c, "source": "graphe"}
-                    )
+                if c and c.casefold() not in existing:
+                    memory_facts.append({**row, "content": c, "source": "graphe"})
         except Exception:
             pass
+        # Capteurs / état machine : en queue, budget serré — ne pas noyer le graphe
         try:
             from world.state import context_lines_for_recall
 
-            memory_facts = context_lines_for_recall(user_id, message) + memory_facts
+            sensors = context_lines_for_recall(user_id, recall_q)[:3]
+            memory_facts = memory_facts + sensors
         except Exception:
             pass
         # Prior code (snippets / faits code:* / leçons) si la question y touche
@@ -1268,11 +1335,12 @@ def _dispatch_routed(
 
         # chitchat filtre déjà les faits SQL non ancrés
         # project_id LLM : ContextVar (conversations.project_id), pas le payload client
+        # Graphe / SQL d'abord : les capteurs ne doivent pas monopoliser le plafond
         return chitchat(
             message,
             user_id=user_id,
             history=history,
-            memory_facts=memory_facts[:16],
+            memory_facts=memory_facts[:28],
         )
 
     return _run_tool(task, args, message)

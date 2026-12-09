@@ -679,3 +679,272 @@ def read_page(
         with _dns_pin_scope():
             return _do_fetch()
     return _do_fetch()
+
+
+# —— Crawl site (same-origin) ————————————————————————————————
+
+_SITE_MAX_PAGES = int(os.getenv("READ_SITE_MAX_PAGES", "6"))
+_SITE_MAX_CHARS = int(os.getenv("READ_SITE_MAX_CHARS", "28000"))
+_SITE_PER_PAGE = int(os.getenv("READ_SITE_PER_PAGE_CHARS", "7000"))
+
+_PRIORITY_PATH_RE = re.compile(
+    r"(?i)/(about|company|equipe|team|product|products|produit|solution|solutions|"
+    r"platform|plateforme|features|fonctionnalit|pricing|tarifs|use[-_]?cases?|"
+    r"customers?|clients?|cas[-_]?d[-_]?usage|how[-_]?it[-_]?works|technology|"
+    r"tech|ai|health|medtech|security|docs?|fr/about|en/about)(/|$|\?)"
+)
+_SKIP_PATH_RE = re.compile(
+    r"(?i)/(login|signin|signup|register|cart|checkout|account|auth|cdn-cgi|"
+    r"privacy|cookies?|legal|terms|mentions[-_]?legales|careers?|jobs?|blog/"
+    r"|news/|press/|wp-admin|wp-json|tag/|author/|#)"
+)
+_ASSET_RE = re.compile(
+    r"(?i)\.(css|js|mjs|map|jpe?g|png|gif|svg|webp|ico|woff2?|ttf|eot|mp4|webm|"
+    r"zip|gz|xml|json)(\?|$)"
+)
+
+
+def _host_key(url: str) -> str:
+    try:
+        host = (urlparse(url).hostname or "").casefold()
+    except Exception:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+def _normalize_site_url(url: str) -> str:
+    try:
+        p = urlparse((url or "").strip())
+        if p.scheme not in {"http", "https"} or not p.netloc:
+            return ""
+        path = p.path or "/"
+        if path != "/" and path.endswith("/"):
+            path = path[:-1]
+        return f"{p.scheme}://{p.netloc.casefold()}{path}"
+    except Exception:
+        return ""
+
+
+def _path_priority(url: str) -> int:
+    """0 = home, 1 = page produit/about, 2 = autre, 9 = skip."""
+    try:
+        path = urlparse(url).path or "/"
+    except Exception:
+        return 9
+    if _SKIP_PATH_RE.search(path) or _ASSET_RE.search(url):
+        return 9
+    if path in {"", "/"}:
+        return 0
+    if _PRIORITY_PATH_RE.search(path):
+        return 1
+    # chemins courts = souvent pages clés
+    depth = len([x for x in path.split("/") if x])
+    if depth <= 2 and not re.search(r"\d{3,}", path):
+        return 2
+    return 3
+
+
+def _extract_same_origin_links(html_text: str, base_url: str) -> list[str]:
+    """Liens same-host depuis le HTML (absolu)."""
+    base_host = _host_key(base_url)
+    if not base_host or not html_text:
+        return []
+    try:
+        doc = lhtml.fromstring(html_text)
+    except Exception:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for href in doc.xpath("//a[@href]/@href"):
+        href = (href or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        abs_u = urljoin(base_url, href)
+        norm = _normalize_site_url(abs_u)
+        if not norm or norm in seen:
+            continue
+        if _host_key(norm) != base_host:
+            continue
+        pr = _path_priority(norm)
+        if pr >= 9:
+            continue
+        seen.add(norm)
+        found.append(norm)
+    found.sort(key=lambda u: (_path_priority(u), len(u)))
+    return found
+
+
+def _fetch_html(
+    url: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    resolve_dns: bool = True,
+) -> tuple[str, str, str] | dict[str, Any]:
+    """Retourne (final_url, content_type, html) ou dict erreur."""
+    blocked = _validate_url_target(url, resolve_dns=resolve_dns)
+    if blocked:
+        return {"ok": False, "error": blocked, "url": url}
+    try:
+        with httpx.Client(
+            transport=transport,
+            follow_redirects=True,
+            timeout=15.0,
+            headers={"User-Agent": _user_agent()},
+            event_hooks={"request": [_ssrf_request_hook(resolve_dns)]},
+        ) as client:
+            resp = _fetch(client, url)
+            ctype = resp.headers.get("content-type", "")
+            final_url = str(resp.url)
+            if "html" not in ctype and "xml" not in ctype:
+                return {
+                    "ok": False,
+                    "url": url,
+                    "error": f"type non lu : {ctype or 'inconnu'}",
+                }
+            return final_url, ctype, resp.text
+    except httpx.HTTPError as e:
+        return {"ok": False, "url": url, "error": f"téléchargement échoué : {e}"}
+
+
+def read_site(
+    user_id: str,
+    url: str,
+    max_pages: int = 0,
+    max_chars: int = 0,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Crawl léger same-origin : home + pages about/product prioritaires.
+
+    Pas un scrape exhaustif — plafond ``max_pages`` (défaut 6) pour rester
+    déterministe et utile aux résumés produit startups.
+    """
+    url = (url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return {"ok": False, "error": "URL invalide (http/https requis)", "url": url}
+    if _BINARY_RE.search(url):
+        return {"ok": False, "error": "document binaire non lu", "url": url}
+
+    n_pages = max(1, min(int(max_pages or _SITE_MAX_PAGES), 12))
+    total_cap = max(2000, int(max_chars or _SITE_MAX_CHARS))
+    per_cap = min(_SITE_PER_PAGE, max(800, total_cap // max(2, n_pages)))
+    resolve_dns = transport is None
+
+    def _run() -> dict[str, Any]:
+        root = _normalize_site_url(url) or url
+        # 1) page d'entrée via read_page (extraction texte + SPA)
+        home = read_page(
+            user_id, root, max_chars=per_cap, transport=transport
+        )
+        if not home.get("ok"):
+            return home
+
+        pages_out: list[dict[str, Any]] = []
+        home_row = (home.get("data") or [{}])[0]
+        pages_out.append(
+            {
+                "title": str(home.get("title") or home_row.get("title") or ""),
+                "url": str(home.get("url") or root),
+                "text": str(home_row.get("text") or ""),
+                "role": "home",
+            }
+        )
+        seen_urls = {_normalize_site_url(pages_out[0]["url"]) or pages_out[0]["url"]}
+
+        # 2) HTML pour découvrir les liens (2e fetch léger, ou échec → stop)
+        html_pack = _fetch_html(root, transport=transport, resolve_dns=resolve_dns)
+        links: list[str] = []
+        if isinstance(html_pack, tuple):
+            final_u, _ctype, html_text = html_pack
+            links = _extract_same_origin_links(html_text, final_u or root)
+
+        # Toujours tenter des racines classiques même sans liens nav
+        try:
+            p = urlparse(root)
+            base = f"{p.scheme}://{p.netloc}"
+        except Exception:
+            base = root.rstrip("/")
+        for suffix in (
+            "/about",
+            "/about-us",
+            "/company",
+            "/product",
+            "/products",
+            "/platform",
+            "/solutions",
+            "/pricing",
+            "/fr/about",
+            "/en/about",
+        ):
+            cand = _normalize_site_url(base + suffix)
+            if cand and cand not in links:
+                links.append(cand)
+        links.sort(key=lambda u: (_path_priority(u), len(u)))
+
+        for link in links:
+            if len(pages_out) >= n_pages:
+                break
+            if link in seen_urls:
+                continue
+            if _path_priority(link) >= 9:
+                continue
+            page = read_page(
+                user_id, link, max_chars=per_cap, transport=transport
+            )
+            if not page.get("ok"):
+                continue
+            row = (page.get("data") or [{}])[0]
+            text = str(row.get("text") or "").strip()
+            if len(text) < _MIN_TEXT:
+                continue
+            final = str(page.get("url") or link)
+            norm = _normalize_site_url(final) or final
+            if norm in seen_urls:
+                continue
+            seen_urls.add(norm)
+            pages_out.append(
+                {
+                    "title": str(page.get("title") or row.get("title") or ""),
+                    "url": final,
+                    "text": text,
+                    "role": "section",
+                }
+            )
+
+        # 3) fusion texte plafonnée
+        chunks: list[str] = []
+        used = 0
+        for i, pg in enumerate(pages_out):
+            head = f"## {pg.get('title') or 'Page'} — {pg.get('url')}"
+            body = str(pg.get("text") or "").strip()
+            room = total_cap - used - len(head) - 2
+            if room < 200:
+                break
+            piece = f"{head}\n{body[:room]}"
+            chunks.append(piece)
+            used += len(piece) + 1
+            pages_out[i]["text"] = body[: min(len(body), per_cap)]
+
+        merged = "\n\n".join(chunks)[:total_cap]
+        root_title = pages_out[0].get("title") or ""
+        return {
+            "ok": True,
+            "user_id": user_id,
+            "url": pages_out[0].get("url") or root,
+            "title": root_title,
+            "chars": len(merged),
+            "pages_read": len(pages_out),
+            "site": True,
+            "extractor": "read_site",
+            "data": pages_out
+            if len(pages_out) > 1
+            else [{"title": root_title, "url": pages_out[0].get("url"), "text": merged}],
+            # texte fusionné aussi en tête pour les consommateurs single-page
+            "text": merged,
+        }
+
+    if resolve_dns:
+        with _dns_pin_scope():
+            return _run()
+    return _run()

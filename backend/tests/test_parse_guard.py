@@ -150,3 +150,21 @@ def test_deduce_sans_arguments_vers_chitchat():
     )
     assert i2 == "DEDUCE"
     assert p2["element"] and p2["set_name"]
+
+
+def test_sheet_query_beats_prospect():
+    """xlsx + tri/priorité/.md → SHEET_QUERY, pas prospection MCP."""
+    msg = (
+        "[joint: prospects_freelance.xlsx | id=abc]\n"
+        "tri les prospect de ce tableau par priorité et note les plus "
+        "prioritaire et leur info dans un fichier .md"
+    )
+    i, _ = correct_intent(msg, "PROSPECT", {"content": msg})
+    assert i == "SHEET_QUERY"
+
+    i2, _ = correct_intent(
+        "cherche des prospects freelance",
+        "CHITCHAT",
+        {},
+    )
+    assert i2 == "PROSPECT"

@@ -1,6 +1,6 @@
-"""Phase 15 — planification courte (1–2 pas) via simulateur + HITL.
+"""Phase 15 — planification HITL dynamique (LLM, sans templates pré-faits).
 
-But → scénario machine et/ou code → étapes auditées `pending`.
+But libre → steps générés (allowlist outils) → `pending`.
 Aucun outil n'est exécuté tant que le plan n'est pas accepté.
 """
 
@@ -12,37 +12,33 @@ import re
 from typing import Any
 
 from db import get_connection
-from world.simulate import parse_hypothesis, simulate
+from world.simulate import parse_hypothesis
 
 ACTIVE = os.getenv("WORLD_PLAN_ACTIVE", "1") not in ("", "0", "false", "False")
-MAX_STEPS = int(os.getenv("WORLD_PLAN_MAX_STEPS", "2"))
+MAX_STEPS = int(os.getenv("WORLD_PLAN_MAX_STEPS", "12"))
 
 _GOAL_PREFIX = re.compile(
     r"(?i)^\s*(?:pr[eé]pare(?:r)?\s+(?:un\s+)?plan(?:\s+pour)?|"
     r"planifie(?:r)?|comment\s+(?:faire|puis[- ]je)|"
     r"objectif\s*[: ]|but\s*[: ])\s*(.+)$"
 )
-
-_ORG_RE = re.compile(
-    r"(?i)\b(organis|priorit|agenda|semaine|journ[eé]e|planning|"
-    r"r[eé]union|cr[eé]neau|bloquer?|calendrier)\b"
-)
-_MAIL_RE = re.compile(
-    r"(?i)\b(?:mail|e-?mail|courriel|relance\s+mail|envoyer\s+(un\s+)?mail|"
-    r"r[eé]dig\w*.{0,40}\b(?:mail|e-?mail|courriel))\b"
-)
-_PROSPECT_RE = re.compile(
-    r"(?i)\b(prospect|lead|opportunité|opportunite|commercial|"
-    r"pipeline\s+(?:commercial|sdr|vente)|"
-    r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b"
-)
-_CODE_RE = re.compile(
-    r"(?i)\b(code|snippet|challenge|explorer?|errance|apprendre|"
-    r"python|algorithme|fonction|react|fichier|"
-    r"plan\s+de\s+code|outil|scaffold|tool)\b"
-)
-_MACHINE_RE = re.compile(
-    r"(?i)\b(cpu|ram|disque|machine|serveur|anomalie\s+machine)\b"
+# Demande multi-étapes libre (fichier / URLs / relations / recherche) sans « planifie »
+_FREEFORM_PLAN_RE = re.compile(
+    r"(?i)"
+    r"(?:"
+    r"(?:[àa]\s+partir\s+(?:du|de\s+(?:ce|cet|cette)\s+)?(?:fichier|document|joint|extrait))"
+    r".{0,160}(?:relation|recherche|site|url|adresse|visite|enrich)"
+    r")"
+    r"|(?:"
+    r"(?:r[eé]cup[eè]re|extrais?|extrait|visite|lis|lire|cherche|enrichis?)"
+    r".{0,100}(?:adresse|url|site|lien|page)"
+    r".{0,80}(?:et|puis|ensuite|,)"
+    r".{0,80}(?:relation|enrich|cr[eé]e)"
+    r")"
+    r"|(?:"
+    r"(?:fichier|document|joint).{0,80}(?:url|adresse\s+web|site).{0,80}"
+    r"(?:relation|recherche|visite)"
+    r")"
 )
 
 # Locutions figées : ne pas en tirer un « sujet » (ex. « partir » via « à partir de »)
@@ -124,7 +120,12 @@ def extract_sujet_from_goal(goal: str) -> str:
 
 
 def is_plan_utterance(message: str) -> bool:
-    return bool(_GOAL_PREFIX.match((message or "").strip()))
+    msg = (message or "").strip()
+    if not msg:
+        return False
+    if _GOAL_PREFIX.match(msg):
+        return True
+    return bool(_FREEFORM_PLAN_RE.search(msg))
 
 
 def extract_goal(message: str) -> str:
@@ -135,442 +136,39 @@ def extract_goal(message: str) -> str:
 
 
 def detect_scenario(goal: str) -> str:
-    """Scénarios métier : organisation / mail / prospection / code.
+    """Label métier soft pour la colonne DB — ne construit plus de steps.
 
-    Le scénario machine n'est plus poussé (causal learn off) — si seul CPU
-    match → organisation neutre.
+    Les plans dynamiques restent ``organisation`` (contrainte CHECK) ;
+    la provenance est dans ``source`` (``llm_plan:v1`` / ``fast_plan:v1``).
     """
-    g = goal or ""
-    scores = {
-        "organisation": bool(_ORG_RE.search(g)),
-        "mail": bool(_MAIL_RE.search(g)),
-        "prospection": bool(_PROSPECT_RE.search(g)),
-        "code": bool(_CODE_RE.search(g)),
-    }
-    hits = [k for k, v in scores.items() if v]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        # priorité métier
-        for pref in ("prospection", "mail", "organisation", "code"):
-            if pref in hits:
-                return pref
-    if _MACHINE_RE.search(g):
-        return "organisation"  # plus de plans CPU
+    del goal
     return "organisation"
 
 
-def _metric_from_goal(goal: str) -> tuple[str, str]:
-    """(métrique, libellé hyp simulation) selon le but."""
-    if re.search(r"(?i)\bram\b|m[eé]moire", goal):
-        return "ram_pct", "et si la ram depasse 90"
-    if re.search(r"(?i)\bdisque|disk\b", goal):
-        return "disk_pct", "et si le disque depasse 90"
-    return "cpu_pct", "et si le cpu depasse 90"
+def build_steps(
+    user_id: str,
+    goal: str,
+    scenario: str | None = None,
+    doc_hints: dict | None = None,
+    *,
+    llm_call=None,
+) -> tuple[list[dict], dict | None]:
+    """Unique source : génération LLM (pas de templates scénario)."""
+    del scenario  # label métier uniquement côté propose_plan
+    from world.plan_generate import generate_plan_steps
 
-
-def _current_metric(user_id: str, metrique: str) -> dict | None:
-    """Dernière mesure connue (user puis sindia-system)."""
-    from world.state import SYSTEM_USER
-
-    conn = get_connection()
-    try:
-        for uid in (user_id, SYSTEM_USER):
-            row = conn.execute(
-                """
-                SELECT metrique, valeur, unite, anomalie, mesure_at
-                FROM mesures
-                WHERE user_id = %s AND metrique = %s
-                ORDER BY mesure_at DESC LIMIT 1
-                """,
-                (uid, metrique),
-            ).fetchone()
-            if row:
-                return dict(row)
-    except Exception:
-        return None
-    finally:
-        conn.close()
-    return None
-
-
-def _pending_causal_for(user_id: str, metrique: str) -> dict | None:
-    try:
-        from causality.learn import list_candidates
-
-        res = list_candidates(user_id, statut="pending", limit=20)
-        for c in res.get("data") or []:
-            if c.get("metrique_a") == metrique or c.get("metrique_b") == metrique:
-                return c
-    except Exception:
-        pass
-    return None
-
-
-def _rules_for_metric(user_id: str, metrique: str) -> list[dict]:
-    try:
-        from causality.engine import list_regles
-
-        res = list_regles(user_id)
-        return [
-            r
-            for r in (res.get("data") or [])
-            if r.get("active") and r.get("metrique") == metrique
-        ]
-    except Exception:
-        return []
-
-
-def _rule_stats(user_id: str, rule_id: str) -> dict | None:
-    if not rule_id:
-        return None
-    try:
-        from causality.engine import stats_regles
-
-        for s in stats_regles(user_id) or []:
-            if str(s.get("rule_id")) == str(rule_id):
-                return s
-    except Exception:
-        pass
-    return None
-
-
-def _machine_fallback_steps(
-    user_id: str, goal: str, metrique: str, sim: dict | None
-) -> list[dict]:
-    """Pas concrets quand aucune règle utile ne se déclenche."""
-    from causality.engine import PREDICTION_MIN_CONFIANCE
-
-    cur = _current_metric(user_id, metrique)
-    if cur is None:
-        base = ((sim or {}).get("hypothesis") or {}).get("baseline")
-        if base:
-            cur = base
-    cand = _pending_causal_for(user_id, metrique)
-    rules = _rules_for_metric(user_id, metrique)
-    ignored = [
-        e
-        for e in ((sim or {}).get("timeline") or [])
-        if e.get("kind") == "ignoree"
-    ]
-    steps: list[dict] = []
-
-    if cur is not None:
-        unite = cur.get("unite") or "%"
-        flag = " ⚠ anomalie" if cur.get("anomalie") else " — stable"
-        steps.append(
-            {
-                "kind": "observe",
-                "label": (
-                    f"Constater l'état : {metrique} = {cur.get('valeur')}"
-                    f"{unite}{flag} ; relever à nouveau pour confirmer"
-                ),
-                "action": {"type": "perception_run", "metrique": metrique},
-            }
-        )
-    else:
-        steps.append(
-            {
-                "kind": "observe",
-                "label": "Activer/relever le capteur machine (perception)",
-                "action": {"type": "perception_run"},
-            }
-        )
-
-    # Règle présente mais confiance trop basse (ex. 0 % après faux positifs)
-    weak = [
-        r
-        for r in rules
-        if float(r.get("confiance") or 0) < PREDICTION_MIN_CONFIANCE
-    ]
-    if weak or ignored:
-        r = weak[0] if weak else None
-        conf = float((r or {}).get("confiance") or 0)
-        pred = (r or {}).get("prediction") or (
-            ignored[0].get("label") if ignored else "prédiction"
-        )
-        stats = _rule_stats(user_id, (r or {}).get("id") or "") if r else None
-        taux = ""
-        if stats and int(stats.get("jugees") or 0) > 0:
-            ok_n = int(stats.get("correctes") or 0)
-            tot = int(stats.get("jugees") or 0)
-            taux = f" — bilan {ok_n}/{tot}"
-        steps.append(
-            {
-                "kind": "revise_rule",
-                "label": (
-                    f"Règle {metrique} présente mais hors service "
-                    f"(confiance {conf:.0%} < seuil {PREDICTION_MIN_CONFIANCE:.0%}"
-                    f"{taux}) : la revoir ou la supprimer, puis ré-apprendre"
-                ),
-                "action": {
-                    "type": "revise_causal_rule",
-                    "rule_id": (r or {}).get("id") or (ignored[0].get("regle_id") if ignored else None),
-                    "prediction": pred,
-                },
-            }
-        )
-        return steps[:MAX_STEPS]
-
-    if cand:
-        steps.append(
-            {
-                "kind": "causal_accept",
-                "label": (
-                    f"Valider la candidate causale "
-                    f"{cand.get('metrique_a')}→{cand.get('metrique_b')} "
-                    f"(taux {round(100 * float(cand.get('taux') or 0))} %)"
-                ),
-                "action": {
-                    "type": "accept_causal_candidate",
-                    "id": cand.get("id"),
-                },
-            }
-        )
-    elif rules:
-        r = rules[0]
-        steps.append(
-            {
-                "kind": "predire",
-                "label": r.get("prediction") or f"Suivre la règle sur {metrique}",
-                "confiance": r.get("confiance"),
-                "regle_id": r.get("id"),
-                "action": {"type": "follow_rule", "rule_id": r.get("id")},
-            }
-        )
-    else:
-        steps.append(
-            {
-                "kind": "learn",
-                "label": (
-                    f"Pas de règle active sur {metrique} : baisser le seuil "
-                    f"capteur / laisser le watcher proposer une candidate, "
-                    f"puis l'accepter dans le journal causal"
-                ),
-                "action": {
-                    "type": "open_causal_learn",
-                    "metrique": metrique,
-                    "goal": goal,
-                },
-            }
-        )
-    return steps[:MAX_STEPS]
-
-
-def _machine_steps(user_id: str, goal: str) -> tuple[list[dict], dict | None]:
-    """1–2 pas machine à partir d'une simulation déterministe."""
-    metrique, hyp_text = _metric_from_goal(goal)
-    sim = simulate(user_id=user_id, text=hyp_text)
-    steps: list[dict] = []
-    if not sim.get("ok"):
-        return _machine_fallback_steps(user_id, goal, metrique, sim), sim
-
-    events = [
-        e
-        for e in (sim.get("timeline") or [])
-        if e.get("kind") in {"predire", "tool", "evenement"}
-    ]
-    for e in events[:MAX_STEPS]:
-        steps.append(
-            {
-                "kind": e.get("kind"),
-                "label": e.get("label"),
-                "t": e.get("t"),
-                "confiance": e.get("confiance"),
-                "regle_id": e.get("regle_id"),
-                "action": {
-                    "type": "simulate_followup",
-                    "hypothesis": (sim.get("hypothesis") or {}),
-                },
-            }
-        )
-    if not steps:
-        steps = _machine_fallback_steps(user_id, goal, metrique, sim)
-    return steps[:MAX_STEPS], sim
-
-
-def _code_steps(goal: str) -> list[dict]:
-    """1–2 pas code : forge outil / plan md, sinon errance + challenge."""
-    g = goal or ""
-    if re.search(
-        r"(?i)outil|scaffold|plan\s+de\s+code|cr[eé]er?\s+(?:un\s+)?tool|"
-        r"coder?\s+(?:un\s+)?outil",
-        g,
-    ):
-        from world.code_forge import extract_tool_intent
-
-        intent = extract_tool_intent(g)
-        tool = intent["name"]
-        purpose = intent["purpose"]
-        steps = [
-            {
-                "kind": "code_plan",
-                "label": f"Écrire le plan de code pour `{tool}`",
-                "action": {
-                    "type": "code_plan_write",
-                    "name": tool,
-                    "purpose": purpose,
-                    "goal": g[:300],
-                },
-            },
-            {
-                "kind": "scaffold_tool",
-                "label": f"Demander l'outil `{tool}` (HITL tool_request, pas de hot-reload)",
-                "action": {
-                    "type": "scaffold_tool",
-                    "name": tool,
-                    "purpose": purpose,
-                    "goal": g[:300],
-                },
-            },
-        ]
-        return steps[:MAX_STEPS]
-
-    sujet = extract_sujet_from_goal(g)
-    return [
-        {
-            "kind": "explore_sujet",
-            "label": f"Recentrer l'errance sur le sujet « {sujet} »",
-            "action": {"type": "explore_sujets", "sujets": [sujet]},
-        },
-    ][:MAX_STEPS]
-
-
-def _org_steps(goal: str) -> list[dict]:
-    return [
-        {
-            "kind": "agenda_list",
-            "label": "Lister l'agenda de la semaine (créneaux libres / conflits)",
-            "action": {"type": "agenda_list", "days": 7},
-        },
-        {
-            "kind": "agenda_create",
-            "label": f"Bloquer un créneau pour : {goal[:80]}",
-            "action": {"type": "agenda_create", "title": goal[:80]},
-        },
-    ][:MAX_STEPS]
-
-
-def _mail_steps(goal: str) -> list[dict]:
-    return [
-        {
-            "kind": "draft_mail",
-            "label": f"Rédiger un brouillon de mail pour : {goal[:80]}",
-            "action": {"type": "draft_mail", "goal": goal},
-        },
-        {
-            "kind": "confirm_send",
-            "label": "Relire puis confirmer l'envoi (HITL — pas d'envoi auto)",
-            "action": {"type": "confirm_mail"},
-        },
-    ][:MAX_STEPS]
-
-
-def _prospect_steps(goal: str) -> list[dict]:
-    return [
-        {
-            "kind": "prospect_list",
-            "label": "Lister les opportunités / leads (MCP prospection si connecté)",
-            "action": {"type": "mcp_prospect_list"},
-        },
-        {
-            "kind": "prospect_message",
-            "label": f"Préparer un message de relance : {goal[:80]}",
-            "action": {"type": "draft_mail", "goal": goal},
-        },
-    ][:MAX_STEPS]
-
-
-def _machine_neutral_steps() -> list[dict]:
-    """Plus de plans CPU : message neutre."""
-    return [
-        {
-            "kind": "noop",
-            "label": (
-                "Pas de plan machine utile (apprentissage causal coupé). "
-                "Reformule un but d'organisation, mail, prospection ou code."
-            ),
-            "action": {"type": "noop"},
-        }
-    ]
-
-
-def _triage_steps(goal: str) -> list[dict]:
-    del goal
-    return [
-        {
-            "kind": "mail_triage_run",
-            "label": "Lancer un scan triage pub / utiles",
-            "action": {"type": "mail_triage_run"},
-        },
-        {
-            "kind": "open_triage",
-            "label": "Ouvrir Suivi → Tri mail pour valider",
-            "action": {"type": "open_panel", "panel": "suivi_tri"},
-        },
-    ][:MAX_STEPS]
-
-
-def _codeur_suivi_steps(goal: str) -> list[dict]:
-    del goal
-    return [
-        {
-            "kind": "codeur_list",
-            "label": "Lister les pitches Codeur/Texer prêts (Suivi)",
-            "action": {"type": "codeur_suivi_list"},
-        },
-        {
-            "kind": "open_codeur",
-            "label": "Ouvrir Suivi → Codeur pour répondre (HITL)",
-            "action": {"type": "open_panel", "panel": "suivi_codeur"},
-        },
-    ][:MAX_STEPS]
-
-
-def _relations_review_steps(goal: str) -> list[dict]:
-    del goal
-    return [
-        {
-            "kind": "relations_list",
-            "label": "Compter les relation_candidates pending",
-            "action": {"type": "relations_pending_count"},
-        },
-        {
-            "kind": "open_relations",
-            "label": "Ouvrir Relation → À valider",
-            "action": {"type": "open_panel", "panel": "relation_validate"},
-        },
-    ][:MAX_STEPS]
-
-
-def build_steps(user_id: str, goal: str, scenario: str) -> tuple[list[dict], dict | None]:
-    sim: dict | None = None
-    g = goal or ""
-    # Objectifs quotidiens / buts métier précis → étapes exécutables
-    if re.search(r"(?i)triage|mails?\s+utiles|tri\s+mail", g):
-        return _triage_steps(g), None
-    if re.search(r"(?i)slack\s*→\s*codeur|pipeline\s+slack|pitches?\s+pr[eê]ts|codeur", g):
-        return _codeur_suivi_steps(g), None
-    if re.search(r"(?i)relation_candidates|candidates?\s+pending|consolidation_proposals", g):
-        return _relations_review_steps(g), None
-    if re.search(
-        r"(?i)plan\s+de\s+code|scaffold|cr[eé]er?\s+(?:un\s+)?outil|coder?\s+(?:un\s+)?outil",
-        g,
-    ):
-        return _code_steps(g), None
-
-    if scenario == "machine":
-        return _machine_neutral_steps(), None
-    if scenario == "code":
-        return _code_steps(goal)[:MAX_STEPS], None
-    if scenario == "mail":
-        return _mail_steps(goal), None
-    if scenario == "prospection":
-        return _prospect_steps(goal), None
-    # organisation (défaut) — et legacy "mixte"
-    if scenario in {"organisation", "mixte", "org"}:
-        return _org_steps(goal), None
-    return _org_steps(goal), sim
+    gen = generate_plan_steps(
+        user_id, goal, doc_hints=doc_hints, llm_call=llm_call
+    )
+    if not gen.get("ok"):
+        return [], {"error": gen.get("error"), "source": gen.get("source")}
+    sim_out: dict = {
+        "source": gen.get("source"),
+        "doc_hints": gen.get("doc_hints") or {},
+    }
+    if gen.get("plan_intent"):
+        sim_out["plan_intent"] = gen["plan_intent"]
+    return list(gen.get("steps") or []), sim_out
 
 
 def _queue_plan_action(
@@ -609,6 +207,9 @@ def propose_plan(
     user_id: str,
     goal: str,
     monde: Any | None = None,
+    doc_hints: dict | None = None,
+    *,
+    llm_call: Any | None = None,
 ) -> dict[str, Any]:
     if not ACTIVE:
         return {"ok": False, "error": "WORLD_PLAN_ACTIVE=0"}
@@ -631,18 +232,13 @@ def propose_plan(
             "error": feas.get("reason") or "objectif irréaliste",
             "alternative": feas.get("alternative") or "",
         }
-    scenario = detect_scenario(goal)
-    # Amélioration : leçons du domaine (tâche → résultat → synthèse → prior)
+    # Label DB (CHECK world_plans_scenario) — le vrai mode est dans source (llm_plan/fast_plan)
+    scenario = "organisation"
     prior_hint_txt = ""
     try:
         from world.loop_learn import load_prior, prior_hint
 
-        domain = (
-            scenario
-            if scenario in {"mail", "code", "prospection", "organisation", "plan"}
-            else "plan"
-        )
-        prior_hint_txt = prior_hint(load_prior(user_id, domain, limit=8), max_items=3)
+        prior_hint_txt = prior_hint(load_prior(user_id, "plan", limit=8), max_items=3)
     except Exception:
         prior_hint_txt = ""
     try:
@@ -659,7 +255,6 @@ def propose_plan(
         pass
 
     proposal = _queue_plan_action(user_id, goal, scenario, monde)
-    # Priorité d'expérience (Wilson/β) pour l'action déduite du but, si connue.
     priority_meta: dict[str, Any] | None = None
     try:
         from world.action_stats import planning_priority
@@ -670,41 +265,65 @@ def propose_plan(
             priority_meta = planning_priority(user_id, queued_action.name)
     except Exception:
         priority_meta = None
-    steps, sim = build_steps(user_id, goal, scenario)
-    # Contrefactuel DigitalState (zéro WRITE) → champ simulation (pas d'étape en plus :
-    # budget MAX_STEPS déjà serré).
-    try:
-        from world.simulate import simulate_digital
 
-        dig = simulate_digital(user_id, text=goal, run_event_rules=True)
-        if dig.get("ok"):
-            sim = {
-                **(sim or {}),
-                "digital": {
-                    "ok": True,
-                    "overrides": dig.get("overrides"),
-                    "delta": dig.get("delta") or dig.get("deltas"),
-                    "vector": dig.get("vector"),
-                    "persisted": False,
-                },
-            }
-            if steps and (dig.get("overrides") or dig.get("delta") or dig.get("deltas")):
-                first = dict(steps[0])
-                first["simulation_hint"] = "impact DigitalState joint (lecture)"
-                steps = [first, *steps[1:]]
-        elif dig.get("error") and not sim:
-            sim = {
-                "digital": {
-                    "ok": False,
-                    "error": dig.get("error"),
-                    "persisted": False,
+    steps, sim = build_steps(
+        user_id, goal, scenario, doc_hints=doc_hints, llm_call=llm_call
+    )
+    plan_source = (
+        (sim or {}).get("source")
+        if isinstance(sim, dict) and (sim or {}).get("source")
+        else "llm_plan:v1"
+    )
+    if not steps:
+        err = (sim or {}).get("error") if isinstance(sim, dict) else None
+        return {
+            "ok": False,
+            "error": err
+            or "impossible de générer un plan valide — reformule ta demande",
+            "source": plan_source,
+        }
+
+    # Simulation DigitalState optionnelle (lente) — off par défaut
+    if os.getenv("WORLD_PLAN_SIMULATE", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        try:
+            from world.simulate import simulate_digital
+
+            dig = simulate_digital(user_id, text=goal, run_event_rules=True)
+            if dig.get("ok"):
+                sim = {
+                    **(sim or {}),
+                    "digital": {
+                        "ok": True,
+                        "overrides": dig.get("overrides"),
+                        "delta": dig.get("delta") or dig.get("deltas"),
+                        "vector": dig.get("vector"),
+                        "persisted": False,
+                    },
                 }
-            }
-    except Exception as exc:
-        if not sim:
-            sim = {
-                "digital": {"ok": False, "error": str(exc), "persisted": False}
-            }
+                if steps and (
+                    dig.get("overrides") or dig.get("delta") or dig.get("deltas")
+                ):
+                    first = dict(steps[0])
+                    first["simulation_hint"] = "impact DigitalState joint (lecture)"
+                    steps = [first, *steps[1:]]
+            elif dig.get("error") and not sim:
+                sim = {
+                    "digital": {
+                        "ok": False,
+                        "error": dig.get("error"),
+                        "persisted": False,
+                    }
+                }
+        except Exception as exc:
+            if not sim:
+                sim = {
+                    "digital": {"ok": False, "error": str(exc), "persisted": False}
+                }
     if prior_hint_txt and steps:
         first = dict(steps[0])
         label = first.get("label") or first.get("kind") or ""
@@ -722,7 +341,7 @@ def propose_plan(
         row = conn.execute(
             """
             INSERT INTO world_plans (user_id, goal, scenario, steps, simulation, source)
-            VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, 'plan:v1')
+            VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s)
             RETURNING id, created_at
             """,
             (
@@ -731,6 +350,7 @@ def propose_plan(
                 scenario,
                 json.dumps(steps, ensure_ascii=False),
                 json.dumps(sim, ensure_ascii=False, default=str) if sim else None,
+                plan_source,
             ),
         ).fetchone()
         conn.commit()
@@ -762,6 +382,7 @@ def propose_plan(
             "simulation": sim,
             "statut": "pending",
             "created_at": proposal.get("created_at"),
+            "source": plan_source,
         }
         if priority_meta is not None:
             data_via["planning_priority"] = priority_meta
@@ -784,6 +405,7 @@ def propose_plan(
         "simulation": sim,
         "statut": "pending",
         "created_at": created,
+        "source": plan_source,
     }
     if prior_hint_txt:
         data["prior_hint"] = prior_hint_txt
@@ -797,29 +419,53 @@ def propose_plan(
             )
     out: dict[str, Any] = {
         "ok": True,
-        "via": "action" if proposal else "regex",
+        "via": "llm",
         "data": data,
     }
     if proposal:
         out["proposal"] = proposal
+        out["via"] = "action"
     return out
 
 
 def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
-    if statut not in ("pending", "accepted", "rejected", "executed"):
+    # active = pending + running (barre HITL / panneau)
+    if statut not in (
+        "pending",
+        "running",
+        "accepted",
+        "rejected",
+        "executed",
+        "active",
+    ):
         return {"ok": False, "error": "statut invalide"}
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """
-            SELECT id, user_id, goal, scenario, steps, simulation, statut,
-                   source, created_at, decided_at
-            FROM world_plans
-            WHERE user_id = %s AND statut = %s
-            ORDER BY created_at DESC LIMIT %s
-            """,
-            (user_id, statut, limit),
-        ).fetchall()
+        if statut == "active":
+            rows = conn.execute(
+                """
+                SELECT id, user_id, goal, scenario, steps, simulation, statut,
+                       source, created_at, decided_at
+                FROM world_plans
+                WHERE user_id = %s AND statut IN ('pending', 'running')
+                ORDER BY
+                  CASE statut WHEN 'running' THEN 0 ELSE 1 END,
+                  created_at DESC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, user_id, goal, scenario, steps, simulation, statut,
+                       source, created_at, decided_at
+                FROM world_plans
+                WHERE user_id = %s AND statut = %s
+                ORDER BY created_at DESC LIMIT %s
+                """,
+                (user_id, statut, limit),
+            ).fetchall()
         data = []
         for r in rows or []:
             r = dict(r)
@@ -842,6 +488,40 @@ def list_plans(user_id: str, statut: str = "pending", limit: int = 20) -> dict:
         conn.close()
 
 
+def get_plan(user_id: str, plan_id: str) -> dict:
+    """Détail d'un plan (pour rafraîchir le statut UI)."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT id, user_id, goal, scenario, steps, simulation, statut,
+                   source, created_at, decided_at
+            FROM world_plans
+            WHERE user_id = %s AND id = %s::uuid
+            """,
+            (user_id, plan_id),
+        ).fetchone()
+        if not row:
+            return {"ok": False, "error": "plan introuvable"}
+        r = dict(row)
+        r["id"] = str(r["id"])
+        for k in ("steps", "simulation"):
+            v = r.get(k)
+            if isinstance(v, str):
+                try:
+                    r[k] = json.loads(v)
+                except Exception:
+                    pass
+        for k in ("created_at", "decided_at"):
+            if r.get(k) is not None and hasattr(r[k], "isoformat"):
+                r[k] = r[k].isoformat()
+        return {"ok": True, "data": r}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        conn.close()
+
+
 def _default_agenda_start(minutes_ahead: int = 60) -> str:
     from datetime import datetime, timedelta, timezone
 
@@ -858,10 +538,339 @@ def _default_agenda_start(minutes_ahead: int = 60) -> str:
     return start.isoformat()
 
 
+_PLACEHOLDER_MEMORY = frozenset(
+    {
+        "résumé des produits des startups",
+        "resume des produits des startups",
+        "résumé du produit de [nom_startup] : [résumé]",
+        "resume du produit de [nom_startup] : [resume]",
+        "souvenir",
+        "create_memory",
+    }
+)
+
+_NOISE_PRODUCT_RE = re.compile(
+    r"(?i)^(?:"
+    r"produit|product|"
+    r"s[eé]rie\s*a\b|"
+    r".*\b\d+\s*m\s*€|"
+    r"r[eé]duisons?\b|"
+    r"ensemble\b|"
+    r"http|"
+    r"www\b"
+    r")"
+)
+
+# Args LLM non résolus : {startup}, {url_du_site}, [nom_startup], …
+_UNRESOLVED_PLACEHOLDER_RE = re.compile(
+    r"(?:"
+    r"\{[a-zA-Z_][a-zA-Z0-9_]*\}"
+    r"|\[nom_[^\]]+\]"
+    r"|\{url[^}]*\}"
+    r")"
+)
+
+
+def _has_unresolved_placeholder(value: Any) -> bool:
+    """True si une string (ou nested) contient encore un placeholder LLM."""
+    if isinstance(value, str):
+        return bool(_UNRESOLVED_PLACEHOLDER_RE.search(value))
+    if isinstance(value, dict):
+        return any(_has_unresolved_placeholder(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_unresolved_placeholder(v) for v in value)
+    return False
+
+
+def _is_placeholder_memory(content: str) -> bool:
+    c = (content or "").strip().casefold()
+    if not c or len(c) < 24:
+        return True
+    if c in _PLACEHOLDER_MEMORY:
+        return True
+    # template non remplacé
+    if "[" in c and "]" in c and "nom_" in c:
+        return True
+    return False
+
+
+def _product_symbol_from_title(title: str) -> str:
+    """Court symbole produit depuis un titre / blurb (pour pairs graphe)."""
+    from core.relations_store import norm_symbol
+
+    raw = (title or "").strip()
+    if not raw or _NOISE_PRODUCT_RE.match(raw):
+        return ""
+    # Première proposition utile
+    head = re.split(r"[.:;(]| — ", raw, maxsplit=1)[0].strip()
+    if _NOISE_PRODUCT_RE.match(head):
+        return ""
+    words = [
+        w
+        for w in re.split(r"\W+", head)
+        if len(w) >= 3
+        and w.casefold()
+        not in {
+            "the",
+            "and",
+            "pour",
+            "avec",
+            "une",
+            "des",
+            "les",
+            "http",
+            "https",
+            "www",
+            "sept",
+            "octobre",
+            "novembre",
+            "decembre",
+            "décembre",
+        }
+    ]
+    if not words or len(words) < 2:
+        return ""
+    sym = norm_symbol("_".join(words[:6]))[:80]
+    if sym in {"produit", "product"} or _NOISE_PRODUCT_RE.match(sym.replace("_", " ")):
+        return ""
+    return sym
+
+
+def _structured_product_memory(
+    pages: list[dict[str, str]],
+    url_to_startup: dict[str, str],
+) -> str:
+    """Résumé souvenir lisible startup → produit (agrège multi-pages / site)."""
+    by_startup: dict[str, dict[str, str]] = {}
+    for page in pages or []:
+        url = str(page.get("url") or "").strip()
+        title = str(page.get("title") or "").strip()
+        excerpt = str(page.get("excerpt") or "").strip()
+        startup = _startup_for_url(url, url_to_startup)
+        if not startup and title:
+            for cand in url_to_startup.values():
+                if cand and cand.casefold() in title.casefold():
+                    startup = cand
+                    break
+        if not startup:
+            continue
+        key = startup.casefold()
+        slot = by_startup.setdefault(
+            key, {"name": startup, "titles": [], "excerpts": []}
+        )
+        if title and title not in slot["titles"]:
+            slot["titles"].append(title)
+        if excerpt:
+            slot["excerpts"].append(excerpt[:500])
+
+    lines: list[str] = []
+    for slot in by_startup.values():
+        blurb = ""
+        for candidate in slot["titles"] + [
+            ex.split("\n", 1)[0] for ex in slot["excerpts"]
+        ]:
+            cand = (candidate or "").strip()
+            if not cand or cand.lower().startswith("http"):
+                continue
+            if " — http" in cand:
+                cand = cand.split(" — http", 1)[0].strip()
+            if _NOISE_PRODUCT_RE.match(cand):
+                continue
+            if len(cand) >= 12:
+                blurb = cand[:220]
+                break
+        if not blurb and slot["excerpts"]:
+            # repli : 2 phrases du corps multi-pages
+            joined = " ".join(slot["excerpts"])
+            sentences = [
+                s.strip()
+                for s in re.split(r"(?<=[.!?])\s+", joined)
+                if len(s.strip()) >= 40
+            ]
+            blurb = " ".join(sentences[:2])[:280]
+        if not blurb:
+            continue
+        extra = ""
+        if len(slot["excerpts"]) > 1:
+            extra = f" ({len(slot['excerpts'])} pages lues)"
+        lines.append(f"{slot['name']} : {blurb}{extra}")
+    if not lines:
+        return ""
+    return "Produits des startups (sites lus) :\n" + "\n".join(lines)
+
+
+def _startup_for_url(url: str, url_to_startup: dict[str, str]) -> str | None:
+    if not url:
+        return None
+    if url in url_to_startup:
+        return url_to_startup[url]
+    # match par host
+    host = ""
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).hostname or "").casefold()
+    except Exception:
+        host = ""
+    if not host:
+        return None
+    for u, name in url_to_startup.items():
+        try:
+            from urllib.parse import urlparse
+
+            h = (urlparse(u).hostname or "").casefold()
+        except Exception:
+            h = ""
+        if h and (h == host or h.endswith("." + host) or host.endswith("." + h)):
+            return name
+    return None
+
+
+def _anchor_product_summaries_to_graph(
+    user_id: str,
+    *,
+    fact_id: str,
+    pages: list[dict[str, str]],
+    url_to_startup: dict[str, str],
+) -> dict[str, Any]:
+    """Écrit startup —a_pour_produit→ label + liens fait↔startup."""
+    from core.relations_ops import add_pair
+    from core.relations_store import add_instance
+    from db import get_connection
+    from memory.fact_graph_links import ensure_table, upsert_link
+
+    written = 0
+    linked = 0
+    conn = get_connection()
+    try:
+        ensure_table(conn)
+        for page in pages or []:
+            url = str(page.get("url") or "").strip()
+            title = str(page.get("title") or "").strip()
+            startup = _startup_for_url(url, url_to_startup)
+            if not startup:
+                # repli : nom dans le titre
+                for cand in url_to_startup.values():
+                    if cand and cand.casefold() in title.casefold():
+                        startup = cand
+                        break
+            if not startup:
+                continue
+            add_instance(user_id, startup, "startup")
+            excerpt = str(page.get("excerpt") or "").strip()
+            label = _product_symbol_from_title(title)
+            if not label and excerpt:
+                # 1re ligne utile hors URL
+                for line in excerpt.splitlines():
+                    line = line.strip()
+                    if not line or line.lower().startswith("http"):
+                        continue
+                    if " — http" in line:
+                        line = line.split(" — http", 1)[0].strip()
+                    label = _product_symbol_from_title(line)
+                    if label:
+                        break
+            if not label:
+                continue
+            add_pair(user_id, "a_pour_produit", startup, label)
+            written += 1
+            if fact_id:
+                if upsert_link(
+                    conn,
+                    fact_id=fact_id,
+                    user_id=user_id,
+                    kind="instance",
+                    gauche=startup,
+                    droite="startup",
+                    via="extract",
+                ):
+                    linked += 1
+                if upsert_link(
+                    conn,
+                    fact_id=fact_id,
+                    user_id=user_id,
+                    kind="pair",
+                    gauche=startup,
+                    rel="a_pour_produit",
+                    droite=label,
+                    via="extract",
+                ):
+                    linked += 1
+        conn.commit()
+    except Exception as exc:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return {"ok": False, "error": str(exc), "written": written, "linked": linked}
+    finally:
+        conn.close()
+    return {"ok": True, "written": written, "linked": linked}
+
+
 def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | None:
     """Exécute les actions connues du plan (agenda, triage, MCP, panels…)."""
     results: list[dict[str, Any]] = []
     hints: list[str] = []
+    # Contexte chaîné entre steps (URLs web_search → read_page, etc.)
+    chain_ctx: dict[str, Any] = {}
+    # Prefill URLs depuis le graphe (startups connues) si le plan en parle
+    try:
+        blob = " ".join(
+            str((s or {}).get("label") or "")
+            + " "
+            + str(((s or {}).get("action") or {}).get("name") or "")
+            for s in (steps or [])
+        ).casefold()
+        if (
+            "startup" in blob
+            or "create_memory" in blob
+            or "read_page" in blob
+            or "read_site" in blob
+        ):
+            from core.relations_store import get_graph
+
+            g = get_graph(user_id)
+            startups = {
+                str(el)
+                for el, s in (g.get("instances") or set())
+                if str(s).casefold() in {"startup", "startups"}
+            }
+            urls: list[str] = []
+            for rel, left, right in g.get("pairs") or set():
+                if left not in startups and str(left).casefold() not in {
+                    x.casefold() for x in startups
+                }:
+                    # match normalisé
+                    from core.relations_store import norm_symbol
+
+                    if norm_symbol(left) not in {norm_symbol(x) for x in startups}:
+                        continue
+                if str(right).lower().startswith("http"):
+                    urls.append(str(right))
+            chain_ctx["startup_names"] = sorted(startups)
+            if urls:
+                # dédup en gardant l'ordre
+                seen_u: set[str] = set()
+                uniq: list[str] = []
+                for u in urls:
+                    if u in seen_u:
+                        continue
+                    seen_u.add(u)
+                    uniq.append(u)
+                chain_ctx["urls"] = uniq[:12]
+                chain_ctx["graph_startup_urls"] = True
+                # url → nom startup (pour ancrer produits au graphe)
+                url_to_startup: dict[str, str] = {}
+                for rel, left, right in g.get("pairs") or set():
+                    if not str(right).lower().startswith("http"):
+                        continue
+                    if norm_symbol(left) not in {norm_symbol(x) for x in startups}:
+                        continue
+                    url_to_startup[str(right)] = str(left)
+                chain_ctx["url_to_startup"] = url_to_startup
+    except Exception:
+        pass
 
     for step in steps or []:
         action = (step or {}).get("action") or {}
@@ -1138,6 +1147,436 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                 )
             continue
 
+        if atype == "tool":
+            try:
+                from world.workflow_graph import (
+                    _execute_action,
+                    _flatten_tool_args,
+                )
+
+                name = str(action.get("name") or "")
+                flat_args = _flatten_tool_args(action.get("args") or {})
+
+                def _real_http_urls(vals: list[str]) -> list[str]:
+                    out_u: list[str] = []
+                    for u in vals:
+                        ul = u.lower()
+                        if not ul.startswith("http"):
+                            continue
+                        if any(
+                            bad in ul
+                            for bad in (
+                                "startup1.com",
+                                "startup2.com",
+                                "startup3.com",
+                                "example.com",
+                                "example.org",
+                            )
+                        ):
+                            continue
+                        out_u.append(u)
+                    return out_u
+
+                # web_search : ne jamais exécuter une query template {startup}
+                if name == "web_search":
+                    query = str(flat_args.get("query") or "").strip()
+                    if chain_ctx.get("graph_startup_urls") and chain_ctx.get("urls"):
+                        out = {
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "graph_urls",
+                            "count": len(chain_ctx.get("urls") or []),
+                            "data": [
+                                {"url": u, "title": "", "snippet": "url graphe"}
+                                for u in (chain_ctx.get("urls") or [])[:12]
+                            ],
+                        }
+                        hints.append(
+                            "web_search ignoré — URLs startups déjà dans le graphe"
+                        )
+                    elif _has_unresolved_placeholder(query) or not query:
+                        names = [
+                            str(n)
+                            for n in (chain_ctx.get("startup_names") or [])
+                            if str(n).strip()
+                        ][:8]
+                        found: list[str] = []
+                        url_map = dict(chain_ctx.get("url_to_startup") or {})
+                        if names:
+                            for nm in names:
+                                try:
+                                    one = _execute_action(
+                                        user_id,
+                                        {
+                                            "type": "tool",
+                                            "name": "web_search",
+                                            "args": {
+                                                "query": f"{nm} site officiel",
+                                                "max_results": 3,
+                                            },
+                                        },
+                                        ctx=chain_ctx,
+                                    )
+                                except Exception:
+                                    one = {"ok": False}
+                                if not one.get("ok"):
+                                    continue
+                                for row in one.get("data") or []:
+                                    if not isinstance(row, dict) or not row.get("url"):
+                                        continue
+                                    u = str(row["url"]).strip()
+                                    if u not in found and _real_http_urls([u]):
+                                        found.append(u)
+                                        if nm and u not in url_map:
+                                            url_map[u] = nm
+                        if found:
+                            chain_ctx["urls"] = found[:12]
+                            chain_ctx["url_to_startup"] = url_map
+                            out = {
+                                "ok": True,
+                                "expanded": True,
+                                "count": len(found),
+                                "data": [{"url": u} for u in found],
+                            }
+                            hints.append(
+                                f"web_search élargi : {len(found)} URL(s) startups"
+                            )
+                        else:
+                            out = {
+                                "ok": False,
+                                "skipped": True,
+                                "error": "query web_search non résolue (placeholder)",
+                            }
+                    else:
+                        out = _execute_action(
+                            user_id,
+                            {**action, "args": flat_args},
+                            ctx=chain_ctx,
+                        )
+                        if out.get("ok"):
+                            found = []
+                            for row in out.get("data") or []:
+                                if isinstance(row, dict) and row.get("url"):
+                                    found.append(str(row["url"]))
+                            if found and not chain_ctx.get("graph_startup_urls"):
+                                chain_ctx["urls"] = found
+                            elif found:
+                                chain_ctx["search_urls"] = found
+                            if flat_args.get("query"):
+                                chain_ctx["query"] = flat_args["query"]
+
+                # read_page / read_site : urls[] LLM / URLs graphe / web_search
+                elif name in {"read_page", "read_site"}:
+                    site_mode = name == "read_site"
+                    # read_site = plus profond par domaine, moins de domaines/batch
+                    page_limit = (
+                        8
+                        if site_mode and chain_ctx.get("graph_startup_urls")
+                        else (12 if chain_ctx.get("graph_startup_urls") else 5)
+                    )
+                    if site_mode:
+                        page_limit = min(page_limit, 8)
+                    urls: list[str] = []
+                    raw_urls = flat_args.get("urls")
+                    if isinstance(raw_urls, list):
+                        urls = _real_http_urls(
+                            [str(u).strip() for u in raw_urls if str(u).strip()]
+                        )
+                    one = str(flat_args.get("url") or "").strip()
+                    if one and not _has_unresolved_placeholder(one):
+                        urls = _real_http_urls([one]) + [u for u in urls if u != one]
+                    # Priorité : URLs graphe startups, puis chaîne, puis args
+                    if not urls and chain_ctx.get("urls"):
+                        urls = _real_http_urls(list(chain_ctx.get("urls") or []))[
+                            :page_limit
+                        ]
+                    if not urls:
+                        out = {
+                            "ok": False,
+                            "deferred": True,
+                            "error": "aucune URL réelle à lire",
+                        }
+                    else:
+                        pages = []
+                        last: dict[str, Any] = {"ok": False}
+                        tool_name = "read_site" if site_mode else "read_page"
+                        for u in urls[:page_limit]:
+                            args: dict[str, Any] = {"url": u}
+                            if site_mode:
+                                args["max_pages"] = int(
+                                    flat_args.get("max_pages") or 6
+                                )
+                            last = _execute_action(
+                                user_id,
+                                {
+                                    "type": "tool",
+                                    "name": tool_name,
+                                    "args": args,
+                                },
+                                ctx=chain_ctx,
+                            )
+                            if last.get("ok"):
+                                pages.append(last)
+                        out = {
+                            "ok": any(p.get("ok") for p in pages)
+                            or bool(last.get("ok")),
+                            "url": (pages[0].get("url") if pages else urls[0]),
+                            "pages": pages,
+                            "count": len(pages),
+                            "site": site_mode,
+                            "error": None
+                            if pages
+                            else (last.get("error") or "lecture échouée"),
+                        }
+                        if pages:
+                            bits: list[str] = []
+                            pages_meta: list[dict[str, str]] = []
+                            excerpt_cap = 900 if site_mode else 400
+                            chunk_cap = 4500 if site_mode else 2000
+                            for p in pages:
+                                if not p.get("ok"):
+                                    continue
+                                data = p.get("data")
+                                # read_site : plusieurs sous-pages dans data[]
+                                sub_rows: list[dict[str, Any]] = []
+                                if isinstance(data, list) and data:
+                                    if site_mode or (
+                                        len(data) > 1
+                                        and any(
+                                            isinstance(x, dict) and x.get("text")
+                                            for x in data
+                                        )
+                                    ):
+                                        sub_rows = [
+                                            x for x in data if isinstance(x, dict)
+                                        ]
+                                    else:
+                                        sub_rows = [data[0]]
+                                elif isinstance(data, dict):
+                                    sub_rows = [data]
+                                else:
+                                    sub_rows = [
+                                        {
+                                            "title": p.get("title"),
+                                            "url": p.get("url"),
+                                            "text": p.get("text") or p.get("content"),
+                                        }
+                                    ]
+                                # texte fusionné site (si présent)
+                                site_text = str(p.get("text") or "").strip()
+                                if site_mode and site_text and len(sub_rows) <= 1:
+                                    title = str(p.get("title") or "").strip()
+                                    url = str(p.get("url") or "").strip()
+                                    head = " — ".join(x for x in (title, url) if x)
+                                    chunk = (
+                                        f"{head}\n{site_text}".strip()
+                                        if head
+                                        else site_text
+                                    )
+                                    bits.append(chunk[:chunk_cap])
+                                    pages_meta.append(
+                                        {
+                                            "title": title,
+                                            "url": url,
+                                            "excerpt": site_text[:excerpt_cap],
+                                        }
+                                    )
+                                    continue
+                                for row in sub_rows:
+                                    title = str(
+                                        row.get("title") or p.get("title") or ""
+                                    ).strip()
+                                    url = str(
+                                        row.get("url") or p.get("url") or ""
+                                    ).strip()
+                                    body = str(
+                                        row.get("text")
+                                        or row.get("content")
+                                        or ""
+                                    )
+                                    head = " — ".join(x for x in (title, url) if x)
+                                    chunk = (
+                                        f"{head}\n{body}".strip() if head else body
+                                    )
+                                    if chunk:
+                                        bits.append(chunk[:chunk_cap])
+                                        pages_meta.append(
+                                            {
+                                                "title": title,
+                                                "url": url,
+                                                "excerpt": body[:excerpt_cap],
+                                            }
+                                        )
+                            if bits:
+                                chain_ctx["page_texts"] = bits
+                                chain_ctx["pages_meta"] = pages_meta
+                else:
+                    # create_memory : enrichir / refuser placeholders vides
+                    if name == "create_memory":
+                        content = str(flat_args.get("content") or "").strip()
+                        pages_meta = list(chain_ctx.get("pages_meta") or [])
+                        url_map = dict(chain_ctx.get("url_to_startup") or {})
+                        structured = _structured_product_memory(pages_meta, url_map)
+                        if structured and (
+                            _is_placeholder_memory(content) or len(content) < 80
+                        ):
+                            flat_args = {**flat_args, "content": structured}
+                            content = structured
+                        elif _is_placeholder_memory(content):
+                            page_bits = [
+                                t
+                                for t in (chain_ctx.get("page_texts") or [])
+                                if t.strip()
+                            ]
+                            if page_bits:
+                                flat_args = {
+                                    **flat_args,
+                                    "content": "Résumés produits (sites lus) :\n"
+                                    + "\n---\n".join(page_bits)[:3500],
+                                }
+                                content = str(flat_args["content"])
+                        if _is_placeholder_memory(content):
+                            out = {
+                                "ok": False,
+                                "error": "souvenir vide / placeholder — pages non résumées",
+                                "skipped": True,
+                            }
+                            results.append(
+                                {
+                                    "type": atype,
+                                    "name": name,
+                                    "ok": False,
+                                    "deferred": False,
+                                    "error": out["error"],
+                                    "detail": {},
+                                }
+                            )
+                            continue
+                    # Arg critique encore placeholder → skip (sauf content géré plus haut)
+                    if name != "create_memory" and _has_unresolved_placeholder(
+                        {
+                            k: flat_args.get(k)
+                            for k in ("url", "query", "path", "filename")
+                            if k in flat_args
+                        }
+                    ):
+                        out = {
+                            "ok": False,
+                            "skipped": True,
+                            "error": f"args non résolus pour `{name}`",
+                        }
+                    else:
+                        out = _execute_action(
+                            user_id,
+                            {
+                                **action,
+                                "args": flat_args,
+                            },
+                            ctx=chain_ctx,
+                        )
+                    # Ancrer les résumés produits au graphe (pairs + liens fait)
+                    if (
+                        name == "create_memory"
+                        and out.get("ok")
+                        and chain_ctx.get("page_texts")
+                    ):
+                        try:
+                            _anchor_product_summaries_to_graph(
+                                user_id,
+                                fact_id=str(
+                                    (
+                                        (out.get("data") or {})
+                                        if isinstance(out.get("data"), dict)
+                                        else {}
+                                    ).get("id")
+                                    or out.get("id")
+                                    or ""
+                                ),
+                                pages=list(chain_ctx.get("pages_meta") or []),
+                                url_to_startup=dict(
+                                    chain_ctx.get("url_to_startup") or {}
+                                ),
+                            )
+                        except Exception:
+                            pass
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            ok_tool = bool(out.get("ok"))
+            name = str(action.get("name") or "")
+            results.append(
+                {
+                    "type": atype,
+                    "name": name,
+                    "ok": ok_tool,
+                    "deferred": bool(out.get("deferred")),
+                    "skipped": bool(out.get("skipped")),
+                    "error": out.get("error"),
+                    "detail": {
+                        k: out.get(k)
+                        for k in (
+                            "count",
+                            "stored",
+                            "url",
+                            "title",
+                            "data",
+                            "pages",
+                            "reason",
+                            "expanded",
+                        )
+                        if k in out
+                    },
+                }
+            )
+            if ok_tool and name == "fill_relations":
+                hints.append("Candidats relations créés — Relation → À valider")
+            elif ok_tool:
+                hints.append(f"Outil `{name}` exécuté")
+            elif out.get("deferred"):
+                hints.append(f"`{name}` reporté : {out.get('error')}")
+            continue
+
+        if atype == "fill_doc_relations":
+            try:
+                from world.plan_generate import execute_fill_doc_relations
+
+                out = execute_fill_doc_relations(user_id, action)
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {
+                    "type": atype,
+                    "ok": bool(out.get("ok")),
+                    "error": out.get("error"),
+                    "mode": out.get("mode"),
+                    "pairs": out.get("pairs"),
+                    "document_id": out.get("document_id"),
+                }
+            )
+            if out.get("hint"):
+                hints.append(str(out["hint"]))
+            continue
+
+        if atype == "enrich_doc_urls":
+            try:
+                from world.plan_generate import execute_enrich_doc_urls
+
+                out = execute_enrich_doc_urls(user_id, action)
+            except Exception as exc:
+                out = {"ok": False, "error": str(exc)}
+            results.append(
+                {
+                    "type": atype,
+                    "ok": bool(out.get("ok")),
+                    "error": out.get("error"),
+                    "urls": out.get("urls") or [],
+                    "fills": out.get("fills") or [],
+                    "document_id": out.get("document_id"),
+                }
+            )
+            if out.get("hint"):
+                hints.append(str(out["hint"]))
+            continue
+
         results.append({"type": atype, "ok": True, "skipped": True})
 
     if not results:
@@ -1172,11 +1611,19 @@ def decide_plan(
         ).fetchone()
         if not row:
             return {"ok": False, "error": "plan introuvable"}
-        if row["statut"] != "pending":
-            return {"ok": False, "error": f"déjà tranché ({row['statut']})"}
         steps = row["steps"]
         if isinstance(steps, str):
             steps = json.loads(steps)
+
+        cur_statut = str(row["statut"] or "")
+        # pending = 1er accept ; running/accepted = reprise (timeout ou exec échouée)
+        if cur_statut not in ("pending", "running", "accepted"):
+            return {"ok": False, "error": f"déjà tranché ({cur_statut})"}
+        if cur_statut in ("running", "accepted") and not accept:
+            return {
+                "ok": False,
+                "error": f"plan déjà {cur_statut} — relance via Accepter",
+            }
 
         if not accept:
             conn.execute(
@@ -1224,11 +1671,11 @@ def decide_plan(
                 out["reason"] = reason
             return out
 
-        # Accept : d'abord marquer accepted, puis exécuter l'action réelle
+        # Accept : marquer running tout de suite (UI « en cours »), puis exécuter
         conn.execute(
             """
             UPDATE world_plans
-            SET statut = 'accepted', decided_at = CURRENT_TIMESTAMP
+            SET statut = 'running', decided_at = CURRENT_TIMESTAMP
             WHERE id = %s
             """,
             (plan_id,),
@@ -1243,10 +1690,42 @@ def decide_plan(
     executed = _execute_accepted_steps(user_id, plan_id, steps)
     statut = "executed" if (executed and executed.get("ok")) else "accepted"
     if executed and executed.get("ok"):
-        # apply_triage_action peut déjà passer en executed
         statut = "executed"
     elif executed and not executed.get("ok"):
-        statut = "accepted"  # accepté mais action Gmail échouée
+        statut = "accepted"  # accepté mais action échouée
+    elif executed is None:
+        # Aucune action exécutable (noop / vide) → considérer comme exécuté
+        statut = "executed"
+
+    # Persister le statut final + résumé d'exécution (sinon reste « accepted » à jamais)
+    try:
+        conn2 = get_connection()
+        try:
+            conn2.execute(
+                """
+                UPDATE world_plans
+                SET statut = %s,
+                    simulation = COALESCE(simulation, '{}'::jsonb)
+                      || %s::jsonb
+                WHERE id = %s::uuid
+                """,
+                (
+                    statut,
+                    json.dumps(
+                        {"execution": executed},
+                        ensure_ascii=False,
+                        default=str,
+                    ),
+                    plan_id,
+                ),
+            )
+            conn2.commit()
+        except Exception:
+            conn2.rollback()
+        finally:
+            conn2.close()
+    except Exception:
+        pass
 
     # Boucle learn : synthèse du plan → mémoire → améliore le prochain propose
     try:
@@ -1327,7 +1806,11 @@ def decide_plan(
         **(
             {"error": executed.get("error"), "hint": executed.get("hint")}
             if executed and not executed.get("ok")
-            else {}
+            else (
+                {"hint": executed.get("hint")}
+                if executed and executed.get("hint")
+                else {}
+            )
         ),
     }
 
@@ -1343,20 +1826,25 @@ def format_plan_reply(result: dict) -> str:
         return f"Plan impossible : {result.get('error') or 'erreur'}."
     data = result.get("data") or result
     steps = data.get("steps") or []
-    lines = [
-        f"Plan proposé ({data.get('scenario')}) — en attente de validation.",
-        f"Objectif : {data.get('goal')}.",
-    ]
-    if not steps:
-        lines.append("Aucune étape générée.")
-    else:
-        for i, s in enumerate(steps, 1):
-            lines.append(f"{i}. {s.get('label') or s.get('kind')}")
-    body = "\n".join(lines)
-    return (
-        f"```plan\n{body}\n```\n\n"
-        "Accepte ou rejette ce plan dans le panneau Système (Plans)."
+    plan_id = str(data.get("id") or data.get("plan_id") or "")
+    payload = {
+        "plan_id": plan_id,
+        "goal": data.get("goal") or "",
+        "scenario": data.get("scenario") or "organisation",
+        "steps": [
+            {
+                "kind": (s.get("kind") if isinstance(s, dict) else None) or "",
+                "label": (s.get("label") if isinstance(s, dict) else str(s)) or "",
+            }
+            for s in steps
+            if isinstance(s, (dict, str))
+        ],
+    }
+    fence = json.dumps(payload, ensure_ascii=False)
+    intro = (
+        f"Plan prêt ({payload['scenario']}) — valide-le ici ou dans la barre Plans."
     )
+    return f"{intro}\n\n```hitl-plan\n{fence}\n```"
 
 
 # Réexport utile aux tests
@@ -1370,6 +1858,7 @@ __all__ = [
     "format_plan_reply",
     "is_plan_utterance",
     "list_plans",
+    "get_plan",
     "parse_hypothesis",
     "propose_plan",
 ]

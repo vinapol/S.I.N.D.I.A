@@ -124,25 +124,23 @@ def test_classify_row_uses_graph(monkeypatch):
     assert out["score"] >= 0.25
 
 
-def test_walk_profile_from_techer_prioritizes_hds_project(monkeypatch):
-    """Parcours graphe (pas catalogue) : techer → construit → parallel + porte_sur medtech."""
+def test_walk_profile_from_moise_prioritizes_own_project(monkeypatch):
+    """Parcours graphe Moïse : moise → construit → sindia (pas Jean-Sébastien)."""
     monkeypatch.setattr(
         gp,
         "get_graph",
         lambda _uid: {
             "pairs": {
-                ("construit", "jean_sebastien_techer", "parallel_hds_rpa"),
-                ("construit", "jean_sebastien_techer", "sgw_paiement"),
-                ("porte_sur", "parallel_hds_rpa", "medtech"),
-                ("porte_sur", "parallel_hds_rpa", "sante"),
-                ("porte_sur", "sgw_paiement", "paiement"),
-                ("maitrise", "jean_sebastien_techer", "python"),
-                ("travaille_avec", "jean_sebastien_techer", "moise"),
+                ("construit", "moise", "sindia"),
+                ("construit", "moise", "wasto"),
+                ("porte_sur", "sindia", "intelligence_artificielle"),
+                ("porte_sur", "wasto", "environnement"),
+                ("maitrise", "moise", "python"),
             },
             "instances": {
-                ("jean_sebastien_techer", "humain"),
-                ("parallel_hds_rpa", "projet"),
-                ("sgw_paiement", "projet"),
+                ("moise", "humain"),
+                ("sindia", "projet"),
+                ("wasto", "projet"),
             },
             "subsets": set(),
             "rules": set(),
@@ -150,21 +148,14 @@ def test_walk_profile_from_techer_prioritizes_hds_project(monkeypatch):
         },
     )
     lines = gp.walk_profile_for_message(
-        "u",
-        "offre santé HDS IA — écris une réponse profil techer jean sébastien",
+        "moise",
+        "offre IA assistant déterministe — profil moise",
         limit=8,
     )
     blob = "\n".join(r["content"] for r in lines)
-    assert "jean_sebastien_techer —construit→ parallel_hds_rpa" in blob
-    assert "porte_sur" in blob and "medtech" in blob
-    # Pas d'instruction figée « Rédige au nom de… »
-    assert "Rédige au nom" not in blob
-    # parallel doit apparaître avant / plus haut que paiement sur offre HDS
-    idx_p = blob.find("parallel_hds_rpa")
-    idx_s = blob.find("sgw_paiement")
-    assert idx_p >= 0
-    if idx_s >= 0:
-        assert idx_p < idx_s
+    assert "moise —construit→ sindia" in blob
+    assert "jean_sebastien" not in blob.casefold()
+    assert "pictaderm" not in blob.casefold()
 
 
 def test_recall_lines_includes_profile_walk(monkeypatch):
@@ -173,15 +164,15 @@ def test_recall_lines_includes_profile_walk(monkeypatch):
         "get_graph",
         lambda _uid: {
             "pairs": {
-                ("construit", "jean_sebastien_techer", "parallel_hds_rpa"),
-                ("porte_sur", "parallel_hds_rpa", "medtech"),
+                ("construit", "moise", "sindia"),
+                ("porte_sur", "sindia", "intelligence_artificielle"),
             },
-            "instances": {("jean_sebastien_techer", "humain")},
+            "instances": {("moise", "humain")},
             "subsets": set(),
             "rules": set(),
             "negatives": set(),
         },
     )
-    lines = gp.recall_lines("u", "profil techer mission HDS", limit=6)
+    lines = gp.recall_lines("moise", "profil moise assistant IA", limit=6)
     texts = [r["content"] for r in lines]
-    assert any("construit" in t and "parallel_hds_rpa" in t for t in texts)
+    assert any("construit" in t and "sindia" in t for t in texts)

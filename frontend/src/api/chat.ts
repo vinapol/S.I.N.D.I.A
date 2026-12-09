@@ -1,6 +1,12 @@
 import { fetchJsonRetry, httpErrorMessage } from "./fetchRetry";
 import { DEFAULT_USER_ID } from "../lib/identity";
 
+export type ChatTokenUsage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+};
+
 export type ChatResponse = {
   ok: boolean;
   intent?: string;
@@ -11,6 +17,7 @@ export type ChatResponse = {
   stage?: string;
   error?: string;
   message?: string;
+  usage?: ChatTokenUsage;
 };
 
 export async function sendChat(

@@ -91,6 +91,7 @@ def fact_ids_with_links(user_id: str, fact_ids: list[str]) -> set[str]:
             SELECT DISTINCT fact_id::text AS fid
             FROM fact_graph_links
             WHERE user_id = %s AND fact_id::text = ANY(%s)
+              AND kind IN ('instance', 'pair', 'subset')
             """,
             (user_id, ids),
         ).fetchall()

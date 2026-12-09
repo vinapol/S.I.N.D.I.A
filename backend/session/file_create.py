@@ -139,20 +139,11 @@ def _llm_content(
     ext = path.suffix.lstrip(".").lower() or "txt"
     lang = _EXT_LANG.get("." + ext, ext)
     try:
-        from openai import OpenAI
+        from input.models import client_for
         from input.ollama_runtime import ensure_mode
 
         ensure_mode("code")
-        model = (
-            os.getenv("CODER_MODEL")
-            or os.getenv("LLM_MODEL_CODE")
-            or os.getenv("LLM_MODEL")
-            or "qwen2.5-coder:7b"
-        )
-        client = OpenAI(
-            base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
-            api_key=os.getenv("LLM_API_KEY", "ollama"),
-        )
+        client, model = client_for("code", user_id=user_id)
         prior_block = ""
         try:
             from world.code_prior import build_code_prior, prior_prompt_block

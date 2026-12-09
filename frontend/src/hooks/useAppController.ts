@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getLlmUsage } from "../api/llmUsage";
 import { newSessionId } from "../session";
 import { useAppActions } from "./useAppActions";
 import { useAppNav } from "./useAppNav";
@@ -16,15 +17,52 @@ export function useAppController() {
   const sess = useChatSession();
   const docs = useDocs(lib.refresh);
   const mem = useMemory();
+  /** Tokens API payants (Scaleway) — mois en cours. */
+  const [tokenMonth, setTokenMonth] = useState(0);
+  const [tokenLast, setTokenLast] = useState(0);
+
+  const refreshUsage = useCallback(async () => {
+    try {
+      const u = await getLlmUsage(DEFAULT_USER_ID);
+      if (u.ok) {
+        setTokenMonth(
+          Number(u.month?.total_tokens ?? u.today?.total_tokens) || 0,
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const chat = useChatSend({
     sessionId: sess.sessionId,
     setMessages: sess.setMessages,
     projectId: projects.activeId,
+    getOpenDoc: () => {
+      const d = docs.previewDoc;
+      if (!d?.id) return null;
+      return {
+        id: d.id,
+        title: d.title,
+        filename: d.filename || d.title || "document",
+        body: d.text || undefined,
+      };
+    },
     onDone: async () => {
       await lib.refresh();
       await mem.refresh();
+      await refreshUsage();
     },
     onDocumentsChanged: lib.refreshAfterDocCreate,
+    onUsage: (u) => {
+      const n = Number(u.total_tokens) || 0;
+      if (n <= 0) {
+        setTokenLast(0);
+        return;
+      }
+      setTokenLast(n);
+      setTokenMonth((t) => t + n);
+    },
   });
   const actions = useAppActions({
     sessionId: sess.sessionId,
@@ -40,11 +78,18 @@ export function useAppController() {
     sessionId: sess.sessionId,
     adopt: sess.adopt,
     setMessages: sess.setMessages,
-    setPendingFile: chat.setPendingFile,
+    setPendingFile: (f) => {
+      chat.setPendingFile(f);
+      if (f) chat.setPendingDoc(null);
+    },
     setInput: chat.setInput,
     loading: chat.loading,
     refresh: lib.refresh,
   });
+
+  useEffect(() => {
+    void refreshUsage();
+  }, [refreshUsage]);
 
   // Scope projet → historique exclusif (aussi si projet déjà actif au boot)
   const prevProject = useRef<string | null | undefined>(undefined);
@@ -73,6 +118,7 @@ export function useAppController() {
         sess.setMessages([]);
       }
       chat.setPendingFile(null);
+      chat.setPendingDoc(null);
       chat.setInput("");
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -91,5 +137,9 @@ export function useAppController() {
     actions,
     projects,
     refresh: lib.refresh,
+    tokenMonth,
+    /** @deprecated alias — préférer tokenMonth (API payante / mois) */
+    tokenToday: tokenMonth,
+    tokenLast,
   };
 }

@@ -23,3 +23,11 @@ router.add_api_route(
     name='llm_runtime_mode',
 )
 
+from api.handlers.llm.llm_usage_get import llm_usage_get as _llm_usage_get
+router.add_api_route(
+    '/llm/usage',
+    _llm_usage_get,
+    methods=['GET'],
+    name='llm_usage_get',
+)
+

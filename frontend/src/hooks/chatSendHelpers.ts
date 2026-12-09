@@ -19,6 +19,7 @@ const DOC_WRITE_INTENTS = new Set([
   "REVISE_STRUCTURED_DOCUMENT",
   "APPLY_STRUCTURED_DOCUMENT_ACTIONS",
   "APPROVE_STRUCTURED_DOCUMENT",
+  "SHEET_QUERY",
 ]);
 
 const DOC_CREATED_REPLY_RE =
@@ -55,6 +56,14 @@ export function chatTouchedDocuments(
   return DOC_CREATED_REPLY_RE.test(reply);
 }
 
+export type PendingWorkspaceDoc = {
+  id: string;
+  title?: string;
+  filename: string;
+  /** Contenu artefact Workspace (pas de doc DB) — joint inline. */
+  body?: string;
+};
+
 export async function uploadThenChat(
   file: File | null,
   text: string,
@@ -63,15 +72,56 @@ export async function uploadThenChat(
   onDone?: () => Promise<void>,
   projectId?: string | null,
   onDocumentsChanged?: () => void,
+  workspaceDoc?: PendingWorkspaceDoc | null,
+  onUsage?: (usage: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  }) => void,
 ) {
   let title: string | undefined;
-  if (file) {
+  let jointTag: string | undefined;
+  let artefactBlock: string | undefined;
+  if (workspaceDoc?.id) {
+    const fname = workspaceDoc.filename || workspaceDoc.title || "document";
+    title = workspaceDoc.title || fname;
+    // Doc DB : joint id seul (le backend injecte le texte → évite HTTP 422 max_length).
+    // Artefact inline : corps dans le message.
+    const hasRealDocId = !/^(?:artifact|art):/i.test(workspaceDoc.id);
+    if (hasRealDocId) {
+      jointTag = `[joint: ${fname} | id=${workspaceDoc.id}]`;
+    } else if (workspaceDoc.body) {
+      const body = workspaceDoc.body.slice(0, 12000);
+      artefactBlock = [
+        `--- Contenu joint : ${fname} ---`,
+        body,
+        "--- Fin joint ---",
+      ].join("\n");
+    }
+    const isInline = Boolean(artefactBlock) && !hasRealDocId;
+    if (!text) {
+      push(
+        setMessages,
+        "assistant",
+        isInline
+          ? `OK — j’ai l’artefact « ${title} » sous les yeux. Qu’est-ce que tu veux en faire ?`
+          : `Document « ${title} » sélectionné. Dis-moi ce que tu veux en faire.`,
+      );
+      return;
+    }
+  } else if (file) {
     const up = await uploadDocument(file);
     if (!up.ok) {
       push(setMessages, "assistant", `Échec upload : ${up.error || "inconnu"}`);
       return;
     }
     title = up.data?.title || file.name;
+    const fname = up.data?.filename || file.name;
+    const docId = up.data?.id;
+    // Marqueur serveur : extension (.xlsx…) + id pour sheet_query / DOC
+    jointTag = docId
+      ? `[joint: ${fname} | id=${docId}]`
+      : `[joint: ${fname}]`;
     await onDone?.();
     onDocumentsChanged?.();
     if (!text) {
@@ -84,10 +134,20 @@ export async function uploadThenChat(
     }
   }
   const voice = isVoiceOn();
-  const data = await sendChat(
-    title ? `à propos du document « ${title} » : ${text}` : text,
-    { sessionId, voice, projectId },
-  );
+  // Instruction EN TÊTE (SEARCH_WEB / FILL_RELATIONS) ; joint + contenu ensuite.
+  const tail = [jointTag, artefactBlock].filter(Boolean).join("\n\n");
+  const payload = tail
+    ? `${text}\n\n${tail}`
+    : title
+      ? `${text}\n\n(à propos du document « ${title} »)`
+      : text;
+  const data = await sendChat(payload, { sessionId, voice, projectId });
+  const usage =
+    data.usage ||
+    (data.result && typeof data.result === "object"
+      ? (data.result as { usage?: typeof data.usage }).usage
+      : undefined);
+  if (usage) onUsage?.(usage);
   const reply = formatAssistant(data);
   push(setMessages, "assistant", reply, data.intent);
   // Lip-sync : toujours animer la bouche ; audio TTS en plus si VOIX ON

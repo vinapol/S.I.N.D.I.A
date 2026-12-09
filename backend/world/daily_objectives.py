@@ -45,7 +45,7 @@ BUSINESS_GOALS: list[str] = [
 SELF_IMPROVE_GOALS: list[str] = [
     "Valider les relation_candidates pending (dont veille)",
     "Traiter les consolidation_proposals pending",
-    "Densifier le graphe Moïse / Techer (faits orphelins / règles)",
+    "Densifier le graphe Moïse (faits orphelins / règles)",
 ]
 
 VEILLE_REVIEW_GOAL = "Revue veille marché (candidates HITL)"

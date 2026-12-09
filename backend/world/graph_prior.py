@@ -67,10 +67,9 @@ def _is_noise_symbol(sym: str) -> bool:
 
 # Ancres profil / marque → symbole graphe (parcours, pas catalogue figé)
 _SEED_ALIASES: dict[str, str] = {
-    "techer": "jean_sebastien_techer",
-    "jean_sebastien": "jean_sebastien_techer",
-    "jean_sebastien_techer": "jean_sebastien_techer",
-    "jst6": "jean_sebastien_techer",
+    # « techer » → marque Moïse, pas Jean-Sébastien
+    "techer": "techer_digital",
+    "techer_digital": "techer_digital",
     "moise": "moise",
 }
 
@@ -107,15 +106,70 @@ def _expand_tokens(tokens: set[str]) -> set[str]:
     for t in list(tokens):
         if t in _SEED_ALIASES:
             out.add(_SEED_ALIASES[t])
-    # Composés multi-mots déjà normalisés (jean_sebastien_techer)
-    joined = "_".join(sorted(tokens))
-    if "techer" in tokens or ("jean" in tokens and "sebastien" in tokens):
+    if "techer" in tokens:
+        out.add("techer_digital")
+    # Mention explicite seulement (pas d'ancrage JS via « techer » seul)
+    if "jean_sebastien" in tokens or (
+        "jean" in tokens and "sebastien" in tokens
+    ):
         out.add("jean_sebastien_techer")
-    if "jst6" in tokens:
-        out.add("jean_sebastien_techer")
-        out.add("jst6")
-    _ = joined  # reserved for future compound heuristics
+    # « produits » / anaphore → surface les startups + pairs produit
+    if tokens & {"produit", "produits", "product", "products", "offre", "offres"}:
+        out.add("startup")
+        out.add("startups")
     return out
+
+
+_DENIAL_RE = re.compile(
+    r"(?i)\b("
+    r"je\s+ne\s+sais\s+rien|je\s+n['’]ai\s+pas\s+(?:d['’])?informations?"
+    r"|aucune\s+information|pas\s+d['’]acc[eè]s\s+[àa]\s+des\s+informations"
+    r"|si\s+tu\s+veux,?\s+je\s+peux\s+aller\s+voir"
+    r")\b"
+)
+
+
+def seed_recall_message(
+    message: str,
+    history: list[dict[str, Any]] | None = None,
+) -> str:
+    """Enrichit la requête recall (anaphores + suivi produits)."""
+    msg = (message or "").strip()
+    low = msg.casefold()
+    words = {w for w in re.split(r"\W+", low) if w}
+    anaphora = bool(words & {"leur", "leurs", "ils", "elles", "ceux", "celles"})
+    productish = bool(
+        words & {"produit", "produits", "product", "products", "offre", "offres"}
+    )
+    bits = [msg]
+    if productish:
+        bits.append("startup produit")
+    if history and (anaphora or productish):
+        # Préférer un tour riche (noms / ∈ startup / sites) ; ignorer les dénis vides
+        best = ""
+        best_score = -1
+        for turn in reversed(list(history or [])[-8:]):
+            if not isinstance(turn, dict):
+                continue
+            content = str(turn.get("content") or "").strip()
+            if not content or _DENIAL_RE.search(content):
+                continue
+            cl = content.casefold()
+            score = 0
+            if "∈ startup" in cl or "est un(e) startup" in cl:
+                score += 3
+            if "startup" in cl:
+                score += 1
+            if "site web" in cl or "a pour site" in cl or "http" in cl:
+                score += 2
+            if "produit" in cl and score > 0:
+                score += 1
+            if score > best_score:
+                best_score = score
+                best = content[:500]
+        if best_score > 0 and best:
+            bits.append(best)
+    return " ".join(b for b in bits if b)
 
 
 def _hit(row: tuple | list, tokens: set[str]) -> bool:
@@ -209,10 +263,12 @@ def walk_profile_for_message(
                 if other not in visited:
                     visited.add(other)
                     nxt.append(other)
-            # remonter client_de / marque seulement au 1er hop
+            # Remonter relations sociales au 1er hop.
+            # Pas sert_a : sinon theme←skill (typescript—sert_a→startup) pollue
+            # les listes d'entités (« quelles startups… »).
             if depth == 0:
                 for rel, other in by_right.get(node, []):
-                    if rel not in {"travaille_avec", "marque_de", "sert_a"}:
+                    if rel not in {"travaille_avec", "marque_de"}:
                         continue
                     edges.append((rel, other, node, 1))
                     if other not in visited:
@@ -293,34 +349,72 @@ def recall_lines(
             }
         )
 
-    # 0. Parcours profil si ancre personne / offre détectée
-    for row in walk_profile_for_message(user_id, message, limit=max(4, limit // 2)):
-        add(row["content"], rank=0, provenance="walk_profile")
-
-    # 1. Pairs nommées (capitale_de, joue_de, …)
-    for rel, left, right in sorted(g.get("pairs") or set()):
-        if _PRODUCT_REL_RE.fullmatch(rel or ""):
-            continue
-        if _is_noise_symbol(left) or _is_noise_symbol(right):
-            continue
-        if not _hit((left, right, rel), tokens):
-            continue
-        if rel == "capitale_de":
-            add(f"{left} est la capitale de {right}", rank=0)
-        elif rel.startswith("joue"):
-            add(f"{left} joue de {right}", rank=0)
-        else:
-            add(f"{left} —{rel}→ {right}", rank=1)
-
-    # 2. Instances directes (pas le bruit code)
+    # 0. Instances dont l'ensemble est dans la requête (startup, client, …)
+    matched_entities: set[str] = set()
     for el, s in sorted(g.get("instances") or set()):
         if _is_noise_symbol(el) or _is_noise_symbol(s):
             continue
-        if "×" in s:  # instances dérivées produit
+        if "×" in s:
             continue
-        if not _hit((el, s), tokens):
+        set_n = norm_symbol(s)
+        el_n = norm_symbol(el)
+        # Priorité : le message nomme l'ensemble → lister les membres
+        if set_n in tokens:
+            add(f"{el} ∈ {s}", rank=0)
+            matched_entities.add(el_n)
             continue
-        add(f"{el} est un(e) {s}", rank=2)
+        if _hit((el, s), tokens):
+            add(f"{el} est un(e) {s}", rank=2)
+            matched_entities.add(el_n)
+
+    # 1. Pairs des entités matchées (sites, liens) + pairs touchées par tokens
+    _skill_theme_rels = frozenset({"sert_a", "utilise", "maitrise"})
+    for rel, left, right in sorted(g.get("pairs") or set()):
+        if _PRODUCT_REL_RE.fullmatch(rel or ""):
+            continue
+        if _is_noise_symbol(left):
+            continue
+        # URLs / littéraux web : ne pas filtrer comme bruit symbole
+        right_is_url = str(right).lower().startswith("http")
+        if not right_is_url and _is_noise_symbol(right):
+            continue
+        left_n = norm_symbol(left)
+        right_n = norm_symbol(right)
+        rel_n = norm_symbol(rel)
+        siteish = right_is_url or "site" in rel_n or "url" in rel_n
+        # competence —sert_a→ theme : seulement si la compétence est demandée
+        if rel_n in _skill_theme_rels and left_n not in tokens:
+            continue
+        productish_rel = "produit" in rel_n or rel_n in {
+            "a_pour_produit",
+            "propose",
+            "vend",
+        }
+        if left_n in matched_entities or _hit((left, right, rel), tokens):
+            if rel == "capitale_de":
+                add(f"{left} est la capitale de {right}", rank=0)
+            elif rel.startswith("joue"):
+                add(f"{left} joue de {right}", rank=0)
+            elif left_n in matched_entities:
+                if siteish:
+                    add(f"{left} —{rel}→ {right}", rank=0)
+                elif productish_rel and tokens & {
+                    "produit",
+                    "produits",
+                    "product",
+                    "products",
+                    "offre",
+                    "offres",
+                }:
+                    add(f"{left} —{rel}→ {right}", rank=0)
+                else:
+                    add(f"{left} —{rel}→ {right}", rank=1)
+            else:
+                add(f"{left} —{rel}→ {right}", rank=1 if siteish else 2)
+
+    # 2. Parcours profil (sans reverse sert_a) — après les faits d'ensemble
+    for row in walk_profile_for_message(user_id, message, limit=max(3, limit // 3)):
+        add(row["content"], rank=3, provenance="walk_profile")
 
     # 3. Subsets utiles (filtre noise)
     for child, parent in sorted(g.get("subsets") or set()):

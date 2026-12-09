@@ -8,6 +8,7 @@ from typing import Any
 
 from memory.mail_drafts import clear_draft, get_draft, save_draft
 from core.identity import DEFAULT_USER_ID, OWNER_DISPLAY_NAME
+from world.mail_quality import GENERIC_SUBJECTS as _MQ_GENERIC
 
 _MAIL_TO_RE = re.compile(
     r"(?i)(?:mail|e-?mail|courriel|message)\s+"
@@ -24,21 +25,55 @@ _META_RE = re.compile(
     r"[àa]\s+envoyer"
     r")\b"
 )
+# « mail pour Biolevate » / « chez Dydu » — org sans @ dans le message
+_ORG_AFTER_PREP_RE = re.compile(
+    r"(?i)\b(?:pour|chez|destinataire)\s+"
+    r"(?!un\b|une\b|le\b|la\b|les\b|des\b|ce\b|cette\b|mon\b|ma\b|mes\b|"
+    r"dire\b|confirmer\b|proposer\b|site\b|offre\b|relance\b)"
+    r"([A-Za-zÀ-ÿ0-9][\w.&'’\-]*(?:\s+[A-ZÀ-Ý0-9][\w.&'’\-]*){0,3})"
+)
+_EMAIL_REL_NAMES = frozenset(
+    {
+        "a_pour_email",
+        "a_pour_mail",
+        "a_pour_e_mail",
+        "email",
+        "mail",
+        "courriel",
+    }
+)
 
 _MAIL_COMPOSE_SYSTEM = f"""
-Tu rédiges un brouillon d'e-mail professionnel en français pour {OWNER_DISPLAY_NAME}
-(prestations / services — détail fourni par le contexte mémoire).
+Tu rédiges un brouillon d'e-mail de prospection personnalisé en français pour {OWNER_DISPLAY_NAME}.
 Réponds UNIQUEMENT avec un JSON valide, sans markdown :
 {{"subject":"…","body":"…"}}
-Règles :
-- body : commence par « Bonjour, », termine par « Bien cordialement,\\n{OWNER_DISPLAY_NAME} »
-- 4 à 8 phrases utiles ; ne recopie JAMAIS la demande utilisateur telle quelle
-- si prospection / relance : ton clair, valeur courte, call-to-action léger
-- subject : 3 à 8 mots, professionnel, pas une question, JAMAIS d'adresse e-mail
-- N'invente JAMAIS de métier à partir du local-part de l'adresse destinataire
-- Si la demande parle d'une offre : utilise UNIQUEMENT le contexte mémoire
-- Interdit d'inventer un autre business que celui du contexte / de la demande
+Structure du body :
+1) Accroche : nom de l'org + 1 fait concret du « Contexte destinataire » (produit / métier)
+2) Pont : en quoi l'expérience produit / ingénierie de {OWNER_DISPLAY_NAME} peut aider CETTE org
+3) Preuve : 1 réalisation GitHub / portfolio Moïse (SINDIA, Wast-O, HominidAi, RAG…),
+  JAMAIS projets OpenClassrooms (Booki, Kasa, Ohmyfood…), JAMAIS Pictaderm / JST / WordPress
+4) CTA léger (15 min)
+Forme : commence par « Bonjour, », termine par « Bien cordialement,\\n{OWNER_DISPLAY_NAME} » ; 4–7 phrases.
+1 seule preuve portfolio (max 2). Pas de catalogue de projets.
+Interdits :
+- pitch WordPress / grille 100–500 € / site-offre
+- objet générique (« Proposition de site web », « solution innovante… »)
+- inventer réunion, date, rencontre ou fait hors contexte destinataire / portfolio
+- déduire un métier du local-part e-mail
+- citer Pictaderm / JST / missions tiers
 """
+
+_GENERIC_MAIL_SUBJECTS = frozenset(
+    {
+        "proposition de site web",
+        "prise de contact",
+        "suite à notre échange",
+        "proposition de collaboration",
+        "opportunité de collaboration",
+        "une solution innovante pour votre entreprise",
+        *_MQ_GENERIC,
+    }
+)
 
 
 def _is_real_email(to: str) -> bool:
@@ -62,6 +97,166 @@ def _is_meta_instruction(text: str) -> bool:
             t,
         )
     )
+
+
+def extract_org_candidates(message: str) -> list[str]:
+    """Noms d'org / startup mentionnés pour résoudre un email graphe."""
+    msg = (message or "").strip()
+    if not msg:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        name = (raw or "").strip(" .,;:!?«»\"'()[]")
+        if not name or "@" in name or len(name) < 2:
+            return
+        if _is_meta_instruction(name):
+            return
+        if re.fullmatch(
+            r"(?i)mail|e-?mail|brouillon|message|texte|personnalis[ée]e?",
+            name,
+        ):
+            return
+        key = name.casefold()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(name)
+
+    for m in _ORG_AFTER_PREP_RE.finditer(msg):
+        _add(m.group(1))
+    _title_stop = {
+        "bonjour",
+        "bien",
+        "cordialement",
+        "proposition",
+        "wordpress",
+        "gmail",
+        "workspace",
+        "brouillon",
+        "personnalisé",
+        "personnalise",
+    }
+    for tok in re.findall(r"\b([A-ZÀ-Ý][\w.&'’\-]{1,40})\b", msg):
+        if tok.casefold() in _title_stop:
+            continue
+        _add(tok)
+    return out
+
+
+def lookup_email_for_org(user_id: str, org: str) -> str | None:
+    """Résout org → email via graphe (a_pour_email) puis candidates acceptées."""
+    org = (org or "").strip()
+    if not org:
+        return None
+    try:
+        from core.relations_store import norm_symbol
+
+        nom = norm_symbol(org)
+    except Exception:
+        nom = org.casefold().strip()
+
+    if not nom:
+        return None
+
+    use_neo = True
+    try:
+        from graph.store import vers_neo4j as _vers_neo
+
+        use_neo = bool(_vers_neo())
+    except Exception:
+        use_neo = True
+
+    # 1) Neo4j
+    try:
+        if use_neo:
+            from graph.neo4j_store import get_driver
+
+            drv = get_driver()
+            with drv.session() as session:
+                row = session.run(
+                    """
+                    MATCH (a:Symbole {user_id: $u, nom: $n})-[r:PAIR]->(b:Symbole)
+                    WHERE b.nom CONTAINS '@'
+                      AND (
+                        r.rel IN $rels
+                        OR toLower(coalesce(r.rel,'')) CONTAINS 'email'
+                        OR toLower(coalesce(r.rel,'')) CONTAINS 'mail'
+                      )
+                    RETURN b.nom AS email
+                    LIMIT 1
+                    """,
+                    u=user_id,
+                    n=nom,
+                    rels=list(_EMAIL_REL_NAMES),
+                ).single()
+                if row and _is_real_email(str(row["email"] or "")):
+                    return str(row["email"]).strip()
+                # fuzzy : nom contenu
+                row = session.run(
+                    """
+                    MATCH (a:Symbole {user_id: $u})-[r:PAIR]->(b:Symbole)
+                    WHERE toLower(a.nom) CONTAINS $frag
+                      AND b.nom CONTAINS '@'
+                      AND (
+                        r.rel IN $rels
+                        OR toLower(coalesce(r.rel,'')) CONTAINS 'email'
+                        OR toLower(coalesce(r.rel,'')) CONTAINS 'mail'
+                      )
+                    RETURN b.nom AS email
+                    ORDER BY size(a.nom) ASC
+                    LIMIT 1
+                    """,
+                    u=user_id,
+                    frag=nom[:24],
+                    rels=list(_EMAIL_REL_NAMES),
+                ).single()
+                if row and _is_real_email(str(row["email"] or "")):
+                    return str(row["email"]).strip()
+    except Exception:
+        pass
+
+    # 2) Candidates acceptées (file relations)
+    try:
+        from db import get_connection
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT droite FROM relation_candidates
+                WHERE user_id = %s AND statut = 'accepted'
+                  AND droite ILIKE '%%@%%'
+                  AND lower(gauche) LIKE %s
+                  AND (
+                    lower(rel) LIKE '%%email%%'
+                    OR lower(rel) LIKE '%%mail%%'
+                    OR lower(rel) LIKE '%%courriel%%'
+                  )
+                ORDER BY decided_at DESC NULLS LAST, created_at DESC
+                LIMIT 1
+                """,
+                (user_id, f"%{nom}%"),
+            ).fetchone()
+            if row:
+                mail = str(dict(row).get("droite") or "").strip()
+                if _is_real_email(mail):
+                    return mail
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return None
+
+
+def resolve_to_from_graph(user_id: str, message: str) -> tuple[str, str]:
+    """(email, org) si une org du message a un a_pour_email connu."""
+    for org in extract_org_candidates(message):
+        mail = lookup_email_for_org(user_id, org)
+        if mail:
+            return mail, org
+    return "", ""
 
 
 def parse_mail_request(message: str) -> dict[str, str]:
@@ -103,7 +298,15 @@ def parse_mail_request(message: str) -> dict[str, str]:
             hint = cand_no_mail or msg
         else:
             hint = cand_no_mail or msg
-            subject = cand_no_mail.split(".")[0][:80].strip()
+            # Nom d'org seul (« pour Biolevate ») ≠ objet du mail
+            bare_org = bool(
+                re.fullmatch(
+                    r"[A-Za-zÀ-ÿ0-9][\w.&'’\-]*(?:\s+[A-ZÀ-Ý0-9][\w.&'’\-]*){0,3}",
+                    cand_no_mail or "",
+                )
+            )
+            if not bare_org:
+                subject = cand_no_mail.split(".")[0][:80].strip()
     if re.search(r"(?i)\bsite|wordpress|personnalis", msg) and re.search(
         r"(?i)\bprospect|relance|mail", msg
     ):
@@ -114,64 +317,360 @@ def parse_mail_request(message: str) -> dict[str, str]:
     return {"to": to, "subject": subject, "hint": hint}
 
 
-def _offer_memory_context(user_id: str = DEFAULT_USER_ID) -> str:
-    """Faits offres (moise.pro / site) pour ancrer la rédaction."""
-    try:
-        from memory.recall_memory import recall_memory
+_PORTFOLIO_SKIP = frozenset(
+    {
+        "site_offre",
+        "wordpress",
+        "wordpress_site",
+        # Missions / cas JST6 — pas le portfolio GitHub de Moïse
+        "pictaderm_medtech",
+        "adostin_sante_connectee",
+        "parallel_hds_rpa",
+        "iterio_iot_flotte",
+        "hodor_ai_gateway",
+        "sgw_paiement",
+        "scaleway_engineering_manager",
+        "hiliup_cto",
+        "olpo_cto",
+        "trombinosnap",
+        "iasset_methode",
+        "oauth2_grpc_gateway",
+        "jst6",
+        "jean_sebastien_techer",
+        # Parcours OpenClassrooms (formation) — pas des flagships
+        "gh_booki",
+        "gh_ohmyfood",
+        "gh_print_it",
+        "gh_kasa_project",
+        "gh_sophie_bluel_portfolio",
+        "gh_nina_carducci_portfolio",
+        "gh_debuggez_une_application_en_react_j",
+        "gh_portfolio",
+        "argent_bank",
+        "booki",
+        "ohmyfood",
+        "print_it",
+        "kasa_project",
+    }
+)
+_PORTFOLIO_OWN_BRANDS = frozenset(
+    {
+        "sindia",
+        "sindia_showcase",
+        "wasto",
+        "wasto_tri_selectif",
+        "zot_ai",
+        "zot_si",
+        "zot_web",
+        "mi_koz",
+        "rag_knowledge_bot",
+        "hominid_ai",
+    }
+)
 
-        out = recall_memory(
-            user_id=user_id,
-            query="offres sites WordPress personnalisé devis 100 500",
+
+def _pretty_repo_label(pid: str) -> str:
+    s = (pid or "").strip()
+    if s.startswith("gh_"):
+        s = s[3:]
+    return s.replace("_", " ").strip()
+
+
+def _portfolio_flagship_context(user_id: str = DEFAULT_USER_ID) -> str:
+    """Portfolio Moïse = projets GitHub (+ marques propres), jamais cas clients JST."""
+    blurbs: dict[str, str] = {}
+    try:
+        from world.portfolio_graph import PROJECTS
+
+        for p in PROJECTS:
+            pid = str(p.get("id") or "").strip()
+            if not pid or pid in _PORTFOLIO_SKIP:
+                continue
+            try:
+                from world.portfolio_import import is_openclassrooms_project
+
+                if is_openclassrooms_project(
+                    pid,
+                    name=str(p.get("id") or ""),
+                    description=str(p.get("blurb") or ""),
+                ):
+                    continue
+            except Exception:
+                pass
+            # Exclure catalogue JST (owner / client renseigné)
+            owner = str(p.get("owner") or "").casefold()
+            if owner in {"jean_sebastien", "jean-sebastien", "jst6"} and pid not in _PORTFOLIO_OWN_BRANDS:
+                continue
+            if p.get("client") and pid not in _PORTFOLIO_OWN_BRANDS and not pid.startswith("gh_"):
+                continue
+            blurb = str(p.get("blurb") or "").strip()
+            if blurb and "wordpress" not in blurb.casefold() and "pictaderm" not in blurb.casefold():
+                blurbs[pid] = blurb
+    except Exception:
+        pass
+
+    gh: list[str] = []
+    brands: list[str] = []
+    try:
+        from world.portfolio_import import is_openclassrooms_project
+        from graph.neo4j_store import get_driver
+        from graph.store import vers_neo4j
+
+        if vers_neo4j():
+            drv = get_driver()
+            with drv.session() as session:
+                rows = list(
+                    session.run(
+                        """
+                        MATCH (a:Symbole {user_id: $u, nom: 'moise'})
+                              -[r:PAIR {rel: 'construit'}]->(b:Symbole)
+                        WHERE NOT b.nom IN $skip
+                        RETURN b.nom AS projet
+                        ORDER BY projet
+                        """,
+                        u=user_id,
+                        skip=list(_PORTFOLIO_SKIP),
+                    )
+                )
+                for r in rows:
+                    pid = str(r.get("projet") or "")
+                    if not pid or is_openclassrooms_project(pid):
+                        continue
+                    if pid.startswith("gh_"):
+                        gh.append(pid)
+                    elif pid in _PORTFOLIO_OWN_BRANDS:
+                        brands.append(pid)
+    except Exception:
+        from world.portfolio_import import is_openclassrooms_project as _is_oc
+
+        gh = [
+            k
+            for k in blurbs
+            if k.startswith("gh_") and not _is_oc(k)
+        ]
+        brands = [k for k in blurbs if k in _PORTFOLIO_OWN_BRANDS]
+
+    # Priorité : marques propres, puis repos gh_* non-OC
+    ordered = list(
+        dict.fromkeys(
+            brands
+            + gh
+            + [
+                k
+                for k in blurbs
+                if k.startswith("gh_") and k not in _PORTFOLIO_SKIP
+            ]
         )
+    )
+    if not ordered:
+        return (
+            "- Portfolio GitHub (vinapol) : SINDIA, chatbot-architectures-showcase, "
+            "rag-knowledge-bot, HominidAi, Wast’O, Zot SI…\n"
+            "- Angle : produits / flagships — pas OpenClassrooms "
+            "(Booki, Kasa, Ohmyfood…) ni cas clients JST."
+        )
+    lines: list[str] = ["- Réalisations GitHub / portfolio Moïse :"]
+    for pid in ordered:
+        blurb = blurbs.get(pid) or ""
+        label = _pretty_repo_label(pid)
+        lines.append(f"  • {label}" + (f" — {blurb}" if blurb else ""))
+        if len(lines) >= 10:
+            break
+    lines.append(
+        "- Ne pas citer Pictaderm, Adostin ni d'autres missions JST6 comme "
+        "si c'étaient les projets de Moïse."
+    )
+    return "\n".join(lines)
+
+
+def _offer_memory_context(user_id: str = DEFAULT_USER_ID) -> str:
+    """Contexte offre = portfolio phare (plus de site-offre / WordPress)."""
+    return _portfolio_flagship_context(user_id)
+
+
+_ORG_CTX_SKIP_RELS = frozenset(
+    {
+        "a_pour_email",
+        "a_pour_mail",
+        "email",
+        "mail",
+        "courriel",
+    }
+)
+
+
+def _org_graph_context(user_id: str, org: str, *, limit: int = 8) -> str:
+    """Relations graphe utiles sur l'org destinataire (produit, site…)."""
+    org = (org or "").strip()
+    if not org:
+        return ""
+    try:
+        from core.relations_store import norm_symbol
+        from graph.neo4j_store import get_driver
+        from graph.store import vers_neo4j
+
+        if not vers_neo4j():
+            return ""
+        nom = norm_symbol(org)
+        if not nom:
+            return ""
+        drv = get_driver()
+        with drv.session() as session:
+            rows = list(
+                session.run(
+                    """
+                    MATCH (a:Symbole {user_id: $u, nom: $n})-[r:PAIR]->(b:Symbole)
+                    RETURN r.rel AS rel, b.nom AS droite
+                    LIMIT 40
+                    """,
+                    u=user_id,
+                    n=nom,
+                )
+            )
     except Exception:
         return ""
-    seen: set[str] = set()
-    bits: list[str] = []
-    for row in out.get("data") or []:
-        if not isinstance(row, dict):
+    prefer = (
+        "produit",
+        "site",
+        "web",
+        "startup",
+        "propose",
+        "provide",
+        "offre",
+        "metier",
+        "secteur",
+    )
+    scored: list[tuple[int, str]] = []
+    for row in rows:
+        rel = str(row.get("rel") or "").strip()
+        droite = str(row.get("droite") or "").strip()
+        if not rel or not droite or "@" in droite:
             continue
-        content = str(row.get("content") or "").strip()
-        if len(content) < 12:
+        if rel.casefold() in _ORG_CTX_SKIP_RELS:
             continue
-        src = str(row.get("source") or "").casefold()
-        tags = {str(t).casefold() for t in (row.get("tags") or [])}
-        blob = content.casefold()
-        if not (
-            "moise.pro" in tags
-            or "site-offre" in src
-            or "wordpress" in blob
-            or "personnalis" in blob
-            or "custom site" in blob
-            or "€" in content
-            or "devis" in blob
-        ):
-            continue
-        key = re.sub(r"\s+", " ", blob)
-        if key in seen:
-            continue
-        seen.add(key)
-        bits.append(content)
-        if len(bits) >= 6:
+        if droite.startswith("http") and "site" not in rel.casefold():
+            # garder quand même les sites
+            pass
+        low = f"{rel} {droite}".casefold()
+        score = 0
+        for p in prefer:
+            if p in low:
+                score += 2
+        if "http" in low:
+            score += 1
+        # bruit marketing verbe anglais générique
+        if rel.casefold() in {"bridge", "turn", "ensure", "support", "automate"}:
+            score -= 1
+        line = f"- {org} —{rel}→ {droite}"
+        scored.append((score, line))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    lines = [ln for sc, ln in scored if sc >= 0][:limit]
+    if not lines and scored:
+        lines = [ln for _, ln in scored[:3]]
+    # Enrichir avec souvenir « produits sites lus » si présent
+    try:
+        from db import get_connection
+
+        with get_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT left(content, 420) AS c FROM facts
+                WHERE user_id=%s
+                  AND (
+                    content ILIKE %s
+                    OR %s = ANY(tags)
+                  )
+                ORDER BY created_at DESC NULLS LAST
+                LIMIT 3
+                """,
+                (user_id, f"%{org}%", "startup"),
+            )
+            for row in cur.fetchall() or []:
+                c = str(row.get("c") or "").strip()
+                if not c or org.casefold() not in c.casefold():
+                    continue
+                # extraire la ligne qui cite l'org
+                pick = ""
+                for line in c.splitlines():
+                    if org.casefold() in line.casefold() and len(line.strip()) >= 12:
+                        pick = line.strip()
+                        break
+                if not pick:
+                    pick = c.splitlines()[0].strip()
+                lines.append(f"- mémoire produit : {pick[:220]}")
+                break
+    except Exception:
+        pass
+    return "\n".join(lines[: limit + 2])
+
+
+def _fallback_mail(goal: str, *, org: str = "", org_ctx: str = "") -> tuple[str, str]:
+    org_l = (org or "").strip()
+    # Accroche légère si on connaît l'org
+    if org_l and org_ctx:
+        hook = ""
+        for ln in org_ctx.splitlines():
+            if "→" not in ln or "http" in ln.casefold():
+                continue
+            # « Org —rel→ value » → phrase courte
+            m = re.search(r"—\s*([^→]+)\s*→\s*(.+)$", ln)
+            if not m:
+                continue
+            rel = re.sub(r"[_]+", " ", m.group(1)).strip()
+            val = m.group(2).strip().replace("_", " ")
+            if rel.casefold().startswith("a pour"):
+                hook = val
+            else:
+                hook = f"{val}"
             break
-    if not bits:
-        return (
-            "- Sites WordPress entre 100 et 500 € selon pages et contenu.\n"
-            "- Sites personnalisés sur devis (quand le thème WordPress ne suffit pas)."
-        )
-    return "\n".join(f"- {b}" for b in bits)
-
-
-def _fallback_mail(goal: str) -> tuple[str, str]:
-    if re.search(r"(?i)site|wordpress|personnalis", goal or ""):
-        return (
-            "Proposition de site web",
+        if not hook:
+            for ln in org_ctx.splitlines():
+                if "http" in ln.casefold():
+                    m = re.search(r"(https?://\S+)", ln)
+                    if m:
+                        hook = f"votre site {m.group(1).rstrip('/')}"
+                    break
+        subject = f"Échange produit avec {org_l}"
+        if hook:
+            lead = (
+                f"En suivant le travail de {org_l} sur « {hook} », "
+                "je me suis demandé si un regard externe produit / ingénierie "
+                "pourrait vous être utile (cadrage, vitrine technique, intégrations)."
+            )
+        else:
+            lead = (
+                f"Je suis le travail de {org_l} et je me demandais si mon expérience "
+                "produit / IA / SI pourrait croiser un besoin de votre côté."
+            )
+        body = (
             "Bonjour,\n\n"
-            "Je me permets de vous écrire au sujet d'un site web sur mesure. "
-            "Je propose des sites WordPress (environ 100 à 500 € selon le nombre "
-            "de pages) et des sites personnalisés sur devis lorsque le parcours "
-            "ou l'identité le demandent.\n\n"
+            f"{lead}\n\n"
+            "Mes réalisations publiques sont sur GitHub (vinapol) — notamment "
+            "SINDIA, un bot RAG, HominidAi et Wast’O. "
+            "Auriez-vous 15 minutes pour voir s’il y a un angle pertinent ?\n\n"
+            "Bien cordialement,\nMoïse"
+        )
+        return subject, body
+    if org_l:
+        return (
+            f"Échange produit avec {org_l}",
+            "Bonjour,\n\n"
+            f"Je me permets de vous écrire au sujet de {org_l}. "
+            "Je construis des produits logiciels (assistant déterministe, RAG, "
+            "apps web) — visibles sur mon GitHub — et cherche des échanges ciblés.\n\n"
+            "Seriez-vous disponible pour un court échange ?\n\n"
+            "Bien cordialement,\nMoïse",
+        )
+    if re.search(r"(?i)site|wordpress|personnalis|vitrine", goal or ""):
+        return (
+            "Échange autour de votre produit",
+            "Bonjour,\n\n"
+            "Je me permets de vous écrire : j’aide des équipes à clarifier et "
+            "livrer leur produit logiciel, à partir de réalisations GitHub comme "
+            "SINDIA, HominidAi ou un bot RAG.\n\n"
             "Seriez-vous disponible pour un court échange afin de voir ce qui "
-            "conviendrait à votre projet ?\n\n"
+            "pourrait vous être utile ?\n\n"
             "Bien cordialement,\nMoïse",
         )
     if re.search(r"(?i)prospect|relance", goal or ""):
@@ -216,18 +715,64 @@ def _parse_compose_json(raw: str) -> tuple[str, str] | None:
     return subject[:120], body
 
 
+def _score_mail_draft(
+    subject: str,
+    body: str,
+    *,
+    org: str,
+    org_ctx: str,
+    portfolio_ctx: str,
+    goal: str,
+) -> dict[str, Any]:
+    from world.mail_quality import check_mail_draft, portfolio_labels_from_context
+
+    return check_mail_draft(
+        subject=subject,
+        body=body,
+        org=org,
+        org_ctx=org_ctx,
+        portfolio_labels=portfolio_labels_from_context(portfolio_ctx),
+        goal=goal,
+    )
+
+
 def compose_mail_llm(
     goal: str,
     to: str = "",
     *,
     user_id: str = DEFAULT_USER_ID,
     hint: str = "",
-) -> tuple[str, str]:
-    """Rédige objet + corps via LLM (repli déterministe si échec)."""
+    org: str = "",
+) -> tuple[str, str, dict[str, Any]]:
+    """Rédige objet + corps via LLM ; checklist qualité en 3e valeur."""
+    from world.mail_quality import examples_prompt_block
+
+    org_name = (org or "").strip()
+    if not org_name:
+        for cand in extract_org_candidates(goal or ""):
+            org_name = cand
+            break
+    org_ctx_raw = _org_graph_context(user_id, org_name) if org_name else ""
+    from world.mail_quality import redact_untrusted_urls
+
+    org_ctx = redact_untrusted_urls(org_ctx_raw)
+    offers = _offer_memory_context(user_id)
+    examples = examples_prompt_block(limit=2)
+
+    def _finalize(subject: str, body: str) -> tuple[str, str, dict[str, Any]]:
+        q = _score_mail_draft(
+            subject,
+            body,
+            org=org_name,
+            org_ctx=org_ctx,
+            portfolio_ctx=offers,
+            goal=goal,
+        )
+        return subject, body, q
+
     try:
         from input.models import client_for
 
-        offers = _offer_memory_context(user_id)
         client, model = client_for("chitchat")
         r = client.chat.completions.create(
             model=model,
@@ -240,10 +785,14 @@ def compose_mail_llm(
                     "content": (
                         f"Demande utilisateur : {goal}\n"
                         f"Sujet / angle : {hint or '(déduire de la demande)'}\n"
-                        f"Destinataire : {to or '(à préciser plus tard)'}\n"
+                        f"Destinataire (email) : {to or '(à préciser plus tard)'}\n"
+                        f"Organisation : {org_name or '(inconnue)'}\n"
                         "Important : le destinataire n'indique PAS le métier "
                         "de Moïse — ignore le local-part de l'e-mail.\n"
-                        f"Offres / faits mémoire à utiliser :\n{offers}"
+                        f"Contexte destinataire (graphe, à citer) :\n"
+                        f"{org_ctx or '(aucun fait graphe)'}\n"
+                        f"Offres / faits mémoire à utiliser :\n{offers}\n\n"
+                        f"{examples}"
                     ),
                 },
             ],
@@ -254,23 +803,69 @@ def compose_mail_llm(
             # Garde-fous post-LLM
             if "@" in subject or _EMAIL_RE.search(subject):
                 subject = (
-                    "Proposition de site web"
-                    if re.search(r"(?i)site|wordpress|personnalis", goal)
-                    else "Prise de contact"
+                    f"Échange autour de {org_name}"
+                    if org_name
+                    else (
+                        "Proposition de site web"
+                        if re.search(r"(?i)site|wordpress|personnalis", goal)
+                        else "Prise de contact"
+                    )
                 )
+            if org_name and subject.strip().casefold() == org_name.casefold():
+                subject = f"Échange produit avec {org_name}"
+            if subject.strip().casefold() in _GENERIC_MAIL_SUBJECTS and org_name:
+                subject = f"Échange produit avec {org_name}"
             if re.search(r"(?i)\b(meuble|teck|furniture|teak)\b", body) and re.search(
                 r"(?i)site|wordpress|web|personnalis", goal
             ):
-                return _fallback_mail(goal)
-            return subject, body
+                fs, fb = _fallback_mail(goal, org=org_name, org_ctx=org_ctx)
+                return _finalize(fs, fb)
+            # Trop générique : pitch WP sans le destinataire ni un fait contexte
+            if org_name and org_ctx:
+                has_org = bool(re.search(re.escape(org_name), body, re.I))
+                ctx_tokens = [
+                    t
+                    for t in re.findall(r"[A-Za-zÀ-ÿ]{4,}", org_ctx)
+                    if t.casefold() not in {org_name.casefold(), "http", "https", "www"}
+                ][:12]
+                has_fact = any(
+                    re.search(re.escape(t), body, re.I) for t in ctx_tokens if len(t) > 4
+                )
+                generic_wp = bool(
+                    re.search(r"(?i)wordpress.{0,40}100.{0,10}500", body)
+                ) and not has_fact
+                if (not has_org and not has_fact) or generic_wp:
+                    fs, fb = _fallback_mail(goal, org=org_name, org_ctx=org_ctx)
+                    return _finalize(fs, fb)
+            subject, body, quality = _finalize(subject, body)
+            if not quality.get("ok"):
+                # Repli ancré graphe si le LLM invente / rate la checklist
+                fs, fb = _fallback_mail(goal, org=org_name, org_ctx=org_ctx)
+                fs, fb, q2 = _finalize(fs, fb)
+                if q2.get("ok") or len(q2.get("reasons") or []) <= len(
+                    quality.get("reasons") or []
+                ):
+                    return fs, fb, q2
+            return subject, body, quality
     except Exception:
         pass
-    return _fallback_mail(goal)
+    fs, fb = _fallback_mail(goal, org=org_name, org_ctx=org_ctx)
+    return _finalize(fs, fb)
 
 
-def _format_draft_reply(to: str, subject: str, body: str, *, need_to: bool) -> str:
+def _format_draft_reply(
+    to: str,
+    subject: str,
+    body: str,
+    *,
+    need_to: bool,
+    quality: dict[str, Any] | None = None,
+) -> str:
+    from world.mail_quality import format_quality_banner
+
     shown_to = to if to else "(adresse manquante)"
     draft_block = f"À : {shown_to}\nObjet : {subject}\n\n{body}"
+    banner = format_quality_banner(quality)
     if need_to:
         tip = (
             "Gmail est OK — il manque une vraie adresse. "
@@ -281,11 +876,16 @@ def _format_draft_reply(to: str, subject: str, body: str, *, need_to: bool) -> s
             "Ouvre le brouillon dans Workspace pour le modifier et l’envoyer. "
             "Une fois envoyé, le fil apparaît dans Suivi."
         )
-    return (
-        "Brouillon prêt (non envoyé) — ouvre-le dans Workspace.\n\n"
-        f"```mail\n{draft_block}\n```\n\n"
-        f"{tip}"
+    head = (
+        "Brouillon prêt (non envoyé) — ouvre-le dans Workspace."
+        if not quality or quality.get("ok")
+        else "Brouillon à corriger (checklist) — ouvre-le dans Workspace."
     )
+    parts = [head, "", f"```mail\n{draft_block}\n```"]
+    if banner:
+        parts.extend(["", banner])
+    parts.extend(["", tip])
+    return "\n".join(parts)
 
 
 def build_mail_draft(
@@ -351,26 +951,51 @@ def build_mail_draft(
                 "Brouillon mis à jour ("
                 + ", ".join(bits)
                 + ").\n\n"
-                + _format_draft_reply(to, subject, body, need_to=not _is_real_email(to))
+                + _format_draft_reply(
+                    to,
+                    subject,
+                    body,
+                    need_to=not _is_real_email(to),
+                    quality=(existing or {}).get("quality"),
+                )
             ),
             "deterministic": True,
         }
 
     parsed = parse_mail_request(message)
     to = parsed["to"]
-    subject, body = compose_mail_llm(
+    org_hint = ""
+    if not _is_real_email(to):
+        to, org_hint = resolve_to_from_graph(user_id, message)
+    if not org_hint:
+        for cand in extract_org_candidates(message):
+            org_hint = cand
+            break
+    hint = (parsed.get("hint") or "").strip()
+    if org_hint and org_hint.casefold() not in hint.casefold():
+        hint = f"{hint} — destinataire : {org_hint}".strip(" —")
+    composed = compose_mail_llm(
         message,
         to=to,
         user_id=user_id,
-        hint=parsed.get("hint") or "",
+        hint=hint,
+        org=org_hint,
     )
-    # Objet parse : seulement s'il est court, sans e-mail, non-meta
+    if len(composed) == 3:
+        subject, body, quality = composed
+    else:
+        subject, body = composed  # type: ignore[misc]
+        quality = {"ok": True, "reasons": [], "warnings": ["checklist non exécutée"]}
+    # Objet parse : ne jamais écraser un objet composé par un défaut générique
+    # (« Proposition de site web ») ni par le seul nom d'org.
     ps = (parsed.get("subject") or "").strip()
     if (
         ps
+        and not org_hint
         and not _is_meta_instruction(ps)
         and "@" not in ps
         and len(ps) <= 60
+        and ps.casefold() not in _GENERIC_MAIL_SUBJECTS
         and not re.search(r"(?i)\b(peux|rédig|écrit|propos)\b", ps)
     ):
         subject = ps
@@ -381,12 +1006,16 @@ def build_mail_draft(
         body=body,
         goal=message,
         project_id=pid,
+        quality=quality,
     )
     need_to = not _is_real_email(to)
     return {
         "ok": True,
-        "draft": {"to": to, "subject": subject, "body": body},
-        "reply": _format_draft_reply(to, subject, body, need_to=need_to),
+        "draft": {"to": to, "subject": subject, "body": body, "quality": quality},
+        "quality": quality,
+        "reply": _format_draft_reply(
+            to, subject, body, need_to=need_to, quality=quality
+        ),
         "deterministic": False,
     }
 

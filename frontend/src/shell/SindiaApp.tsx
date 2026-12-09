@@ -104,6 +104,7 @@ export function SindiaApp({
   const [focusArtId, setFocusArtId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
   const [focusSuiviTriNonce, setFocusSuiviTriNonce] = useState(0);
+  const [focusSuiviPlansNonce, setFocusSuiviPlansNonce] = useState(0);
   const [codePageOpen, setCodePageOpen] = useState(false);
   const [partsPageOpen, setPartsPageOpen] = useState(false);
   /** null = pas encore chargé ; Set des n° encore au registre. */
@@ -210,6 +211,57 @@ export function SindiaApp({
       inbox: [art, ...b.inbox.filter((x) => x.id !== art.id)],
     }));
   }
+
+  // Ancien export tableur (réponse sans fence) → Artefacts dès qu'un doc .md existe
+  useEffect(() => {
+    const hasMdArt = artifacts.some(
+      (x) => x.lang === "md" || x.lang === "markdown" || x.kind === "document",
+    );
+    if (hasMdArt) return;
+    const exportMsg = [...a.messages]
+      .reverse()
+      .find(
+        (m) =>
+          m.role === "assistant" &&
+          /ligne\(s\)\s+exportée/i.test(m.text || "") &&
+          !/```md/i.test(m.text || ""),
+      );
+    if (!exportMsg) return;
+    const doc = a.documents.find((d) =>
+      /extrait|tableur|\.md$/i.test(
+        `${d.title || ""} ${d.filename || ""}`,
+      ),
+    );
+    if (!doc) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { getDocument } = await import("../api/documents");
+        const res = await getDocument(doc.id);
+        const body = (res.data?.text || "").trim();
+        if (cancelled || !body) return;
+        const art: WorkspaceArtifact = {
+          id: `doc:${doc.id}`,
+          msgId: exportMsg.id,
+          kind: "document",
+          lang: "md",
+          title: doc.title || doc.filename || "extrait",
+          body,
+          short: "MD",
+          source: "chat",
+        };
+        addArtifact(art);
+        setFocusArtId(art.id);
+        setFocusNonce((n) => n + 1);
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [a.messages.length, a.documents.length, artifacts.length]);
 
   async function saveArtifact(
     art: WorkspaceArtifact,
@@ -380,6 +432,77 @@ export function SindiaApp({
     if (isMobile) setMobilePane("chat");
   }
 
+  function discussDoc(doc: {
+    id: string;
+    title?: string;
+    filename: string;
+    body?: string;
+  }) {
+    const apply = (body?: string) => {
+      a.chat.discussDoc({
+        id: doc.id,
+        title: doc.title,
+        filename: doc.filename || doc.title || "document",
+        body,
+      });
+      if (!a.chat.input.trim()) {
+        a.chat.setInput(
+          "Extrais les relations de ce document ; cherche sur le web si utile, puis résume.",
+        );
+      }
+      if (isMobile) setMobilePane("chat");
+    };
+    if (doc.body) {
+      apply(doc.body);
+      return;
+    }
+    // Précharge le texte (complète le joint serveur)
+    void (async () => {
+      try {
+        const { getDocument } = await import("../api/documents");
+        const res = await getDocument(doc.id);
+        apply((res.data?.text || "").trim() || undefined);
+      } catch {
+        apply(undefined);
+      }
+    })();
+  }
+
+  function discussArtifact(art: {
+    id: string;
+    title: string;
+    body: string;
+  }) {
+    const fromDocPrefix = /^doc:(.+)$/i.exec(art.id)?.[1]?.trim();
+    const hit =
+      (fromDocPrefix &&
+        a.documents.find((d) => d.id === fromDocPrefix)) ||
+      a.documents.find(
+        (d) =>
+          d.id === art.id ||
+          (!!d.title && d.title === art.title) ||
+          (!!d.filename &&
+            (d.filename === art.title ||
+              art.title.includes(d.filename) ||
+              d.filename.includes(art.title))),
+      );
+    if (hit) {
+      discussDoc({
+        id: hit.id,
+        title: hit.title || art.title,
+        filename: hit.filename || art.title,
+        body: art.body || undefined,
+      });
+      return;
+    }
+    discussDoc({
+      id: `artifact:${art.id}`,
+      title: art.title,
+      filename: art.title || "artefact",
+      body: art.body,
+    });
+  }
+
   function openMailWorkspace(artifactId: string) {
     setFocusArtId(artifactId);
     setFocusNonce((n) => n + 1);
@@ -417,6 +540,12 @@ export function SindiaApp({
     const inv = arts.find(
       (x) => x.lang === "invoice" || x.lang === "facture",
     );
+    const sheetDoc = arts.find(
+      (x) =>
+        x.kind === "document" ||
+        x.lang === "md" ||
+        x.lang === "markdown",
+    );
     if (inv) {
       const num = invoiceRef(inv);
       if (num) {
@@ -429,7 +558,12 @@ export function SindiaApp({
       openMailWorkspace(inv.id);
       return;
     }
-    if (mail) openMailWorkspace(mail.id);
+    if (mail) {
+      openMailWorkspace(mail.id);
+      return;
+    }
+    // Export tableur / .md → Artefacts workspace
+    if (sheetDoc) openMailWorkspace(sheetDoc.id);
   }, [a.messages, a.chat.loading, isMobile]);
 
   const scopeLabel = a.projects.active
@@ -495,9 +629,12 @@ export function SindiaApp({
         onSaveArtifact={saveArtifact}
         onRemoveDoc={(id) => a.actions.removeDoc(id)}
         onAskSindia={askSindia}
+        onDiscussDoc={discussDoc}
+        onDiscussArtifact={discussArtifact}
         focusArtifactId={focusArtId}
         focusNonce={focusNonce}
         focusSuiviTriNonce={focusSuiviTriNonce}
+        focusSuiviPlansNonce={focusSuiviPlansNonce}
         onMailExchange={(ex) => a.chat.injectExchange(ex.userText, ex.reply)}
         projects={a.projects}
         scopeLabel={scopeLabel}
@@ -513,6 +650,10 @@ export function SindiaApp({
         setInput={a.chat.setInput}
         pendingFile={a.chat.pendingFile}
         setPendingFile={a.chat.setPendingFile}
+        pendingDoc={a.chat.pendingDoc}
+        setPendingDoc={a.chat.setPendingDoc}
+        tokenToday={a.tokenToday}
+        tokenLast={a.tokenLast}
         onSubmit={(e) => void a.chat.submit(e)}
         onSendText={(text) => void a.chat.sendText(text)}
         onVoiceCommand={(text) => void a.chat.sendText(text)}
@@ -529,6 +670,10 @@ export function SindiaApp({
             ? a.projects.active.root_path || null
             : null
         }
+        onOpenPlansPanel={() => {
+          setFocusSuiviPlansNonce((n) => n + 1);
+          if (isMobile) setMobilePane("workspace");
+        }}
       />
       {isMobile ? (
         <nav className="mobile-tabbar" aria-label="Navigation mobile">

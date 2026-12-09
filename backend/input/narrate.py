@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from input.models import client_for
-from input.persona import PERSONA_PROMPT
+from input.persona import build_persona_prompt
 
 NARRATE_SYSTEM = """
 Tu es la voix de S.I.N.D.I.A : tu reformules le résultat outil à l'oral.
@@ -1279,13 +1279,20 @@ def narrate(
     # Recall : timeout court — si Ollama est saturé, repli template
     timeout = 45.0 if task == "recall_memory" else 90.0
     try:
-        client, model = client_for("chitchat")
+        uid = None
+        try:
+            from auth.bind_user import peek_bound_user
+
+            uid = peek_bound_user()
+        except Exception:
+            uid = None
+        client, model = client_for("chitchat", user_id=uid)
         resp = client.chat.completions.create(
             model=model,
             temperature=temp,
             timeout=timeout,
             messages=[
-                {"role": "system", "content": PERSONA_PROMPT},
+                {"role": "system", "content": build_persona_prompt(uid)},
                 {"role": "system", "content": NARRATE_SYSTEM},
                 {
                     "role": "system",

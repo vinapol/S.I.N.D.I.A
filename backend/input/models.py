@@ -3,12 +3,16 @@ Catalogue des modèles LLM / vision.
 
 Un seul `.env` peut pointer plusieurs modèles Ollama (ou APIs).
 Le déterminisme ne choisit pas le modèle : le *tool* ou la couche Input oui.
+
+Tout client OpenAI pointant vers une base **payante** (Scaleway) passe par un
+wrapper qui enregistre ``usage`` à chaque ``chat.completions`` / ``embeddings``.
 """
 
 from __future__ import annotations
 
 import os
 from functools import lru_cache
+from typing import Any
 
 from openai import OpenAI
 
@@ -27,12 +31,97 @@ def get_model_name(role: str) -> str:
     return os.getenv(env_key) or os.getenv("LLM_MODEL", "qwen2.5:3b")
 
 
-@lru_cache(maxsize=4)
+def _base_is_billable(base_url: str | None) -> bool:
+    raw = (base_url or os.getenv("LLM_BASE_URL") or "").strip().casefold()
+    if not raw:
+        return False
+    if "127.0.0.1" in raw or "localhost" in raw:
+        return False
+    try:
+        from input.llm_provider import llm_provider
+
+        return llm_provider() == "openai_compat"
+    except Exception:
+        return "scaleway" in raw or "openai.com" in raw
+
+
+def _peek_uid() -> str | None:
+    try:
+        from auth.bind_user import peek_bound_user
+
+        return peek_bound_user()
+    except Exception:
+        return None
+
+
+def _record_resp(model: str | None, resp: Any) -> None:
+    try:
+        from input.llm_usage import record_openai_response
+
+        record_openai_response(
+            user_id=_peek_uid(),
+            model=model,
+            provider="openai_compat",
+            response=resp,
+        )
+    except Exception:
+        pass
+
+
+class _RecordingCompletions:
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    def create(self, *args: Any, **kwargs: Any) -> Any:
+        resp = self._inner.create(*args, **kwargs)
+        _record_resp(kwargs.get("model"), resp)
+        return resp
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _RecordingEmbeddings:
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    def create(self, *args: Any, **kwargs: Any) -> Any:
+        resp = self._inner.create(*args, **kwargs)
+        _record_resp(kwargs.get("model"), resp)
+        return resp
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class UsageRecordingOpenAI:
+    """Proxy OpenAI : compte les tokens sur endpoints payants."""
+
+    def __init__(self, client: OpenAI):
+        self._client = client
+        self.chat = type("ChatProxy", (), {})()
+        self.chat.completions = _RecordingCompletions(client.chat.completions)
+        if hasattr(client, "embeddings"):
+            self.embeddings = _RecordingEmbeddings(client.embeddings)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+def _wrap_if_billable(client: OpenAI, base_url: str | None) -> OpenAI:
+    if not _base_is_billable(base_url):
+        return client
+    return UsageRecordingOpenAI(client)  # type: ignore[return-value]
+
+
+@lru_cache(maxsize=8)
 def get_llm_client(base_url: str | None = None, api_key: str | None = None) -> OpenAI:
-    return OpenAI(
-        base_url=base_url or os.getenv("LLM_BASE_URL"),
+    resolved_base = base_url if base_url is not None else os.getenv("LLM_BASE_URL")
+    raw = OpenAI(
+        base_url=resolved_base,
         api_key=api_key or os.getenv("LLM_API_KEY", "ollama"),
     )
+    return _wrap_if_billable(raw, resolved_base)
 
 
 def client_for(
@@ -65,15 +154,19 @@ def client_for(
         else:
             local_base = ""
     except Exception:
-        # Fail-closed si provider distant configuré
         from input.llm_provider import llm_provider, local_ollama_base_url
 
         force_local = llm_provider() == "openai_compat"
         local_base = local_ollama_base_url() if force_local else ""
 
     if force_local:
+        local_model = (
+            os.getenv("LLM_FALLBACK_MODEL")
+            or os.getenv("OLLAMA_MODEL")
+            or "qwen2.5:3b"
+        ).strip()
         return (
             get_llm_client(base_url=local_base, api_key="ollama"),
-            get_model_name(role),
+            local_model,
         )
     return get_llm_client(), get_model_name(role)

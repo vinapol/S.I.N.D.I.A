@@ -17,6 +17,52 @@ CACHE_PATH = Path(
     or (Path(__file__).resolve().parent.parent / "data" / "portfolio_repos.json")
 )
 
+# Projets parcours OpenClassrooms — exclus du graphe / mails Moïse (formation, pas flagship).
+OPENCLASSROOMS_PROJECT_IDS = frozenset(
+    {
+        "gh_booki",
+        "gh_ohmyfood",
+        "gh_print_it",
+        "gh_kasa_project",
+        "gh_sophie_bluel_portfolio",
+        "gh_nina_carducci_portfolio",
+        "gh_debuggez_une_application_en_react_j",
+        "gh_portfolio",  # rendu maquette OC fréquent
+        "argent_bank",
+        "booki",
+        "ohmyfood",
+        "print_it",
+        "kasa",
+        "kasa_project",
+        "sophie_bluel_portfolio",
+        "nina_carducci_portfolio",
+    }
+)
+_OPENCLASSROOMS_NAME_RE = re.compile(
+    r"(?i)(?<![a-z0-9])("
+    r"booki|ohmyfood|print[\-_]?it|kasa([\-_]?project)?|"
+    r"sophie[\-_]?bluel|nina[\-_]?carducci|argent[\-_]?bank|"
+    r"debuggez[\-_]une[\-_]application"
+    r")(?![a-z0-9])"
+)
+
+
+def is_openclassrooms_project(
+    project_id: str = "",
+    *,
+    name: str = "",
+    full_name: str = "",
+    description: str = "",
+) -> bool:
+    """True si id / nom correspond à un rendu OpenClassrooms."""
+    pid = norm_symbol(project_id or "")
+    if pid in OPENCLASSROOMS_PROJECT_IDS:
+        return True
+    if pid.startswith("gh_") and pid[3:] in OPENCLASSROOMS_PROJECT_IDS:
+        return True
+    blob = " ".join([project_id or "", name or "", full_name or "", description or ""])
+    return bool(_OPENCLASSROOMS_NAME_RE.search(blob))
+
 _LANG_SKILL = {
     "python": "python",
     "typescript": "typescript",
@@ -244,13 +290,33 @@ def import_and_seed(
         repos = [r for r in repos if not r.get("fork")]
     repos = enrich_languages(repos)
 
-    imported = [repo_to_project(r) for r in repos]
-    # Merge : manuels d'abord, puis import (skip id déjà présent)
+    imported_all = [repo_to_project(r) for r in repos]
+    skipped_oc = [
+        p["id"]
+        for p in imported_all
+        if is_openclassrooms_project(
+            p.get("id") or "",
+            name=str(p.get("full_name") or ""),
+            description=str(p.get("blurb") or ""),
+        )
+    ]
+    imported = [p for p in imported_all if p["id"] not in set(skipped_oc)]
+    # Merge : manuels d'abord, puis import (skip id déjà présent + OC)
     manual_ids = {p["id"] for p in pg.PROJECTS}
     # Map aliases : site_offre github → site_offre manuel
-    merged = list(pg.PROJECTS)
+    merged = [
+        p
+        for p in pg.PROJECTS
+        if not is_openclassrooms_project(str(p.get("id") or ""))
+    ]
     added: list[str] = []
     for proj in imported:
+        if is_openclassrooms_project(
+            proj.get("id") or "",
+            name=str(proj.get("full_name") or ""),
+            description=str(proj.get("blurb") or ""),
+        ):
+            continue
         if proj["id"] in manual_ids:
             # enrichir thèmes/skills du manuel
             for m in merged:
@@ -296,6 +362,7 @@ def import_and_seed(
             "n_repos": len(repos),
         },
         "imported": len(imported),
+        "skipped_openclassrooms": skipped_oc,
         "added_ids": added,
         "n_projects_total": len(merged),
         "seed": seeded,

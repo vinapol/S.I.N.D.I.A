@@ -21,13 +21,20 @@ listes vides si rien de clair ; max 12 items par liste.
 """
 
 
-def extract_relations_json(text: str) -> dict:
-    client, model = client_for("parse")
+def extract_relations_json(
+    text: str,
+    *,
+    user_id: str | None = None,
+    project_id: str | None = None,
+) -> dict:
+    # user_id requis pour openai_compat (sinon fail-closed Ollama + nom Scaleway → 404)
+    client, model = client_for("parse", user_id=user_id, project_id=project_id)
     raw = ""
     try:
         resp = client.chat.completions.create(
             model=model,
             temperature=0,
+            max_tokens=1200,
             messages=[
                 {"role": "system", "content": EXTRACT_PROMPT},
                 {"role": "user", "content": text[:6000]},
@@ -62,8 +69,15 @@ def extract_relations_json(text: str) -> dict:
 
 
 def _parse_json(text: str) -> dict:
-    t = text.strip()
+    """Accepte un objet JSON même si le LLM ajoute du texte / un 2e bloc après."""
+    t = (text or "").strip()
     if t.startswith("```"):
         t = re.sub(r"^```(?:json)?\s*", "", t)
-        t = re.sub(r"\s*```$", "", t)
-    return json.loads(t)
+        t = re.sub(r"\s*```.*$", "", t, flags=re.S).strip()
+    start = t.find("{")
+    if start < 0:
+        raise json.JSONDecodeError("pas d'objet JSON", t, 0)
+    data, _end = json.JSONDecoder().raw_decode(t[start:])
+    if not isinstance(data, dict):
+        raise ValueError("JSON non-objet")
+    return data

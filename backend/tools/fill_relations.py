@@ -41,7 +41,7 @@ def fill_relations(
     if not text:
         return {"ok": False, "error": "content ou query requis"}
 
-    extracted = extract_relations_json(text)
+    extracted = extract_relations_json(text, user_id=user_id)
     if not extracted.get("ok"):
         return extracted
 
@@ -53,10 +53,13 @@ def fill_relations(
         source_tag = f"web:{pages_meta[0]['url']}"
     elif search_meta and search_meta.get("query"):
         source_tag = f"web:{search_meta['query']}"
+    elif (content or "").strip():
+        # Contenu fourni (doc joint / artefact) — pas une veille web
+        source_tag = "doc:content"
     else:
         source_tag = "web:content"
 
-    stored = _persist(user_id, extracted, source=source_tag)
+    stored = persist_extracted(user_id, extracted, source=source_tag)
     return {
         "ok": True,
         "user_id": user_id,
@@ -74,6 +77,23 @@ def fill_relations(
         "stored": stored,
         "data": stored.get("items", []),
     }
+
+
+def persist_extracted(
+    user_id: str, extracted: dict, source: str = "doc:content"
+) -> dict:
+    """Persiste un dict déjà extrait (pairs/subsets/…) en candidates pending."""
+    from core.system_relations import filter_extracted_relations
+
+    filtered = filter_extracted_relations(
+        {
+            "subsets": list(extracted.get("subsets") or []),
+            "instances": list(extracted.get("instances") or []),
+            "pairs": list(extracted.get("pairs") or []),
+            "decls": list(extracted.get("decls") or []),
+        }
+    )
+    return _persist(user_id, filtered, source=source)
 
 
 def _persist(user_id: str, extracted: dict, source: str = "web") -> dict:

@@ -1,4 +1,4 @@
-"""Phase 15 — planification courte HITL."""
+"""Planification dynamique HITL (LLM, sans templates)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,13 @@ from uuid import uuid4
 
 from input.parse_guard import fast_path
 from world import plan as wp
+from world import plan_generate as pg
 
 
-def test_detect_scenario():
+def test_detect_scenario_is_org_label():
     assert wp.detect_scenario("stabiliser le cpu") == "organisation"
-    assert wp.detect_scenario("apprendre le code python") == "code"
+    assert wp.detect_scenario("apprendre le code python") == "organisation"
     assert wp.detect_scenario("organiser ma semaine") == "organisation"
-    assert wp.detect_scenario("rédiger un mail de relance") == "mail"
-    assert wp.detect_scenario("relancer les prospects froids") == "prospection"
 
 
 def test_is_plan_utterance_and_fast_path():
@@ -23,15 +22,17 @@ def test_is_plan_utterance_and_fast_path():
     assert "stabiliser" in (p.get("goal") or "").casefold()
 
 
-def test_build_code_steps():
-    steps, sim = wp.build_steps("moise", "apprendre structures", "code")
-    assert sim is None
-    assert 1 <= len(steps) <= 2
-    assert steps[0]["kind"] == "explore_sujet"
+def test_freeform_plan_utterance_urls_relations():
+    msg = (
+        "à partir de ce fichier récupère les adresses web "
+        "et crée des relations"
+    )
+    assert wp.is_plan_utterance(msg)
+    i, p = fast_path(msg)
+    assert i == "PLANIFY"
 
 
 def test_extract_sujet_ignores_a_partir_de():
-    """Locutions figées → pas de sujet « partir » ; document joint prioritaire."""
     phrase = (
         "à partir du document « prospects_freelance » "
         "(id=98ca7f23-a86b-4603-a3e4-198d4a1523d6) fichier prospects_freelance.xlsx : "
@@ -40,44 +41,123 @@ def test_extract_sujet_ignores_a_partir_de():
     sujet = wp.extract_sujet_from_goal(phrase)
     assert sujet == "prospects_freelance"
     assert sujet.casefold() != "partir"
-
-    steps, _ = wp.build_steps("moise", phrase, "code")
-    assert steps[0]["kind"] == "explore_sujet"
-    assert steps[0]["action"]["sujets"] == ["prospects_freelance"]
-    assert "partir" not in (steps[0].get("label") or "").casefold()
-
     assert wp.extract_sujet_from_goal("apprendre le code au lieu de rust") != "lieu"
     assert "partir" not in wp.extract_sujet_from_goal(
         "à partir de ce fichier analyse le graphe"
     ).casefold()
 
 
-def test_build_daily_goal_steps_executable():
-    triage, _ = wp.build_steps(
-        "moise", "Traiter les mails utiles en attente (triage HITL)", "organisation"
+def test_validate_steps_rejects_unknown_tool():
+    steps = pg.validate_steps(
+        [
+            {
+                "kind": "bad",
+                "label": "hack",
+                "action": {"type": "tool", "name": "rm_rf", "args": {}},
+            },
+            {
+                "kind": "ok",
+                "label": "lire",
+                "action": {
+                    "type": "tool",
+                    "name": "read_page",
+                    "args": {"url": "https://example.com"},
+                },
+            },
+        ]
     )
-    assert triage[0]["action"]["type"] == "mail_triage_run"
-    codeur, _ = wp.build_steps(
-        "moise",
-        "Suivre le pipeline Slack→Codeur (pitches prêts / HITL)",
-        "prospection",
-    )
-    assert codeur[0]["action"]["type"] == "codeur_suivi_list"
-    rel, _ = wp.build_steps(
-        "moise",
-        "Valider les relation_candidates pending (dont veille)",
-        "organisation",
-    )
-    assert rel[0]["action"]["type"] == "relations_pending_count"
+    assert len(steps) == 1
+    assert steps[0]["action"]["name"] == "read_page"
 
 
-def test_propose_and_decide_plan():
+def test_fast_plan_enrich_no_llm():
+    steps, sim = wp.build_steps(
+        "moise",
+        "récupère les adresses web du fichier et crée des relations",
+        "llm",
+        doc_hints={"document_id": "doc-1", "filename": "sites.xlsx"},
+    )
+    assert sim and sim.get("source") == "fast_plan:v2"
+    assert sim.get("plan_intent") == "doc_enrich_urls"
+    assert len(steps) == 1
+    assert steps[0]["action"]["type"] == "enrich_doc_urls"
+    assert steps[0]["action"]["document_id"] == "doc-1"
+
+
+def test_fast_plan_emails_not_web_crawl():
+    steps, sim = wp.build_steps(
+        "moise",
+        "Dans ce document extrait les adresses mail des startup et ajoute les au graph de relation",
+        "llm",
+        doc_hints={
+            "document_id": "b29e51f6-728b-46ae-8670-1f2c5aec356b",
+            "filename": "extrait_tableur.md",
+        },
+    )
+    assert sim and sim.get("source") == "fast_plan:v2"
+    assert sim.get("plan_intent") == "doc_extract_emails"
+    assert len(steps) == 1
+    assert steps[0]["action"]["type"] == "fill_doc_relations"
+    assert steps[0]["action"]["document_id"] == "b29e51f6-728b-46ae-8670-1f2c5aec356b"
+
+
+def test_build_steps_from_llm_mock():
+    def fake_llm(_uid, _goal, hints):
+        return [
+            {
+                "kind": "enrich",
+                "label": "Enrichir depuis le fichier",
+                "action": {
+                    "type": "enrich_doc_urls",
+                    "document_id": hints.get("document_id") or "doc-1",
+                    "max_urls": 2,
+                },
+            }
+        ]
+
+    steps, sim = wp.build_steps(
+        "moise",
+        "récupère les urls et crée des relations",
+        "llm",
+        doc_hints={"document_id": "doc-1"},
+        llm_call=fake_llm,
+    )
+    assert sim and sim.get("source") == "llm_plan:v1"
+    assert len(steps) == 1
+    assert steps[0]["action"]["type"] == "enrich_doc_urls"
+    assert steps[0]["action"]["document_id"] == "doc-1"
+
+
+def test_build_steps_llm_failure_no_template():
+    def boom(*_a, **_k):
+        raise RuntimeError("llm down")
+
+    steps, sim = wp.build_steps("moise", "organiser ma semaine", llm_call=boom)
+    assert steps == []
+    assert sim and "llm down" in str(sim.get("error") or "")
+
+
+def test_propose_plan_llm_ok(monkeypatch):
     uid = f"plan-test-{uuid4().hex[:8]}"
-    res = wp.propose_plan(uid, "explorer le code texte")
+
+    def fake_llm(_uid, _goal, _hints):
+        return [
+            {
+                "kind": "note",
+                "label": "Noter l'objectif",
+                "action": {"type": "noop"},
+            }
+        ]
+
+    monkeypatch.setattr(wp, "ACTIVE", True)
+    monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
+
+    res = wp.propose_plan(uid, "prépare un plan pour voir mon agenda", llm_call=fake_llm)
     assert res["ok"] is True
     pid = res["data"]["id"]
-    assert res["data"]["statut"] == "pending"
-    assert res["data"]["scenario"] in {"code", "organisation"}
+    assert res["data"]["scenario"] == "organisation"
+    assert res["data"].get("source") == "llm_plan:v1"
+    assert res["data"]["steps"][0]["action"]["type"] == "noop"
 
     listed = wp.list_plans(uid, statut="pending")
     assert any(p["id"] == pid for p in listed.get("data") or [])
@@ -86,7 +166,6 @@ def test_propose_and_decide_plan():
     assert dec["ok"] is True
     assert dec["data"]["statut"] in {"accepted", "executed"}
 
-    # cleanup
     from db import get_connection
 
     conn = get_connection()
@@ -97,18 +176,96 @@ def test_propose_and_decide_plan():
         conn.close()
 
 
+def test_propose_plan_llm_fail_no_insert(monkeypatch):
+    inserted = {"n": 0}
+
+    class _BoomConn:
+        def execute(self, *_a, **_k):
+            inserted["n"] += 1
+            raise AssertionError("INSERT world_plans ne doit pas être appelé")
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(wp, "ACTIVE", True)
+    monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
+    monkeypatch.setattr(wp, "get_connection", lambda: _BoomConn())
+
+    def boom(*_a, **_k):
+        raise RuntimeError("nope")
+
+    res = wp.propose_plan("moise", "organiser ma semaine demain", llm_call=boom)
+    assert res["ok"] is False
+    assert inserted["n"] == 0
+    assert "impossible" in (res.get("error") or "").casefold() or "nope" in (
+        res.get("error") or ""
+    )
+
+
+def test_execute_enrich_doc_urls(monkeypatch):
+    monkeypatch.setattr(
+        pg,
+        "resolve_document_text",
+        lambda *_a, **_k: {
+            "ok": True,
+            "data": {
+                "id": "d1",
+                "filename": "sites.txt",
+                "text": "Voir https://a.example et https://b.example",
+            },
+        },
+    )
+
+    pages = {"https://a.example": "Alpha startup biotech", "https://b.example": "Beta SaaS"}
+
+    def fake_read(*, user_id, url):
+        del user_id
+        return {
+            "ok": True,
+            "url": url,
+            "title": url,
+            "data": [{"text": pages[url]}],
+        }
+
+    fills = []
+
+    def fake_fill(*, user_id, content=None, query=None):
+        del user_id, query
+        fills.append(content)
+        return {"ok": True, "stored": {"count": 1, "items": []}}
+
+    monkeypatch.setattr("tools.web_read.read_page", fake_read)
+    monkeypatch.setattr("tools.fill_relations.fill_relations", fake_fill)
+
+    out = pg.execute_enrich_doc_urls(
+        "moise", {"document_id": "d1", "max_urls": 2}
+    )
+    assert out["ok"] is True
+    assert len(out["urls"]) == 2
+    assert len(fills) == 2
+
+
 def test_format_plan_reply():
     text = wp.format_plan_reply(
         {
             "ok": True,
             "data": {
+                "id": "plan-abc",
                 "goal": "x",
-                "scenario": "code",
+                "scenario": "organisation",
                 "steps": [{"label": "pas 1"}],
             },
         }
     )
-    assert "Plan proposé" in text
+    assert "Plan prêt" in text
+    assert "hitl-plan" in text
+    assert "plan-abc" in text
     assert "pas 1" in text
 
 
@@ -155,17 +312,18 @@ def test_plan_voyage_lyon_ok(monkeypatch):
 
     monkeypatch.setattr(wp, "ACTIVE", True)
     monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        wp,
-        "build_steps",
-        lambda *_a, **_k: ([{"kind": "note", "label": "réserver"}], None),
-    )
+
+    def fake_llm(*_a, **_k):
+        return [{"kind": "note", "label": "réserver", "action": {"type": "noop"}}]
 
     class _FakeConn:
         def execute(self, *_a, **_k):
             class _R:
                 def fetchone(self_inner):
-                    return {"id": "11111111-1111-1111-1111-111111111111", "created_at": "t"}
+                    return {
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "created_at": "t",
+                    }
 
             return _R()
 
@@ -176,7 +334,7 @@ def test_plan_voyage_lyon_ok(monkeypatch):
             return None
 
     monkeypatch.setattr(wp, "get_connection", lambda: _FakeConn())
-    res = wp.propose_plan("moise", "un voyage à Lyon demain")
+    res = wp.propose_plan("moise", "un voyage à Lyon demain", llm_call=fake_llm)
     assert res["ok"] is True
     assert not res.get("infeasible")
 
@@ -186,3 +344,11 @@ def test_plan_rust_3_mois_ok():
 
     feas = assess_feasibility("apprendre Rust en 3 mois")
     assert feas["feasible"] is True
+
+
+def test_parse_doc_hints_joint():
+    hints = pg.parse_doc_hints(
+        "[joint: sites.xlsx | id=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee] enrichis"
+    )
+    assert hints["document_id"] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    assert "sites.xlsx" in hints["filename"]

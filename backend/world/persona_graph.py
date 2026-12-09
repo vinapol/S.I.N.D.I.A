@@ -12,6 +12,7 @@ from core.relations_store import norm_symbol
 
 JS = "jean_sebastien_techer"
 ME = "moise"
+SINDIA = "sindia"
 
 # Formulations prompt (le graphe porte les symboles ; le code les rend lisibles)
 # Clés déjà normalisées (norm_symbol coupe les pluriels : chiffres_exacts→chiffres_exact)
@@ -22,6 +23,30 @@ TRAIT_LINES: dict[str, str] = {
     "vouvoiement": "Vouvoyer le destinataire (message client / offre).",
     "sans_jargon_interne": "Pas de jargon système (verdict, path, difficulté…).",
     "sans_catalogue": "Ne pas lister un catalogue de projets ; 1–2 références max si fournies.",
+    # Traits SINDIA (chat / continuité assistant)
+    "tutoiement": "Tutoyer l'interlocuteur (jamais vouvoyer Moïse).",
+    "oral_jarvis": (
+        "Style oral naturel (esprit JARVIS/FRIDAY) : fluide, précis, "
+        "comme à l'oral — pas un rapport télégraphique."
+    ),
+    "direct_sans_politesse": (
+        "Aucune politesse décorative : pas de bonjour, merci, « de rien », « voilà ». "
+        "L'information d'abord, formulée humainement."
+    ),
+    # Clés sans accent (norm_symbol) — aliases accentués ci-dessous
+    "factuel_ancre": (
+        "S'appuyer uniquement sur faits / résultats fournis ; ne rien inventer."
+    ),
+    "factuel_ancré": (
+        "S'appuyer uniquement sur faits / résultats fournis ; ne rien inventer."
+    ),
+    "concis": "1 à 4 phrases ; varier les formulations, éviter les gabarits figés.",
+    "pas_servile": "Pas d'émotion affichée, pas de servilité.",
+    "caractere_leger": (
+        "En conversation sociale : un peu de caractère, légère, sans forcer "
+        "à être « utile » ni proposer un menu de services."
+    ),
+    "francais": "Parler français uniquement.",
 }
 
 TONE_LINES: dict[str, str] = {
@@ -31,7 +56,29 @@ TONE_LINES: dict[str, str] = {
     "transparent_sur_perimetre": (
         "Être transparent sur le périmètre et les limites (pedago / hors scope)."
     ),
+    "chat_assistant": (
+        "Mode assistant oral narratif : phrases enchaînées, ancré sur les faits, "
+        "sans inventaire mécanique ; demande une précision manquante en une phrase."
+    ),
+    "chat_social": (
+        "Si Moïse papote (humeur, soirée, café) : rester dans le fil social ; "
+        "ne pas ramener boulot/mails/projets sauf s'il en parle."
+    ),
 }
+
+# Personnalité conversationnelle de SINDIA (ancrée graphe)
+_SINDIA_TRAITS = (
+    "francais",
+    "tutoiement",
+    "oral_jarvis",
+    "direct_sans_politesse",
+    "factuel_ancre",
+    "concis",
+    "pas_servile",
+    "caractere_leger",
+    "clair",
+)
+_SINDIA_TONES = ("chat_assistant", "chat_social")
 
 # Personnalités génériques (identiques pour l'instant — différenciation plus tard)
 _GENERIC_TRAITS = (
@@ -54,6 +101,7 @@ PERSONA_PROFILES: dict[str, dict[str, Any]] = {
         "tarifs_url": "https://www.jst6.fr/tarifs/",
         "traits": list(_GENERIC_TRAITS),
         "tones": list(_GENERIC_TONES),
+        "kind": "humain",
     },
     ME: {
         "symbol": ME,
@@ -61,14 +109,28 @@ PERSONA_PROFILES: dict[str, dict[str, Any]] = {
         "org": "indépendant / Techer Digital",
         "portfolio_url": None,
         "site": None,
-        "tarifs_url": "https://www.jst6.fr/tarifs/",
+        "tarifs_url": None,
         "traits": list(_GENERIC_TRAITS),
         "tones": list(_GENERIC_TONES),
+        "kind": "humain",
+    },
+    SINDIA: {
+        "symbol": SINDIA,
+        "name": "SINDIA",
+        "org": "assistant déterministe local",
+        "portfolio_url": None,
+        "site": None,
+        "tarifs_url": None,
+        "traits": list(_SINDIA_TRAITS),
+        "tones": list(_SINDIA_TONES),
+        "kind": "assistant",
     },
 }
 
+# « techer » seul = Moïse / Techer Digital — pas Jean-Sébastien
 _TECHER_RE = re.compile(
-    r"(?i)\b(?:techer|jst6|jean[\s\-_]sébastien|jean[\s\-_]sebastien)\b"
+    r"(?i)\b(?:jst6|jean[\s\-_]sébastien|jean[\s\-_]sebastien|"
+    r"jean[\s\-_]séb|techer\s+jean|jean\s+techer)\b"
 )
 _MOISE_RE = re.compile(
     r"(?i)\b(?:mo[iï]se|profil\s+mo[iï]se|en\s+tant\s+que\s+mo[iï]se|"
@@ -128,22 +190,36 @@ def seed_persona_graph(user_id: str = "moise") -> dict[str, Any]:
     for child, parent in (
         ("trait_personnalite", "concept_systeme"),
         ("consigne_ton", "concept_systeme"),
+        ("assistant", "concept_systeme"),
+        ("agent_conversationnel", "concept_systeme"),
     ):
         _sub(child, parent)
 
     for rel, dom, cod in (
         ("a_pour_trait", "humain", "trait_personnalite"),
+        ("a_pour_trait", "assistant", "trait_personnalite"),
         ("ecrit_avec_ton", "humain", "consigne_ton"),
+        ("ecrit_avec_ton", "assistant", "consigne_ton"),
+        ("assiste", "assistant", "humain"),
     ):
         _decl(rel, dom, cod)
 
-    for trait in _GENERIC_TRAITS:
+    for trait in (*_GENERIC_TRAITS, *_SINDIA_TRAITS):
         _inst(trait, "trait_personnalite")
-    for tone in _GENERIC_TONES:
+    for tone in (*_GENERIC_TONES, *_SINDIA_TONES):
         _inst(tone, "consigne_ton")
 
+    seeded_persons: list[str] = []
     for person, meta in PERSONA_PROFILES.items():
-        _inst(person, "humain")
+        # Ne pas injecter Jean-Sébastien / JST6 dans le graphe Moïse
+        if person == JS and norm_symbol(user_id) in {ME, "default", ""}:
+            continue
+        kind = str(meta.get("kind") or "humain")
+        _inst(person, kind)
+        seeded_persons.append(person)
+        if kind == "assistant":
+            _inst(person, "agent_conversationnel")
+            _pair("assiste", person, ME)
         for trait in meta["traits"]:
             _pair("a_pour_trait", person, trait)
         for tone in meta["tones"]:
@@ -153,7 +229,7 @@ def seed_persona_graph(user_id: str = "moise") -> dict[str, Any]:
         "ok": len(errors) == 0,
         "counts": n,
         "errors": errors[:15],
-        "persons": list(PERSONA_PROFILES.keys()),
+        "persons": seeded_persons,
         "generic": True,
     }
 
@@ -186,10 +262,12 @@ def load_writing_persona(
     except Exception:
         pass
 
+    default_traits = list(meta.get("traits") or _GENERIC_TRAITS)
+    default_tones = list(meta.get("tones") or _GENERIC_TONES)
     if not traits:
-        traits = list(meta.get("traits") or _GENERIC_TRAITS)
+        traits = default_traits
     if not tones:
-        tones = list(meta.get("tones") or _GENERIC_TONES)
+        tones = default_tones
 
     tone_lines = [TRAIT_LINES[t] for t in traits if t in TRAIT_LINES]
     tone_lines += [TONE_LINES[t] for t in tones if t in TONE_LINES]
@@ -209,12 +287,30 @@ def load_writing_persona(
         "portfolio_url": meta.get("portfolio_url"),
         "site": meta.get("site"),
         "tarifs_url": meta.get("tarifs_url"),
+        "kind": meta.get("kind") or "humain",
         "traits": traits,
         "tones": tones,
         "tone_lines": lines,
         "source": source,
-        "generic": True,
+        "generic": person_n != SINDIA,
     }
+
+
+def load_sindia_persona(user_id: str) -> dict[str, Any]:
+    """Personnalité conversationnelle de SINDIA (graphe + fallback catalogue)."""
+    return load_writing_persona(user_id, SINDIA)
+
+
+def sindia_persona_prompt_block(persona: dict[str, Any] | None = None) -> str:
+    """Bloc traits SINDIA pour injection dans PERSONA_PROMPT / CHITCHAT."""
+    p = persona or {}
+    lines = p.get("tone_lines") or []
+    body = "\n".join(f"- {ln}" for ln in lines)
+    src = p.get("source") or "catalog"
+    return (
+        f"PERSONNALITÉ SINDIA (continuité graphe, source={src}) :\n"
+        f"{body or '- Style oral clair, factuel, sans politesse décorative.'}"
+    )
 
 
 def persona_prompt_block(persona: dict[str, Any]) -> str:

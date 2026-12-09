@@ -55,6 +55,14 @@ router.add_api_route(
     name='documents_preview',
 )
 
+from api.handlers.documents.documents_file import documents_file as _documents_file
+router.add_api_route(
+    '/documents/{document_id}/file',
+    _documents_file,
+    methods=['GET'],
+    name='documents_file',
+)
+
 from api.handlers.documents.documents_delete import documents_delete as _documents_delete
 router.add_api_route(
     '/documents/{document_id}',

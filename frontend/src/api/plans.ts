@@ -10,10 +10,27 @@ export type WorldPlan = {
 
 export async function listWorldPlans(
   userId = DEFAULT_USER_ID,
+  /** pending | running | accepted | rejected | executed | active (= pending+running) */
   statut = "pending",
 ): Promise<{ ok: boolean; data?: WorldPlan[]; error?: string }> {
   const res = await fetch(
-    `/world/plans?user_id=${encodeURIComponent(userId)}&statut=${statut}`,
+    `/world/plans?user_id=${encodeURIComponent(userId)}&statut=${encodeURIComponent(statut)}`,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function getWorldPlan(
+  id: string,
+  userId = DEFAULT_USER_ID,
+): Promise<{
+  ok: boolean;
+  data?: WorldPlan & { simulation?: { execution?: { hint?: string; ok?: boolean } } };
+  error?: string;
+}> {
+  const res = await fetch(
+    `/world/plans/${encodeURIComponent(id)}?user_id=${encodeURIComponent(userId)}`,
+    { credentials: "include" },
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

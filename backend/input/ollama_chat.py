@@ -58,6 +58,7 @@ def _ollama_native_chat(
         r = client.post(url, json=payload)
         r.raise_for_status()
         data = r.json()
+    # Ollama local : gratuit → pas de record_usage (chip = API payante seulement)
     msg = data.get("message") or {}
     content = (msg.get("content") or "").strip()
     if content:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from input.parse_guard import fast_path
 from world import code_forge as cf
-from world.plan import _code_steps, detect_scenario
+from world.plan import detect_scenario
 
 
 def test_fast_path_code_forge():
@@ -14,15 +14,16 @@ def test_fast_path_code_forge():
     assert hit2 and hit2[0] == "CODE_FORGE"
 
 
-def test_detect_code_scenario_for_tool():
-    assert detect_scenario("créer un outil parse_invoice") == "code"
+def test_detect_scenario_org_label():
+    assert detect_scenario("créer un outil parse_invoice") == "organisation"
 
 
-def test_code_steps_forge():
-    steps = _code_steps("Plan de code et créer l'outil hello_world — echo")
-    types = [((s.get("action") or {}).get("type")) for s in steps]
-    assert "code_plan_write" in types
-    assert "scaffold_tool" in types
+def test_code_forge_intent_for_tool():
+    intent = cf.extract_tool_intent(
+        "Plan de code et créer l'outil hello_world — echo"
+    )
+    assert intent["name"]
+    assert "hello" in intent["name"].casefold() or intent["purpose"]
 
 
 def test_write_and_scaffold_creates_tool_request(tmp_path, monkeypatch):

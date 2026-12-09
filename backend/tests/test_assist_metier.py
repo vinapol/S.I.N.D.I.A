@@ -76,6 +76,112 @@ def test_patch_destinataire_puis_pret(tmp_path, monkeypatch):
     assert "adresse manquante" not in patched["reply"].lower()
 
 
+def test_extract_org_and_resolve_from_graph(monkeypatch):
+    orgs = assist_mod.extract_org_candidates(
+        "écris un brouillon de mail personnalisé pour Biolevate"
+    )
+    assert any(o.casefold() == "biolevate" for o in orgs)
+
+    monkeypatch.setattr(
+        assist_mod,
+        "lookup_email_for_org",
+        lambda _uid, org: "contact@biolevate.com"
+        if "biolevate" in org.casefold()
+        else None,
+    )
+    to, org = assist_mod.resolve_to_from_graph(
+        "moise", "écris un brouillon de mail personnalisé pour Biolevate"
+    )
+    assert to == "contact@biolevate.com"
+    assert org.casefold() == "biolevate"
+
+
+def test_build_mail_remplit_to_depuis_graphe(tmp_path, monkeypatch):
+    from memory import mail_drafts as md
+
+    monkeypatch.setattr(md, "_DIR", tmp_path)
+    monkeypatch.setattr(
+        assist_mod,
+        "lookup_email_for_org",
+        lambda _uid, org: "contact@biolevate.com"
+        if "biolevate" in (org or "").casefold()
+        else None,
+    )
+    monkeypatch.setattr(
+        assist_mod,
+        "compose_mail_llm",
+        lambda goal, to="", **kw: (
+            "Proposition Biolevate",
+            "Bonjour,\n\nTexte.\n\nBien cordialement,\nMoïse",
+        ),
+    )
+    out = assist_mod.build_mail_draft(
+        "écris un brouillon de mail personnalisé pour Biolevate",
+        user_id="test-mail-graph",
+    )
+    assert out["draft"]["to"] == "contact@biolevate.com"
+    assert "adresse manquante" not in out["reply"].lower()
+
+
+def test_parse_mail_pour_org_ne_force_pas_objet():
+    p = assist_mod.parse_mail_request(
+        "écris un brouillon de mail personnalisé pour Biolevate"
+    )
+    # Ne doit plus coller le seul nom d'org comme objet
+    assert (p.get("subject") or "").casefold() != "biolevate"
+
+
+def test_fallback_mail_personnalise_org():
+    subj, body = assist_mod._fallback_mail(
+        "mail personnalisé pour Biolevate",
+        org="Biolevate",
+        org_ctx="- Biolevate —a_pour_produit→ evidence-grade AI platform",
+    )
+    assert "Biolevate" in subj
+    assert subj.strip().casefold() != "biolevate"
+    assert "proposition de site web" not in subj.casefold()
+    assert "wordpress" not in body.casefold()
+    assert "100" not in body or "500" not in body
+    assert "Biolevate" in body
+    assert "evidence-grade" in body.casefold() or "ai platform" in body.casefold()
+    assert "pictaderm" not in body.casefold()
+    assert (
+        "github" in body.casefold()
+        or "sindia" in body.casefold()
+        or "wasto" in body.casefold()
+        or "hominid" in body.casefold()
+    )
+    assert "kasa" not in body.casefold()
+    assert "ohmyfood" not in body.casefold()
+
+
+def test_build_mail_ne_ecrase_pas_objet_par_defaut_parse(tmp_path, monkeypatch):
+    from memory import mail_drafts as md
+
+    monkeypatch.setattr(md, "_DIR", tmp_path)
+    monkeypatch.setattr(
+        assist_mod,
+        "lookup_email_for_org",
+        lambda _uid, org: "contact@biolevate.com"
+        if "biolevate" in (org or "").casefold()
+        else None,
+    )
+    monkeypatch.setattr(
+        assist_mod,
+        "compose_mail_llm",
+        lambda goal, to="", **kw: (
+            "Échange produit avec Biolevate",
+            "Bonjour,\n\nEn regardant Biolevate sur evidence.\n\nBien cordialement,\nMoïse",
+        ),
+    )
+    out = assist_mod.build_mail_draft(
+        "écris un brouillon de mail personnalisé pour Biolevate",
+        user_id="test-mail-subj",
+    )
+    assert out["draft"]["subject"] == "Échange produit avec Biolevate"
+    assert out["draft"]["subject"].casefold() != "proposition de site web"
+
+
 def test_fast_path_destinataire():
     i, _ = fast_path("le destinataire est alice@domaine.com")
     assert i == "DRAFT_MAIL"
@@ -155,10 +261,23 @@ def test_meta_pas_dans_le_corps(tmp_path, monkeypatch):
 
 def test_plan_scenarios_metier():
     assert wp.detect_scenario("organiser ma semaine") == "organisation"
-    assert wp.detect_scenario("rédiger un mail de relance") == "mail"
-    steps, _ = wp.build_steps("moise", "relancer les prospects", "prospection")
+    assert wp.detect_scenario("rédiger un mail de relance") == "organisation"
+
+    def fake_llm(*_a, **_k):
+        return [
+            {
+                "kind": "prospect_list",
+                "label": "Lister les leads",
+                "action": {"type": "mcp_prospect_list"},
+            }
+        ]
+
+    steps, sim = wp.build_steps(
+        "moise", "relancer les prospects", "llm", llm_call=fake_llm
+    )
     assert steps
-    assert steps[0]["kind"] in {"prospect_list", "prospect_message"}
+    assert steps[0]["action"]["type"] == "mcp_prospect_list"
+    assert sim and sim.get("source") == "llm_plan:v1"
 
 
 def test_themes_status():
@@ -177,9 +296,12 @@ def test_parse_mail_prospection_site_pas_objet_email():
     assert p["to"] == "prospect@example.com"
     assert "@" not in p["subject"]
     assert "prospect" not in p["subject"].casefold()
-    assert "site" in p["subject"].casefold() or p["subject"] == "Proposition de site web"
+    assert p["subject"] in {"Proposition de site web", "Échange autour de votre produit"} or (
+        "site" in p["subject"].casefold() or "produit" in p["subject"].casefold()
+    )
     subj, body = assist_mod._fallback_mail(msg)
-    assert "WordPress" in body or "site" in body.casefold()
+    assert "sindia" in body.casefold() or "produit" in body.casefold()
+    assert "wordpress" not in body.casefold()
     assert "meuble" not in body.casefold()
     assert "prospect@" not in body.casefold()
     assert "@" not in subj
@@ -192,8 +314,8 @@ def test_build_mail_ne_ecrase_pas_avec_consigne_pour(tmp_path, monkeypatch):
 
     def fake_compose(goal, to="", **kw):
         return (
-            "Proposition de site web",
-            "Bonjour,\n\nSite WordPress 100-500 €.\n\nBien cordialement,\nMoïse",
+            "Échange autour de votre produit",
+            "Bonjour,\n\nProduit SINDIA / Wast-O.\n\nBien cordialement,\nMoïse",
         )
 
     monkeypatch.setattr(assist_mod, "compose_mail_llm", fake_compose)
@@ -202,6 +324,7 @@ def test_build_mail_ne_ecrase_pas_avec_consigne_pour(tmp_path, monkeypatch):
         user_id="test-mail",
     )
     assert out["draft"]["to"] == "alice@x.com"
-    assert out["draft"]["subject"] == "Proposition de site web"
+    assert out["draft"]["subject"] == "Échange autour de votre produit"
     assert "alice@" not in out["draft"]["subject"]
     assert "meuble" not in out["draft"]["body"].casefold()
+    assert "wordpress" not in out["draft"]["body"].casefold()

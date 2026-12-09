@@ -75,6 +75,30 @@ async def lifespan(app: FastAPI):
                 print(f"[auth] {boot.get('error')}")
         except Exception as exc:
             print(f"[auth] bootstrap impossible : {exc}")
+    # Personnalité SINDIA + écriture Moïse/JST (fond — ne bloque pas le boot)
+    with _boot_phase("persona-graph-spawn"):
+        def _seed_persona() -> None:
+            try:
+                from core.identity import DEFAULT_USER_ID
+                from world.persona_graph import seed_persona_graph
+
+                with _boot_phase("persona-graph"):
+                    seeded = seed_persona_graph(DEFAULT_USER_ID)
+                print(
+                    f"[persona] seed ok={seeded.get('ok')} "
+                    f"persons={seeded.get('persons')} "
+                    f"counts={seeded.get('counts')}"
+                )
+                if seeded.get("errors"):
+                    print(f"[persona] warnings: {seeded.get('errors')[:5]}")
+            except Exception as exc:
+                print(f"[persona] seed impossible : {exc}")
+
+        threading.Thread(
+            target=_seed_persona,
+            name="sindia-persona-seed",
+            daemon=True,
+        ).start()
     # Phase 3 : boucle perception (jobs capteurs, anomalie → mémoire)
     with _boot_phase("perception-scheduler"):
         perception_scheduler.start()
@@ -146,50 +170,57 @@ async def lifespan(app: FastAPI):
                 )
         except Exception as exc:
             print(f"[causal] manual seed impossible : {exc}")
-    # Catalogue intents → outils dans le graphe de relations
-    with _boot_phase("intent-graph"):
-        try:
-            import os as _os
+    # Catalogue intents + taxonomie causale en fond (ne bloque pas /health)
+    with _boot_phase("intent-graph-spawn"):
+        def _seed_intent_and_taxonomy() -> None:
+            try:
+                import os as _os
 
-            if _os.getenv("INTENT_GRAPH_SEED", "1").strip().lower() not in {
-                "",
-                "0",
-                "false",
-                "no",
-                "off",
-            }:
-                from world.intent_graph import seed_intent_tool_graph
+                with _boot_phase("intent-graph"):
+                    if _os.getenv("INTENT_GRAPH_SEED", "1").strip().lower() not in {
+                        "",
+                        "0",
+                        "false",
+                        "no",
+                        "off",
+                    }:
+                        from world.intent_graph import seed_intent_tool_graph
 
-                ig = seed_intent_tool_graph()
-                cache = ig.get("cache") or {}
-                print(
-                    f"[intent-graph] intents={ig.get('intents')} "
-                    f"tools={ig.get('tools')} routes={ig.get('routes')} "
-                    f"cache={cache.get('size')} "
-                    f"ok={ig.get('ok')} errors={ig.get('error_count', 0)}"
-                )
-            else:
-                from world.intent_graph import refresh_route_cache
+                        ig = seed_intent_tool_graph()
+                        cache = ig.get("cache") or {}
+                        print(
+                            f"[intent-graph] intents={ig.get('intents')} "
+                            f"tools={ig.get('tools')} routes={ig.get('routes')} "
+                            f"cache={cache.get('size')} "
+                            f"ok={ig.get('ok')} errors={ig.get('error_count', 0)}"
+                        )
+                    else:
+                        from world.intent_graph import refresh_route_cache
 
-                cache = refresh_route_cache()
-                print(
-                    f"[intent-graph] route cache size={cache.get('size')} "
-                    f"ok={cache.get('ok')}"
-                )
-        except Exception as exc:
-            print(f"[intent-graph] seed/cache impossible : {exc}")
-    # Taxonomie causale : application / equivalence ⊆ relation
-    with _boot_phase("graph-causal-taxonomy"):
-        try:
-            from causality.graph_causal import seed_causal_taxonomy
+                        cache = refresh_route_cache()
+                        print(
+                            f"[intent-graph] route cache size={cache.get('size')} "
+                            f"ok={cache.get('ok')}"
+                        )
+            except Exception as exc:
+                print(f"[intent-graph] seed/cache impossible : {exc}")
+            try:
+                with _boot_phase("graph-causal-taxonomy"):
+                    from causality.graph_causal import seed_causal_taxonomy
 
-            tax = seed_causal_taxonomy()
-            print(
-                f"[graph-causal] taxonomy written={tax.get('written')} "
-                f"ok={tax.get('ok')}"
-            )
-        except Exception as exc:
-            print(f"[graph-causal] taxonomy impossible : {exc}")
+                    tax = seed_causal_taxonomy()
+                    print(
+                        f"[graph-causal] taxonomy written={tax.get('written')} "
+                        f"ok={tax.get('ok')}"
+                    )
+            except Exception as exc:
+                print(f"[graph-causal] taxonomy impossible : {exc}")
+
+        threading.Thread(
+            target=_seed_intent_and_taxonomy,
+            name="sindia-intent-seed",
+            daemon=True,
+        ).start()
     # Index unifié outils + workflows : tâche de fond (API répond tout de suite)
     with _boot_phase("tool-index-spawn"):
         from world.tool_index import set_boot_state

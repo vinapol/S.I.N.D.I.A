@@ -575,41 +575,10 @@ def feed_from_plan(
     scenario: str | None = None,
     accept: bool = True,
 ) -> dict[str, Any]:
-    """Après décision de plan : decide(goal_slug, scenario) en pair métier."""
-    if not accept:
-        return {"ok": True, "created": 0, "candidates": []}
-    created: list[dict] = []
-    g = _clean_sym((goal or "")[:80].replace(" ", "_"))
-    scen = _clean_sym(scenario or "plan") or "plan"
-    if not g:
-        return {"ok": True, "created": 0, "candidates": []}
-    # slug but ∈ organisation|projet selon scénario
-    target_set = {
-        "mail": "organisation",
-        "code": "projet",
-        "prospection": "offre",
-        "organisation": "organisation",
-    }.get(scen, "organisation")
-    if target_set in ALLOWED_SETS:
-        c = insert_candidate(
-            user_id,
-            kind="instance",
-            gauche=g[:48],
-            droite=target_set,
-            source="plan:decide",
-            support=1,
-        )
-        if c and c.get("ok"):
-            created.append(c)
-    c = insert_candidate(
-        user_id,
-        kind="pair",
-        gauche=g[:48],
-        rel="decide",
-        droite=scen,
-        source="plan:decide",
-        support=1,
-    )
-    if c and c.get("ok"):
-        created.append(c)
-    return {"ok": True, "created": len(created), "candidates": created}
+    """Après décision de plan : trace légère (plus de candidats HITL bruit).
+
+    Avant : slug du goal entier → instance/pair ``plan:decide`` polluait
+    « À valider » (ex. resume_les_produits_des_startups… —decide→ organisation).
+    """
+    del user_id, goal, scenario, accept  # API conservée, plus d'écriture HITL
+    return {"ok": True, "created": 0, "candidates": []}

@@ -161,8 +161,9 @@ def test_feed_plan(monkeypatch):
     out = feed_from_plan(
         "u", goal="Trier la boîte mail", scenario="mail", accept=True
     )
-    assert out["created"] >= 1
-    assert any(c.get("rel") == "decide" for c in created)
+    # Plus de candidats HITL plan:decide (bruit type slug goal → organisation)
+    assert out["created"] == 0
+    assert created == []
 
 
 def test_propose_candidates_filters_ast_keeps_core_subsets():
