@@ -34,6 +34,7 @@ INTENTS = frozenset(
         "AGENT_ENABLE",
         "CODE_FORGE",
         "PLANIFY",
+        "SHEET_QUERY",
         "DAY_STATUS",
         "SELF_WEAKNESSES",
         "DRAFT_MAIL",
@@ -172,6 +173,8 @@ TOOLS = frozenset(
         "fill_relations",
         "create_file",
         "read_local_file",
+        "sheet_query",
+        "propose_sheet_filter",
         "read_pdf_invoice",
         "generate_invoice_pdf",
         "ocr_pdf",
@@ -331,6 +334,7 @@ ROUTE = {
     "AGENT_ENABLE": "agent_enable",
     "CODE_FORGE": "propose_code_forge_plan",
     "PLANIFY": None,
+    "SHEET_QUERY": None,
     "DAY_STATUS": None,  # traité dans dispatch (world.day_status)
     "SELF_WEAKNESSES": None,  # traité dans dispatch (self_improve.weaknesses)
     "DRAFT_MAIL": None,
@@ -660,6 +664,13 @@ TOOL_SPECS: dict[str, dict] = {
     "fill_relations": {"req": ("user_id",), "opt": ("content", "query")},
     "create_file": {"req": ("user_id", "path"), "opt": ("content", "append")},
     "read_local_file": {"req": ("user_id", "path"), "int": ("max_chars",)},
+    "sheet_query": {
+        "req": ("user_id", "fichier"),
+        "opt": ("filtre", "colonnes", "export_name"),
+    },
+    "propose_sheet_filter": {
+        "req": ("user_id", "fichier", "demande"),
+    },
     "read_pdf_invoice": {
         "req": ("user_id",),
         "opt": ("path", "query"),

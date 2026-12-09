@@ -3,6 +3,7 @@ httpx>=0.27.0
 reportlab>=4.0
 python-pptx>=1.0.0
 python-docx>=1.1.0
+openpyxl>=3.1.0
 trimesh>=4.0
 # Optionnel CAD B-Rep (lourd) : pip install cadquery
 # cadquery>=2.4

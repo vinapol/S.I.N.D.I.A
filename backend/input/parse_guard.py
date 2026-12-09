@@ -2342,6 +2342,17 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     ):
         return "SELF_WEAKNESSES", _nulled(text=msg, content=msg, query=None)
 
+    # Tableur : extrait / filtre → .md (outil déterministe sheet_query)
+    if re.search(
+        r"(?i)\b(?:extrait|extraire|filtre|filtrer|s[eé]lectionne)\b",
+        msg,
+    ) and re.search(
+        r"(?i)(?:\.xlsx|\.xlsm|\.csv|\.tsv|tableur|excel|joint:|"
+        r"fichier\s+\S+\.(?:xlsx|csv)|priorit)",
+        msg,
+    ) and re.search(r"(?i)(?:\.md|markdown|note)", msg):
+        return "SHEET_QUERY", _nulled(text=msg, content=msg, query=None)
+
     # Phase 15 — « prépare un plan pour… » / « planifie… »
     from world.plan import extract_goal, is_plan_utterance
 
