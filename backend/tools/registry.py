@@ -41,6 +41,7 @@ from tools.document_tools import (
 from tools.revise_document import revise_structured_document
 from tools.fill_relations import fill_relations
 from tools.file_ops import create_file, list_files, read_local_file
+from tools.sheet_query import propose_sheet_filter, sheet_query
 from tools.google_api import (
     agenda_create,
     agenda_list,
@@ -229,6 +230,8 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "fill_relations": fill_relations,
     "create_file": create_file,
     "read_local_file": read_local_file,
+    "sheet_query": sheet_query,
+    "propose_sheet_filter": propose_sheet_filter,
     "read_pdf_invoice": read_pdf_invoice,
     "generate_invoice_pdf": generate_invoice_pdf,
     "list_invoices": list_invoices_tool,
@@ -365,6 +368,8 @@ TOOL_META: dict[str, str] = {
     "fill_relations": "Remplir les relations depuis un texte",
     "create_file": "Créer/écrire un fichier sur le disque",
     "read_local_file": "Lire un fichier du disque",
+    "sheet_query": "Filtrer un tableur (xlsx/csv) et exporter un .md",
+    "propose_sheet_filter": "Traduire une demande en filtre tableur (en-têtes réels)",
     "read_pdf_invoice": "Lire une facture PDF (texte + montant/date/n°)",
     "generate_invoice_pdf": "Générer une facture PDF (TJM / lignes / mentions FR)",
     "list_invoices": "Lister les factures du registre (n°, client, montants)",

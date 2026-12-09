@@ -983,6 +983,66 @@ def dispatch(
     except Exception:
         pass
 
+    # Tableur déterministe : propose filtre (LLM borné aux en-têtes) + sheet_query
+    if intent == "SHEET_QUERY":
+        import re as _re
+
+        from tools.sheet_query import propose_sheet_filter, sheet_query
+
+        msg = str(message or payload.get("content") or "")
+        m_file = _re.search(
+            r"(?i)(?:\[joint:\s*([^|\]]+)|fichier\s+(\S+\.(?:xlsx|xlsm|csv|tsv))"
+            r"|(/[\w./\- éèêëàâä ]+\.(?:xlsx|xlsm|csv|tsv)))",
+            msg,
+        )
+        fichier = ""
+        if m_file:
+            fichier = (m_file.group(1) or m_file.group(2) or m_file.group(3) or "").strip()
+        if not fichier:
+            m_id = _re.search(r"(?i)id\s*=\s*([0-9a-f-]{8,})", msg)
+            if m_id:
+                try:
+                    from memory.documents import read_document
+
+                    doc = read_document(user_id, document_id=m_id.group(1))
+                    if doc.get("ok"):
+                        fichier = str((doc.get("data") or {}).get("filename") or "")
+                except Exception:
+                    pass
+        if not fichier:
+            return {
+                "ok": False,
+                "reply": "Indique le fichier tableur (chemin ou pièce jointe).",
+                "deterministic": True,
+            }
+        prop = propose_sheet_filter(user_id, fichier=fichier, demande=msg)
+        if not prop.get("ok"):
+            return {
+                "ok": False,
+                "reply": prop.get("reply") or prop.get("error") or "filtre impossible",
+                "headers": prop.get("headers"),
+                "ask_user": prop.get("ask_user"),
+                "deterministic": True,
+            }
+        res = sheet_query(
+            user_id,
+            fichier=fichier,
+            filtre=prop.get("filtre") or {},
+            export_name="extrait_tableur.md",
+        )
+        return {
+            "ok": bool(res.get("ok")),
+            "reply": res.get("reply")
+            or res.get("error")
+            or "export tableur",
+            "path": res.get("path"),
+            "n": res.get("n"),
+            "filtre": prop.get("filtre"),
+            "ask_user": res.get("ask_user"),
+            "deterministic": True,
+            **({} if res.get("ok") else {"error": res.get("error")}),
+        }
+
     # Phase 15 — plan court HITL
     if intent == "PLANIFY":
         from world.plan import format_plan_reply, propose_plan
