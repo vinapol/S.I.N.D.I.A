@@ -78,10 +78,14 @@ def llm_provider() -> str:
     return _p()
 
 
-def is_remote_provider(user_id: str | None = None) -> bool:
+def is_remote_provider(
+    user_id: str | None = None,
+    *,
+    project_id: str | None = None,
+) -> bool:
     from input.llm_provider import is_remote_provider as _r
 
-    return _r(user_id)
+    return _r(user_id, project_id=project_id)
 
 
 def configured_as_remote() -> bool:

@@ -127,6 +127,58 @@ def test_sensitive_project_never_calls_remote(monkeypatch):
     assert remote_hits["n"] == 0
 
 
+def test_conversation_project_id_beats_global_active(monkeypatch):
+    """Le projet de la conversation prime sur le flag active global."""
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setattr(
+        proj,
+        "list_projects",
+        lambda _uid=None: {
+            "ok": True,
+            "projects": [
+                {
+                    "id": "p-global",
+                    "name": "Sandbox",
+                    "kind": "code",
+                    "sensitive_data": False,
+                    "active": True,
+                },
+                {
+                    "id": "p-conv",
+                    "name": "Prospects",
+                    "kind": "pro",
+                    "sensitive_data": True,
+                    "active": False,
+                },
+            ],
+        },
+    )
+    assert proj.project_forces_local_llm("moise") is False
+    assert proj.project_forces_local_llm("moise", project_id="p-conv") is True
+    assert lp.is_remote_provider("moise", project_id="p-conv") is False
+    assert lp.is_remote_provider("moise", project_id="p-global") is True
+
+
+def test_local_ollama_base_ignores_embedding_url(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_BASE_URL", "https://evil.example/v1")
+    monkeypatch.delenv("OLLAMA_LOCAL_URL", raising=False)
+    base = lp.local_ollama_base_url()
+    assert "evil.example" not in base
+    assert "127.0.0.1" in base or "localhost" in base
+
+
+def test_list_projects_get_connection_inside_try(monkeypatch):
+    """get_connection hors try → 500 ; doit renvoyer ok=False."""
+
+    def boom():
+        raise RuntimeError("could not connect to server")
+
+    monkeypatch.setattr("db.get_connection", boom)
+    out = proj.list_projects("moise")
+    assert out.get("ok") is False
+    assert out.get("projects") == []
+
+
 def test_recherche_contrat_can_use_remote_when_flag_off(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
     monkeypatch.setenv("LLM_API_KEY", "scw-ok")

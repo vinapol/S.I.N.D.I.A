@@ -287,6 +287,7 @@ def chitchat(
     user_id: str = DEFAULT_USER_ID,
     history: list[dict[str, Any]] | None = None,
     memory_facts: list[dict[str, Any]] | None = None,
+    project_id: str | None = None,
 ) -> dict:
     try:
         user_id = prompt_safe_user_id(user_id)
@@ -305,6 +306,8 @@ def chitchat(
             temperature=0.4,
             think=False,
             timeout=90.0,
+            user_id=user_id,
+            project_id=project_id,
         ).strip()
         reply = _verify_against_facts(reply, verify_pool)
         return {

@@ -1253,6 +1253,7 @@ def dispatch(
             user_id=user_id,
             history=history,
             memory_facts=memory_facts[:16],
+            project_id=(payload or {}).get("project_id"),
         )
 
     return _run_tool(task, args, message)

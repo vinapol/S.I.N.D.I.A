@@ -39,6 +39,7 @@ def client_for(
     role: str,
     *,
     user_id: str | None = None,
+    project_id: str | None = None,
 ) -> tuple[OpenAI, str]:
     """Retourne (client, model_name) pour un rôle.
 
@@ -54,21 +55,23 @@ def client_for(
 
     force_local = False
     try:
-        from input.llm_provider import is_remote_provider, llm_provider
+        from input.llm_provider import is_remote_provider, llm_provider, local_ollama_base_url
 
-        if llm_provider() == "openai_compat" and not is_remote_provider(user_id):
+        if llm_provider() == "openai_compat" and not is_remote_provider(
+            user_id, project_id=project_id
+        ):
             force_local = True
+            local_base = local_ollama_base_url()
+        else:
+            local_base = ""
     except Exception:
-        force_local = False
+        # Fail-closed si provider distant configuré
+        from input.llm_provider import llm_provider, local_ollama_base_url
+
+        force_local = llm_provider() == "openai_compat"
+        local_base = local_ollama_base_url() if force_local else ""
 
     if force_local:
-        local_base = (
-            os.getenv("OLLAMA_LOCAL_URL")
-            or os.getenv("EMBEDDING_BASE_URL")
-            or "http://127.0.0.1:11434/v1"
-        )
-        if not local_base.rstrip("/").endswith("/v1"):
-            local_base = local_base.rstrip("/") + "/v1"
         return (
             get_llm_client(base_url=local_base, api_key="ollama"),
             get_model_name(role),

@@ -239,12 +239,19 @@ def _row(r: Any) -> dict[str, Any]:
     }
 
 
-def project_forces_local_llm(user_id: str = DEFAULT_USER_ID) -> bool:
+def project_forces_local_llm(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    project_id: str | None = None,
+) -> bool:
     """True → forcer Ollama (projet sensible **ou** lecture projets impossible).
 
     Fail-closed : si ``list_projects`` échoue (Postgres coupé, migration
     absente), on force le local — ``get_active_project`` ne suffit pas car
     il transforme une panne en liste vide / ``None``.
+
+    ``project_id`` : projet de la conversation (prioritaire sur le flag
+    ``active`` global).
     """
     out = list_projects(user_id)
     if not out.get("ok"):
@@ -253,7 +260,18 @@ def project_forces_local_llm(user_id: str = DEFAULT_USER_ID) -> bool:
             (out.get("error") or "unknown")[:120],
         )
         return True
-    for p in out.get("projects") or []:
+    projects = list(out.get("projects") or [])
+    pid = (project_id or "").strip()
+    if pid:
+        for p in projects:
+            if str(p.get("id") or "") == pid:
+                return bool(p.get("sensitive_data"))
+        _LOG.warning(
+            "project_forces_local_llm: project_id=%s introuvable — fail-closed local",
+            pid[:36],
+        )
+        return True
+    for p in projects:
         if p.get("active"):
             return bool(p.get("sensitive_data"))
     return False
@@ -286,8 +304,9 @@ def context_for_chat(user_id: str = DEFAULT_USER_ID, project_id: str | None = No
 def list_projects(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     from db import get_connection
 
-    conn = get_connection()
+    conn = None
     try:
+        conn = get_connection()
         _ensure(conn)
         rows = conn.execute(
             f"""
@@ -302,14 +321,19 @@ def list_projects(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "projects": [], "error": str(exc)}
     finally:
-        conn.close()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def get_project(user_id: str, project_id: str) -> dict[str, Any] | None:
     from db import get_connection
 
-    conn = get_connection()
+    conn = None
     try:
+        conn = get_connection()
         _ensure(conn)
         row = conn.execute(
             f"""
@@ -323,7 +347,11 @@ def get_project(user_id: str, project_id: str) -> dict[str, Any] | None:
     except Exception:
         return None
     finally:
-        conn.close()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def get_active_project(user_id: str = DEFAULT_USER_ID) -> dict[str, Any] | None:

@@ -24,12 +24,25 @@ def llm_provider() -> Provider:
     return "ollama"
 
 
-def is_remote_provider(user_id: str | None = None) -> bool:
+def local_ollama_base_url() -> str:
+    """Base OpenAI-compat **locale** uniquement (jamais EMBEDDING_BASE_URL)."""
+    raw = (os.getenv("OLLAMA_LOCAL_URL") or "http://127.0.0.1:11434").strip()
+    base = raw.rstrip("/")
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    return base
+
+
+def is_remote_provider(
+    user_id: str | None = None,
+    *,
+    project_id: str | None = None,
+) -> bool:
     """True seulement si provider distant **et** contexte projet lisible / non sensible.
 
     Fail-closed local si :
     - ``user_id`` absent (on ne peut pas savoir si le projet est sensible) ;
-    - ``project_forces_local_llm`` True (flag sensible **ou** lecture DB KO).
+    - ``project_forces_local_llm`` True (flag sensible, project_id inconnu, ou lecture DB KO).
     """
     if llm_provider() != "openai_compat":
         return False
@@ -40,7 +53,7 @@ def is_remote_provider(user_id: str | None = None) -> bool:
         return False
     from session.projects import project_forces_local_llm
 
-    if project_forces_local_llm(user_id):
+    if project_forces_local_llm(user_id, project_id=project_id):
         return False
     return True
 

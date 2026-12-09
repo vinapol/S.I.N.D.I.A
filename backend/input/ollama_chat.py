@@ -78,11 +78,12 @@ def ollama_chat(
     timeout: float = 90.0,
     skip_mode_switch: bool = False,
     user_id: str | None = None,
+    project_id: str | None = None,
 ) -> str:
     """Retourne le content assistant. Lève httpx.HTTPError / RuntimeError si échec.
 
     Signature stable quel que soit ``LLM_PROVIDER``.
-    ``user_id`` : si le projet actif a ``sensitive_data``, force Ollama local.
+    ``project_id`` : projet de la conversation (prioritaire sur le flag global).
     """
     if not skip_mode_switch:
         try:
@@ -91,17 +92,10 @@ def ollama_chat(
             pass
     model_name = model or get_model_name(role)
 
-    # Contexte projet actif (session) si user_id omis
+    # Sans user_id explicite → fail-closed (is_remote_provider(None) = local)
     uid = user_id
-    if uid is None:
-        try:
-            from core.identity import DEFAULT_USER_ID
 
-            uid = DEFAULT_USER_ID
-        except Exception:
-            uid = None
-
-    if is_remote_provider(uid):
+    if is_remote_provider(uid, project_id=project_id):
         from input.llm_provider import (
             fallback_local_enabled,
             openai_compat_chat,
@@ -117,7 +111,6 @@ def ollama_chat(
         except Exception:
             if not fallback_local_enabled():
                 raise
-            # Basculer sur Ollama local (embeddings / vision restent locaux aussi)
             local_root = os.getenv("OLLAMA_LOCAL_URL") or "http://127.0.0.1:11434"
             local_model = (
                 os.getenv("LLM_FALLBACK_MODEL")
@@ -130,7 +123,7 @@ def ollama_chat(
                 temperature=temperature,
                 think=think,
                 timeout=timeout,
-                base_url=local_root if not local_root.endswith("/v1") else local_root,
+                base_url=local_root,
             )
 
     return _ollama_native_chat(
