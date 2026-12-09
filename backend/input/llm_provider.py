@@ -25,25 +25,23 @@ def llm_provider() -> Provider:
 
 
 def is_remote_provider(user_id: str | None = None) -> bool:
-    """False si Ollama, ou si le projet actif force le local (données sensibles).
+    """True seulement si provider distant **et** contexte projet lisible / non sensible.
 
-    Fail-closed : si Postgres / migration / lookup projet échoue, on reste
-    en local (ne jamais envoyer chez Scaleway par défaut d'erreur).
+    Fail-closed local si :
+    - ``user_id`` absent (on ne peut pas savoir si le projet est sensible) ;
+    - ``project_forces_local_llm`` True (flag sensible **ou** lecture DB KO).
     """
     if llm_provider() != "openai_compat":
         return False
-    if user_id:
-        try:
-            from session.projects import project_forces_local_llm
+    if not user_id:
+        _log.warning(
+            "is_remote_provider: user_id manquant — fail-closed local"
+        )
+        return False
+    from session.projects import project_forces_local_llm
 
-            if project_forces_local_llm(user_id):
-                return False
-        except Exception as exc:
-            _log.warning(
-                "is_remote_provider: lookup projet échoué (%s) — fail-closed local",
-                type(exc).__name__,
-            )
-            return False
+    if project_forces_local_llm(user_id):
+        return False
     return True
 
 

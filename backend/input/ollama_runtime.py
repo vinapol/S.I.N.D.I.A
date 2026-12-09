@@ -84,9 +84,14 @@ def is_remote_provider(user_id: str | None = None) -> bool:
     return _r(user_id)
 
 
+def configured_as_remote() -> bool:
+    """True si ``LLM_PROVIDER`` est distant (indépendant du projet sensible)."""
+    return llm_provider() == "openai_compat"
+
+
 def list_loaded(base_url: str | None = None) -> list[dict[str, Any]]:
     """Modèles actuellement en RAM (Ollama /api/ps). No-op si provider distant."""
-    if is_remote_provider():
+    if configured_as_remote():
         return []
     root = ollama_root(base_url)
     try:
@@ -127,7 +132,7 @@ def _same_model(a: str, b: str) -> bool:
 
 def unload(model: str, base_url: str | None = None) -> dict[str, Any]:
     """Libère un modèle (keep_alive=0). No-op si provider distant."""
-    if is_remote_provider():
+    if configured_as_remote():
         return {"ok": True, "unloaded": model, "skipped": "remote_provider"}
     root = ollama_root(base_url)
     try:
@@ -156,7 +161,7 @@ def ensure_mode(
     """
     global _current_mode
     target = model_for_mode(mode)
-    if is_remote_provider():
+    if configured_as_remote():
         with _lock:
             _current_mode = mode
         return {
