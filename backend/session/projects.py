@@ -18,8 +18,6 @@ _SELECT_COLS = """
     remote_url, default_branch, clone_path, sensitive_data, created_at
 """
 
-_RECHERCHE_CONTRAT = re.compile(r"(?i)^\s*recherche\s+contrat\s*$")
-
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._\-]+")
 
 
@@ -241,21 +239,15 @@ def _row(r: Any) -> dict[str, Any]:
     }
 
 
-def default_sensitive_data(name: str, kind: str) -> bool:
-    """True par défaut pour le projet Pro « Recherche contrat »."""
-    if (kind or "").casefold() != "pro":
-        return False
-    return bool(_RECHERCHE_CONTRAT.match((name or "").strip()))
-
-
 def project_forces_local_llm(user_id: str = DEFAULT_USER_ID) -> bool:
-    """Projet actif avec données sensibles → jamais d'appel LLM distant."""
+    """Projet actif avec ``sensitive_data`` explicite → jamais d'appel LLM distant.
+
+    Opt-in uniquement (plus de forçage auto sur « Recherche contrat »).
+    """
     proj = get_active_project(user_id)
     if not proj:
         return False
-    if proj.get("sensitive_data"):
-        return True
-    return default_sensitive_data(str(proj.get("name") or ""), str(proj.get("kind") or ""))
+    return bool(proj.get("sensitive_data"))
 
 
 def context_for_chat(user_id: str = DEFAULT_USER_ID, project_id: str | None = None) -> str:
@@ -358,10 +350,8 @@ def create_project(
     name = (name or "").strip()
     if not name:
         return {"ok": False, "error": "nom requis"}
-    if sensitive_data is None:
-        sensitive_data = default_sensitive_data(name, kind)
-    else:
-        sensitive_data = bool(sensitive_data)
+    # Opt-in : défaut False (Mistral/distant OK sauf si l'utilisateur active le flag)
+    sensitive_data = bool(sensitive_data) if sensitive_data is not None else False
 
     root: str | None = None
     starter_rel: str | None = None
