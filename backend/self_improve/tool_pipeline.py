@@ -79,7 +79,7 @@ def scaffold_ide_workspace(
                 "needs_install_hitl": True,
             }
     except Exception as exc:
-        _LOG.warning("scaffold_ide_workspace fallback: %s", exc)
+        _LOG.warning("scaffold_ide_workspace fallback: %s", type(exc).__name__)
         return {
             "ok": True,
             "dry_run": True,
@@ -219,7 +219,7 @@ def create_tool_request_note(
             "error": out.get("error"),
         }
     except Exception as exc:
-        _LOG.warning("create_tool_request_note fallback: %s", exc)
+        _LOG.warning("create_tool_request_note fallback: %s", type(exc).__name__)
         return {
             "ok": True,
             "tool_request": {

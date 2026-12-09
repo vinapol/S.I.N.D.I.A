@@ -144,6 +144,25 @@ def test_workdir_and_home(containerfile_text: str, spec: dict) -> None:
     assert f"HOME={home}" in containerfile_text
 
 
+def test_node22_tarball_pinned(containerfile_text: str, spec: dict) -> None:
+    """Node vient du tarball officiel, pas du paquet apt bookworm (Node 18)."""
+    node = (spec.get("packages") or {}).get("node") or {}
+    version = node.get("version") or ""
+    digest = node.get("sha256") or ""
+    assert version.startswith("22."), version
+    parts = [int(x) for x in version.split(".")[:3]]
+    assert parts >= [20, 19, 0], f"node {version} < 20.19"
+    assert len(digest) == 64
+    assert f"NODE_VERSION={version}" in containerfile_text
+    assert f"NODE_SHA256={digest}" in containerfile_text
+    assert "nodejs.org/dist/" in containerfile_text
+    assert "sha256sum -c" in containerfile_text
+    # apt ne doit plus installer le nodejs distro
+    apt_block = containerfile_text.split("apt-get install", 1)[-1].split("&&", 1)[0]
+    assert "nodejs" not in apt_block.split()
+    assert "\n        npm \\\n" not in containerfile_text
+
+
 def test_no_registry_push_in_build_script() -> None:
     script = REPO / "scripts" / "ide-build-image.sh"
     assert script.is_file(), script

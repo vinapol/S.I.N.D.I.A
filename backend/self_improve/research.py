@@ -15,7 +15,7 @@ from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
-from self_improve.audit import append_audit, check_budget, consume_budget
+from self_improve.audit import append_audit, consume_budget
 from self_improve.config import (
     is_enabled,
     max_pages_per_weakness,
@@ -23,6 +23,13 @@ from self_improve.config import (
 )
 
 _LOG = logging.getLogger("sindia.self_improve.research")
+
+
+def _testing_context() -> bool:
+    import os
+
+    return bool(os.getenv("PYTEST_CURRENT_TEST"))
+
 
 # PEP 508-ish name: letters/digits, . _ - ; starts with alnum
 _LIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -131,7 +138,7 @@ def generate_queries(faiblesse: dict[str, Any]) -> list[str]:
 
 
 def _stub_web_results(query: str) -> list[dict[str, Any]]:
-    """Stub déterministe quand web_search n'est pas disponible / tests."""
+    """Bouchon tests uniquement — marqué factice (F11)."""
     return [
         {
             "title": f"Stub result for {query[:40]}",
@@ -140,20 +147,23 @@ def _stub_web_results(query: str) -> list[dict[str, Any]]:
                 f"Discussion of approaches related to: {query[:80]}. "
                 "Candidate library: rank-bm25==0.2.2 (Apache-2.0)."
             ),
+            "synthetic": True,
+            "fake": True,
         }
     ]
 
 
 def _call_web_explore(user_id: str, query: str, *, max_results: int = 3) -> list[dict[str, Any]]:
+    """Appel web live — aucun repli stub hors tests (F11)."""
     try:
         from tools.web_search import web_search
 
         out = web_search(user_id, query, max_results=max_results, skip_rewrite=True)
         if not isinstance(out, dict) or not out.get("ok"):
-            return _stub_web_results(query)
+            return []
         hits = out.get("results") or out.get("data") or out.get("hits") or []
         if not isinstance(hits, list) or not hits:
-            return _stub_web_results(query)
+            return []
         normalized: list[dict[str, Any]] = []
         for h in hits[:max_results]:
             if not isinstance(h, dict):
@@ -163,10 +173,12 @@ def _call_web_explore(user_id: str, query: str, *, max_results: int = 3) -> list
                 "title": h.get("title") or h.get("name") or "",
                 "url": url,
                 "snippet": h.get("snippet") or h.get("description") or h.get("content") or "",
+                "synthetic": False,
+                "fake": False,
             })
-        return normalized or _stub_web_results(query)
+        return normalized
     except Exception:
-        return _stub_web_results(query)
+        return []
 
 
 def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -176,6 +188,7 @@ def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for h in hits:
         url = _safe_http_url(str(h.get("url") or "")) or ""
         raw = f"{h.get('title', '')}\n{h.get('snippet', '')}"
+        synthetic = bool(h.get("synthetic") or h.get("fake"))
         wrapped.append({
             "title": h.get("title"),
             "url": url,
@@ -186,6 +199,8 @@ def _wrap_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
             ),
             "trust": "low",
             "high_trust_fact": False,
+            "synthetic": synthetic,
+            "fake": synthetic,
             "date": date.today().isoformat(),
         })
     return wrapped
@@ -225,9 +240,10 @@ def research_weakness(
     n_q = len(queries)
     n_pages_cap = max_pages_per_weakness()
 
-    gate = check_budget(web_queries=n_q)
-    if not gate.get("ok"):
-        return gate
+    # Réserve atomique AVANT toute requête web (anti double-spend).
+    consumed = consume_budget(web_queries=n_q)
+    if not consumed.get("ok"):
+        return consumed
 
     append_audit(
         "hypothesis",
@@ -243,10 +259,13 @@ def research_weakness(
     all_hits: list[dict[str, Any]] = []
     pages_used = 0
     for q in queries:
+        # F11 — stubs réservés aux tests ; hors tests, live ou rien.
         if use_live_web:
             raw_hits = _call_web_explore(user_id, q, max_results=2)
-        else:
+        elif _testing_context():
             raw_hits = _stub_web_results(q)
+        else:
+            raw_hits = []
         for h in raw_hits:
             if pages_used >= n_pages_cap:
                 break
@@ -265,10 +284,6 @@ def research_weakness(
         raise RuntimeError("high_trust_fact forbidden in self-research")
     if any(h.get("trust") != "low" for h in wrapped):
         raise RuntimeError("research sources must be trust=low")
-
-    consumed = consume_budget(web_queries=n_q)
-    if not consumed.get("ok"):
-        return consumed
 
     try:
         candidate = _extract_candidate_lib(wrapped)
@@ -298,14 +313,14 @@ def research_weakness(
         },
     ]
 
+    # F28/F30 — pas de symptôme libre dans le payload HITL / web ; champs énumérés.
     proposal = {
         "weakness": {
             "id": faiblesse.get("id"),
             "module": _enum_module(faiblesse),
-            "symptom": faiblesse.get("symptom"),
+            "error_class": _enum_error_class(faiblesse),
         },
-        "cause": faiblesse.get("hypothesis")
-        or f"cause supposée liée à {_enum_module(faiblesse)}",
+        "cause": f"cause supposée liée à {_enum_module(faiblesse)}/{_enum_error_class(faiblesse)}",
         "approaches": approaches,
         "candidate_lib": candidate,
         "eval_protocol": {

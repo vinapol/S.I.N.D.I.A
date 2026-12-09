@@ -115,6 +115,10 @@ _EMBEDDED: dict[str, dict[str, Any]] = {
                 "neptune",
                 "autre planète",
                 "autre planete",
+                "kepler",
+                "planète kepler",
+                "planete kepler",
+                "planète Kepler",
             ],
             "space": ["espace", "orbite", "station spatiale"],
             "travel": [

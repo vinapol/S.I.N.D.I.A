@@ -21,6 +21,7 @@ class MondeProposalBody(BaseModel):
     preconditions: list[MondeAtomBody] = Field(default_factory=list)
     add: list[MondeAtomBody] = Field(default_factory=list)
     delete: list[MondeAtomBody] = Field(default_factory=list)
+    # Conservés pour compat client — ignorés à l'exécution (F32).
     graph: dict | None = None
     digital: dict | None = None
     physical: list[dict] | None = None
@@ -53,7 +54,7 @@ def monde_proposals_list(user_id: str = DEFAULT_USER_ID):
 
 def monde_proposals_submit(body: MondeProposalBody):
     """Imagine une action et, si elle est possible, la met en file HITL."""
-    from world.monde import Action, assemble
+    from world.monde import Action, assemble_live
     from world.monde_hitl import atom_from_dict, submit_action
 
     def atoms(items: list[MondeAtomBody]):
@@ -65,16 +66,9 @@ def monde_proposals_submit(body: MondeProposalBody):
         add=atoms(body.add),
         delete=atoms(body.delete),
     )
-    if body.graph is None and body.digital is None and body.physical is None:
-        from world.monde import assemble_live
-
-        monde = assemble_live(body.user_id)
-    else:
-        monde = assemble(
-            graph=_graph_from_body(body.graph),
-            digital=body.digital,
-            physical=body.physical,
-        )
+    # F32 — calculer côté serveur depuis l'état réel (ignore graph/digital client).
+    _ = _graph_from_body  # conservé pour imports/tests éventuels
+    monde = assemble_live(body.user_id)
     return submit_action(body.user_id, action, monde)
 
 

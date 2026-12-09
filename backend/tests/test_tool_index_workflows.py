@@ -283,19 +283,13 @@ def test_explore_includes_mcp_standalone(tmp_path, monkeypatch):
     assert out["registered"]
 
 
-def test_assert_tool_trigger_accepts_mcp(monkeypatch):
+def test_assert_tool_trigger_refuses_mcp():
+    """M9 : MCP hors liste locale — pas de déclencheur auto vers serveur tiers."""
     from tools import inference_tools as it
 
-    calls = []
-
-    def fake_add(uid, cond, tool):
-        calls.append((cond, tool))
-        return {"ok": True}
-
-    monkeypatch.setattr(it, "add_tool_trigger", fake_add)
     out = it.assert_tool_trigger("moise", "tickets", "mcp.texer.list_tasks")
-    assert out["ok"] is True
-    assert calls[-1] == ("tickets", "mcp.texer.list_tasks")
+    assert out["ok"] is False
+    assert out.get("code") == "tool_trigger_forbidden"
 
     bad = it.assert_tool_trigger("moise", "x", "outil_inconnu_zzz")
     assert bad["ok"] is False

@@ -49,13 +49,17 @@ _DEFAULT_VALEURS = {
 }
 
 
+_OP_LT_RE = re.compile(r"(?i)(sous|moins\s+de|inf[eé]rieur|<|≤)")
+_OP_EQ_RE = re.compile(r"(?i)(égale?|==|à\s+\d)")
+_OP_GT_RE = re.compile(r"(?i)(d[eé]passe|sup[eé]rieur|>)")
+
+
 def _op_from_text(raw: str) -> str:
+    """F7 — motifs compilés une seule fois."""
     op = ">"
-    if re.search(r"(?i)(sous|moins\s+de|inf[eé]rieur|<|≤)", raw):
+    if _OP_LT_RE.search(raw):
         op = "<"
-    elif re.search(r"(?i)(égale?|==|à\s+\d)", raw) and not re.search(
-        r"(?i)(d[eé]passe|sup[eé]rieur|>)", raw
-    ):
+    elif _OP_EQ_RE.search(raw) and not _OP_GT_RE.search(raw):
         op = "=="
     return op
 

@@ -116,8 +116,8 @@ def assert_rule(
 def assert_tool_trigger(user_id: str, condition: str, tool_name: str) -> dict:
     """Déclencheur : « quand on parle de condition, tool_name devient utilisable ».
 
-    Liste fermée (``TRIGGERABLE_TOOLS`` + MCP lecture) — jamais ``ide_*``
-    ni ``run_python``.
+    Liste fermée locale (``TRIGGERABLE_TOOLS``) — jamais ``ide_*``, ``run_python``,
+    web/mail ni MCP. Création humaine (fast_path / UI) ; intent bloqué côté LLM.
     """
     from core.tool_triggers import refuse_non_triggerable_tool
 

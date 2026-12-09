@@ -330,7 +330,7 @@ TOOL_META: dict[str, str] = {
     "quant_query": "Quantificateurs ∃ / ∀ / cardinal sur un ensemble",
     "compute_arith": "Calcul arithmétique sûr (+ − × ÷ % **)",
     "run_python": "Exécution Python via IDE sandbox si activé, sinon désactivée sur l'hôte",
-    "assert_tool_trigger": "Lier un sujet à un outil (« quand je parle de X, cherche sur le web »)",
+    "assert_tool_trigger": "Lier un sujet à un outil local (« quand je parle de X, consulte mon agenda »)",
     "suggest_tools": "Déduire les outils utilisables selon le message",
     "deduce_membership": "Déduire un ∈ via la clôture du graphe",
     "deduce_pair": "Déduire une paire via la clôture du graphe",

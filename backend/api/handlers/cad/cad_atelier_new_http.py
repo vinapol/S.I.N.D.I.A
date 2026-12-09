@@ -5,12 +5,13 @@ from fastapi import File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from api._deps import *  # noqa: F403
+from auth.bind_user import current_user
 
-def cad_atelier_new_http(body: CadAtelierNewBody):
+def cad_atelier_new_http(request: Request, body: CadAtelierNewBody):
     from tools.cad_atelier import cad_atelier_new
 
     return cad_atelier_new(
-        body.user_id,
+        current_user(request),
         name=body.name,
         kind=body.kind,
         sx=body.sx,

@@ -50,12 +50,6 @@ def test_index_without_probe(monkeypatch, tmp_path):
     monkeypatch.setattr(it, "assert_instance", fake_inst)
     monkeypatch.setattr(it, "assert_pair", fake_pair)
 
-    def fake_trig(uid, cond, tool):
-        calls["trig"].append((cond, tool))
-        return {"ok": True}
-
-    monkeypatch.setattr(cat, "add_tool_trigger", fake_trig)
-
     tools = [
         {"name": "list_tasks", "description": "Lister tickets"},
         {"name": "create_task", "description": "Créer ticket"},
@@ -65,11 +59,11 @@ def test_index_without_probe(monkeypatch, tmp_path):
     assert out["ok"] is True
     assert out["n_tools"] == 3
     assert out["n_read_safe"] == 2
-    assert any(t == "mcp.texer.list_tasks" for _, t in calls["trig"])
-    assert not any("create_task" in t for _, t in calls["trig"])
-    assert is_auto_safe_tool("mcp.texer.list_tasks")
-    args = auto_args_for("mcp.texer.list_tasks", "mes tickets")
-    assert args and args["server"] == "texer" and args["tool"] == "list_tasks"
+    # M9 : index MCP sans déclencheurs auto (liste locale seulement)
+    assert out["n_triggers"] == 0
+    assert calls["trig"] == []
+    assert not is_auto_safe_tool("mcp.texer.list_tasks")
+    assert auto_args_for("mcp.texer.list_tasks", "mes tickets") is None
 
 
 def test_mcp_save_indexes(monkeypatch, tmp_path):

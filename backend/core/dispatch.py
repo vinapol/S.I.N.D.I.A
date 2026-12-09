@@ -644,7 +644,37 @@ def dispatch(
     message: str,
     history: list[dict[str, Any]] | None = None,
 ) -> dict:
-    user_id = payload.get("user_id", DEFAULT_USER_ID)
+    # Identité : jeton lié uniquement (jamais spoof payload seul sous auth).
+    user_id = DEFAULT_USER_ID
+    try:
+        from auth.bind_user import peek_bound_user
+        from auth.config import AUTH_ENABLED
+
+        bound = peek_bound_user()
+        if bound:
+            user_id = bound
+        elif AUTH_ENABLED:
+            return {
+                "ok": False,
+                "reply": "Authentification requise.",
+                "source": "dispatch",
+                "error": "auth_required",
+            }
+        else:
+            claimed = str((payload or {}).get("user_id") or "").strip()
+            user_id = claimed or DEFAULT_USER_ID
+    except Exception as exc:
+        from auth.config import AUTH_ENABLED
+
+        if AUTH_ENABLED:
+            return {
+                "ok": False,
+                "reply": "Authentification indisponible.",
+                "source": "dispatch",
+                "error": f"auth_bind_failed:{type(exc).__name__}",
+            }
+        claimed = str((payload or {}).get("user_id") or "").strip()
+        user_id = claimed or DEFAULT_USER_ID
 
     # Création réelle de fichier (écrit sur disque, pas seulement un fence)
     if intent == "CREATE_FILE" and message:

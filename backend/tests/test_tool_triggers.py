@@ -110,6 +110,14 @@ def test_guard_trigger_agenda():
     assert p["tool_name"] == "agenda_list", p
 
 
+def test_guard_trigger_web_ignored():
+    """M9 : phrase web ne crée plus de déclencheur (liste locale seulement)."""
+    from input.parse_guard import fast_path
+
+    fp = fast_path("quand je parle d'oiseaux, cherche sur le web")
+    assert fp is None or fp[0] != "ASSERT_TOOL_TRIGGER"
+
+
 def test_guard_trigger_pas_de_phrase_flag():
     i, _ = correct_intent("les chats sont des mammifères", "ASSERT_SUBSET", {})
     # copule au chat → mémoire Phase 2 (conflit + candidates), pas du graphe direct

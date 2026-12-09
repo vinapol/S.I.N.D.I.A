@@ -23,6 +23,28 @@ _memory: dict[str, dict[str, Any]] = {}
 _backend = "auto"
 _schema_ready = False
 _MEMORY_MAX = 2000
+_MAX_SYMPTOM_CHARS = 240
+_MAX_HYPOTHESIS_CHARS = 240
+
+
+def _sanitize_free_text(text: str | None, *, limit: int = _MAX_SYMPTOM_CHARS) -> str:
+    """F30 — tronque, retire contrôles, marque non fiable pour affichage chat."""
+    raw = str(text or "")
+    cleaned = "".join(ch for ch in raw if ch.isprintable() or ch in " \t")
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit].rstrip() + "…"
+    return cleaned
+
+
+def _display_untrusted(text: str) -> str:
+    """Présente un symptôme comme donnée non fiable (F30)."""
+    safe = _sanitize_free_text(text, limit=120)
+    if not safe:
+        return "(vide)"
+    # Échapper caractères qui pourraient être lus comme consignes.
+    safe = safe.replace("<", "‹").replace(">", "›")
+    return f"[non_fiable] {safe}"
 _ENSURE_SQL = """
 CREATE TABLE IF NOT EXISTS faiblesses (
     id UUID PRIMARY KEY,
@@ -167,15 +189,21 @@ def create_faiblesse(
     now = _now()
     fid = str(uuid.uuid4())
     evid = evidence if evidence is not None else []
+    clean_symptom = _sanitize_free_text(symptom, limit=_MAX_SYMPTOM_CHARS)
+    clean_hyp = (
+        _sanitize_free_text(hypothesis, limit=_MAX_HYPOTHESIS_CHARS)
+        if hypothesis is not None
+        else None
+    )
     row = {
         "id": fid,
         "user_id": uid,
-        "module": str(module or "unknown"),
-        "symptom": str(symptom or ""),
+        "module": str(module or "unknown")[:64],
+        "symptom": clean_symptom,
         "evidence": evid,
         "frequency": float(frequency),
         "impact": float(impact),
-        "hypothesis": hypothesis,
+        "hypothesis": clean_hyp,
         "confidence": max(0.0, min(1.0, float(confidence))),
         "statut": statut,
         "pr_number": pr_number,
@@ -215,7 +243,7 @@ def create_faiblesse(
             (
                 fid, uid, row["module"], row["symptom"],
                 json.dumps(evid, ensure_ascii=False),
-                row["frequency"], row["impact"], hypothesis,
+                row["frequency"], row["impact"], clean_hyp,
                 row["confidence"], statut, pr_number, now, now,
             ),
         )
@@ -226,12 +254,18 @@ def create_faiblesse(
             conn.rollback()
         except Exception:
             pass
+        # F29 — type d'erreur seulement dans les logs.
         _LOG.warning("insert faiblesse failed: %s", type(exc).__name__)
         with _LOCK:
             _memory[fid] = dict(row)
             while len(_memory) > _MEMORY_MAX:
                 _memory.pop(next(iter(_memory)))
-        return {"ok": True, "faiblesse": _row_public(row), "store": "memory", "error": "store_fallback_memory"}
+        return {
+            "ok": True,
+            "faiblesse": _row_public(row),
+            "store": "memory",
+            "error": "store_fallback_memory",
+        }
     finally:
         try:
             conn.close()
@@ -350,8 +384,8 @@ def format_weaknesses_chat_reply(user_id: str, *, limit: int = 8) -> str:
     if items:
         lines.append(f"Voici {len(items)} faiblesse(s) actives du registre :")
         for it in items:
-            mod = it.get("module") or "?"
-            sym = it.get("symptom") or "?"
+            mod = _sanitize_free_text(str(it.get("module") or "?"), limit=40)
+            sym = _display_untrusted(str(it.get("symptom") or "?"))
             freq = it.get("frequency")
             freq_s = f", freq={freq}" if freq is not None else ""
             lines.append(f"• [{mod}] {sym}{freq_s}")

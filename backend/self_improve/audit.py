@@ -9,7 +9,9 @@ persistés (fichier) pour survivre aux redémarrages.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -24,6 +26,8 @@ from self_improve.config import (
     max_llm_tokens,
     max_web_queries,
 )
+
+_LOG = logging.getLogger("sindia.self_improve.audit")
 
 AUDIT_PHASES = (
     "hypothesis",
@@ -40,6 +44,48 @@ BUDGET_KEYS = (
     "llm_tokens",
 )
 
+# F27 — liste blanche payload + rétention.
+_AUDIT_PAYLOAD_KEYS = frozenset({
+    "kind",
+    "module",
+    "error_class",
+    "queries",
+    "queries_used",
+    "pages_used",
+    "needs_hitl",
+    "n_detected",
+    "n_proposals",
+    "n_stored",
+    "candidate_lib",
+    "lexicon_gaps",
+    "ran",
+    "n_gaps",
+    "web_queries_used",
+    "ok",
+    "status",
+    "error",
+    "forbidden",
+    "paths",
+    "score",
+    "delta",
+    "n",
+    "count",
+    "accepted",
+    "proposal_id",
+    "cycle_id",
+    "faiblesse_id",
+    "title",
+    "summary",
+    "name",
+    "version",
+    "license",
+    "export_path",
+    "validated",
+})
+_AUDIT_MAX_STR = 200
+_AUDIT_MAX_LINES = 5000
+_GENESIS_HASH = "0" * 64
+
 _LOCK = threading.Lock()
 _memory_log: list[dict[str, Any]] = []
 _usage: dict[str, dict[str, float]] = {}  # day_iso → counters
@@ -47,6 +93,7 @@ _backend = "auto"
 _cycle_in_progress = False
 _last_cycle_at: float | None = None
 _budget_loaded = False
+_last_entry_hash: str = _GENESIS_HASH
 
 
 def set_backend(mode: str) -> None:
@@ -61,12 +108,13 @@ def backend() -> str:
 
 
 def clear_memory() -> None:
-    global _cycle_in_progress, _last_cycle_at, _budget_loaded
+    global _cycle_in_progress, _last_cycle_at, _budget_loaded, _last_entry_hash
     with _LOCK:
         _memory_log.clear()
         _usage.clear()
         _cycle_in_progress = False
         _last_cycle_at = None
+        _last_entry_hash = _GENESIS_HASH
         _budget_loaded = True  # éviter un reload fichier après reset tests
         if _backend == "memory":
             return
@@ -77,6 +125,75 @@ def clear_memory() -> None:
                 path.unlink()
         except Exception:
             pass
+
+
+def _sanitize_audit_value(val: Any, *, depth: int = 0) -> Any:
+    if depth > 3:
+        return None
+    if isinstance(val, bool) or val is None:
+        return val
+    if isinstance(val, (int, float)):
+        if isinstance(val, float) and val != val:
+            return None
+        return val
+    if isinstance(val, str):
+        cleaned = "".join(ch for ch in val if ch.isprintable() or ch in "\n\t")
+        return cleaned[:_AUDIT_MAX_STR]
+    if isinstance(val, list):
+        out = []
+        for item in val[:20]:
+            cleaned = _sanitize_audit_value(item, depth=depth + 1)
+            if cleaned is not None:
+                out.append(cleaned)
+        return out
+    if isinstance(val, dict):
+        return _sanitize_audit_payload(val, depth=depth + 1)
+    return None
+
+
+def _sanitize_audit_payload(
+    payload: dict[str, Any] | None,
+    *,
+    depth: int = 0,
+) -> dict[str, Any]:
+    """F27 — nettoyage liste blanche (pas de texte brut libre)."""
+    if not isinstance(payload, dict) or depth > 3:
+        return {}
+    out: dict[str, Any] = {}
+    for key, val in payload.items():
+        k = str(key)
+        if k not in _AUDIT_PAYLOAD_KEYS:
+            continue
+        cleaned = _sanitize_audit_value(val, depth=depth)
+        if cleaned is not None:
+            out[k] = cleaned
+    return out
+
+
+def _hash_entry(prev_hash: str, body: dict[str, Any]) -> str:
+    blob = json.dumps(
+        {"prev": prev_hash, "body": body},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _rotate_audit_file_unlocked(path: Path) -> None:
+    """Garde les ``_AUDIT_MAX_LINES`` dernières lignes."""
+    try:
+        if not path.is_file():
+            return
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if len(lines) <= _AUDIT_MAX_LINES:
+            return
+        kept = lines[-_AUDIT_MAX_LINES:]
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception as exc:
+        _LOG.warning("audit rotation failed: %s", type(exc).__name__)
 
 
 def _data_dir() -> Path:
@@ -353,21 +470,24 @@ def append_audit(
     faiblesse_id: str | None = None,
     cycle_id: str | None = None,
 ) -> dict[str, Any]:
-    """Ajoute une entrée append-only (jamais de rewrite)."""
+    """Ajoute une entrée append-only avec chaîne de hash (F27)."""
+    global _last_entry_hash
     if phase not in AUDIT_PHASES:
-        return {"ok": False, "error": f"phase invalide: {phase}"}
-    entry = {
+        return {"ok": False, "error": "phase_invalide"}
+    body = {
         "ts": _now_iso(),
         "phase": phase,
         "user_id": (user_id or "default").strip() or "default",
         "faiblesse_id": faiblesse_id,
         "cycle_id": cycle_id,
-        "payload": dict(payload or {}),
+        "payload": _sanitize_audit_payload(payload),
     }
-    line = json.dumps(entry, ensure_ascii=False, default=str)
 
     if _use_memory():
         with _LOCK:
+            prev = _last_entry_hash
+            entry = {**body, "prev_hash": prev, "hash": _hash_entry(prev, body)}
+            _last_entry_hash = entry["hash"]
             _memory_log.append(entry)
         return {"ok": True, "entry": entry, "store": "memory"}
 
@@ -375,14 +495,31 @@ def append_audit(
         path = _audit_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with _LOCK:
+            prev = _last_entry_hash
+            entry = {**body, "prev_hash": prev, "hash": _hash_entry(prev, body)}
+            line = json.dumps(entry, ensure_ascii=False, default=str)
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
+            _last_entry_hash = entry["hash"]
             _memory_log.append(entry)
-        return {"ok": True, "entry": entry, "store": "file", "path": str(path)}
+            if len(_memory_log) > _AUDIT_MAX_LINES:
+                del _memory_log[: len(_memory_log) - _AUDIT_MAX_LINES]
+            _rotate_audit_file_unlocked(path)
+        return {"ok": True, "entry": entry, "store": "file"}
     except Exception as exc:
+        # F29 — pas de détail d'exception côté client.
+        _LOG.warning("audit append fallback memory: %s", type(exc).__name__)
         with _LOCK:
+            prev = _last_entry_hash
+            entry = {**body, "prev_hash": prev, "hash": _hash_entry(prev, body)}
+            _last_entry_hash = entry["hash"]
             _memory_log.append(entry)
-        return {"ok": True, "entry": entry, "store": "memory", "fallback": str(exc)}
+        return {
+            "ok": True,
+            "entry": entry,
+            "store": "memory",
+            "error": "store_fallback_memory",
+        }
 
 
 def list_audit(
