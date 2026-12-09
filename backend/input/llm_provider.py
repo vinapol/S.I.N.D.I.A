@@ -43,6 +43,9 @@ def is_remote_provider(
     Fail-closed local si :
     - ``user_id`` absent (on ne peut pas savoir si le projet est sensible) ;
     - ``project_forces_local_llm`` True (flag sensible, project_id inconnu, ou lecture DB KO).
+
+    ``project_id`` : si une portée ``conversation_llm_scope`` est active (dispatch),
+    le claim explicite / client est ignoré au profit de ``conversations.project_id``.
     """
     if llm_provider() != "openai_compat":
         return False
@@ -51,9 +54,11 @@ def is_remote_provider(
             "is_remote_provider: user_id manquant — fail-closed local"
         )
         return False
+    from session.llm_scope import resolved_project_id
     from session.projects import project_forces_local_llm
 
-    if project_forces_local_llm(user_id, project_id=project_id):
+    pid = resolved_project_id(project_id)
+    if project_forces_local_llm(user_id, project_id=pid):
         return False
     return True
 
