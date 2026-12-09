@@ -20,7 +20,7 @@ def _reset_provider(monkeypatch):
     # Pas de projet sensible actif qui forcerait le local pendant les tests provider
     monkeypatch.setattr(
         "session.projects.project_forces_local_llm",
-        lambda _uid=None: False,
+        lambda _uid=None, project_id=None: False,
     )
     yield
 
@@ -82,6 +82,7 @@ def test_openai_compat_request_format(monkeypatch):
         role="chitchat",
         model="mistral-small-test",
         skip_mode_switch=True,
+        user_id="moise",
     )
     assert text == "bonjour"
     assert seen["url"].endswith("/v1/chat/completions")
@@ -153,6 +154,7 @@ def test_fallback_on_503(monkeypatch):
         [{"role": "user", "content": "hi"}],
         model="remote-model",
         skip_mode_switch=True,
+        user_id="moise",
     )
     assert text == "local-ok"
 

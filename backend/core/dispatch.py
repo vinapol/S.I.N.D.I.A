@@ -676,6 +676,25 @@ def dispatch(
         claimed = str((payload or {}).get("user_id") or "").strip()
         user_id = claimed or DEFAULT_USER_ID
 
+
+    from session.llm_scope import conversation_llm_scope
+
+    with conversation_llm_scope(
+        user_id, (payload or {}).get("session_id")
+    ):
+        return _dispatch_routed(
+            intent, payload, message, history, user_id
+        )
+
+
+def _dispatch_routed(
+    intent: str,
+    payload: dict,
+    message: str,
+    history: list[dict[str, Any]] | None,
+    user_id: str,
+) -> dict:
+
     # Création réelle de fichier (écrit sur disque, pas seulement un fence)
     if intent == "CREATE_FILE" and message:
         try:
@@ -1248,6 +1267,7 @@ def dispatch(
                 )
 
         # chitchat filtre déjà les faits SQL non ancrés
+        # project_id LLM : ContextVar (conversations.project_id), pas le payload client
         return chitchat(
             message,
             user_id=user_id,

@@ -51,8 +51,27 @@ def _chat_impl(body: ChatRequest) -> dict:
             },
         }
 
-    # Session existante garde son project_id ; sinon body.project_id (scope UI)
-    project_id = (sess or {}).get("project_id") or body.project_id
+    # Vérité serveur : conversations.project_id. body.project_id ne rattache
+    # que si la colonne est encore NULL (ensure) — jamais d'override client.
+    try:
+        sess = session_store.ensure(
+            body.session_id,
+            user_id=body.user_id,
+            project_id=body.project_id,
+        )
+    except session_store.SessionForbidden:
+        return {
+            "ok": False,
+            "intent": "FORBIDDEN",
+            "session_id": body.session_id,
+            "result": {
+                "ok": False,
+                "reply": "Accès refusé à cette conversation.",
+                "error": "accès refusé",
+                "forbidden": True,
+            },
+        }
+    project_id = sess.get("project_id")
 
     # Titre IA en parallèle du parse/dispatch (1er message seulement)
     title_fut = None
