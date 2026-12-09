@@ -1,4 +1,8 @@
-"""Appels Ollama natifs (/api/chat) — think:false fiable (contrairement à /v1)."""
+"""Appels chat LLM — Ollama natif (/api/chat) ou OpenAI-compatible distant.
+
+``think:false`` fiable côté Ollama (contrairement à /v1).
+En ``openai_compat``, POST ``{LLM_BASE_URL}/chat/completions`` + Bearer.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,12 @@ from typing import Any
 import httpx
 
 from input.models import get_model_name
-from input.ollama_runtime import ensure_mode, mode_for_role, ollama_root
+from input.ollama_runtime import (
+    ensure_mode,
+    is_remote_provider,
+    mode_for_role,
+    ollama_root,
+)
 
 
 def _num_ctx() -> int:
@@ -24,24 +33,16 @@ def _keep_alive() -> str | int:
     return (os.getenv("LLM_KEEP_ALIVE") or "5m").strip() or "5m"
 
 
-def ollama_chat(
+def _ollama_native_chat(
     messages: list[dict[str, Any]],
     *,
-    role: str = "chitchat",
-    model: str | None = None,
-    temperature: float = 0.0,
-    think: bool = False,
-    timeout: float = 90.0,
-    skip_mode_switch: bool = False,
+    model_name: str,
+    temperature: float,
+    think: bool,
+    timeout: float,
+    base_url: str | None = None,
 ) -> str:
-    """Retourne le content assistant. Lève httpx.HTTPError / RuntimeError si échec."""
-    if not skip_mode_switch:
-        try:
-            ensure_mode(mode_for_role(role))
-        except Exception:
-            pass
-    model_name = model or get_model_name(role)
-    url = f"{ollama_root()}/api/chat"
+    url = f"{ollama_root(base_url)}/api/chat"
     payload = {
         "model": model_name,
         "messages": messages,
@@ -61,8 +62,69 @@ def ollama_chat(
     content = (msg.get("content") or "").strip()
     if content:
         return content
-    # filet qwen3
     thinking = (msg.get("thinking") or "").strip()
     if thinking:
         return thinking
     raise RuntimeError(f"ollama_chat: content vide ({model_name})")
+
+
+def ollama_chat(
+    messages: list[dict[str, Any]],
+    *,
+    role: str = "chitchat",
+    model: str | None = None,
+    temperature: float = 0.0,
+    think: bool = False,
+    timeout: float = 90.0,
+    skip_mode_switch: bool = False,
+) -> str:
+    """Retourne le content assistant. Lève httpx.HTTPError / RuntimeError si échec.
+
+    Signature stable quel que soit ``LLM_PROVIDER``.
+    """
+    if not skip_mode_switch:
+        try:
+            ensure_mode(mode_for_role(role))
+        except Exception:
+            pass
+    model_name = model or get_model_name(role)
+
+    if is_remote_provider():
+        from input.llm_provider import (
+            fallback_local_enabled,
+            openai_compat_chat,
+        )
+
+        try:
+            return openai_compat_chat(
+                messages,
+                model=model_name,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        except Exception:
+            if not fallback_local_enabled():
+                raise
+            # Basculer sur Ollama local (embeddings / vision restent locaux aussi)
+            local_root = os.getenv("OLLAMA_LOCAL_URL") or "http://127.0.0.1:11434"
+            local_model = (
+                os.getenv("LLM_FALLBACK_MODEL")
+                or os.getenv("LLM_MODEL")
+                or model_name
+            )
+            return _ollama_native_chat(
+                messages,
+                model_name=local_model,
+                temperature=temperature,
+                think=think,
+                timeout=timeout,
+                base_url=local_root if not local_root.endswith("/v1") else local_root,
+            )
+
+    return _ollama_native_chat(
+        messages,
+        model_name=model_name,
+        temperature=temperature,
+        think=think,
+        timeout=timeout,
+    )

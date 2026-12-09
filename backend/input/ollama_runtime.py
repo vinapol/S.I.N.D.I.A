@@ -72,8 +72,22 @@ def current_mode() -> Mode:
     return _current_mode
 
 
+def llm_provider() -> str:
+    from input.llm_provider import llm_provider as _p
+
+    return _p()
+
+
+def is_remote_provider() -> bool:
+    from input.llm_provider import is_remote_provider as _r
+
+    return _r()
+
+
 def list_loaded(base_url: str | None = None) -> list[dict[str, Any]]:
-    """Modèles actuellement en RAM (Ollama /api/ps)."""
+    """Modèles actuellement en RAM (Ollama /api/ps). No-op si provider distant."""
+    if is_remote_provider():
+        return []
     root = ollama_root(base_url)
     try:
         with httpx.Client(timeout=8.0) as client:
@@ -112,7 +126,9 @@ def _same_model(a: str, b: str) -> bool:
 
 
 def unload(model: str, base_url: str | None = None) -> dict[str, Any]:
-    """Libère un modèle (keep_alive=0)."""
+    """Libère un modèle (keep_alive=0). No-op si provider distant."""
+    if is_remote_provider():
+        return {"ok": True, "unloaded": model, "skipped": "remote_provider"}
     root = ollama_root(base_url)
     try:
         with httpx.Client(timeout=60.0) as client:
@@ -134,9 +150,25 @@ def ensure_mode(
     base_url: str | None = None,
     warm: bool = False,
 ) -> dict[str, Any]:
-    """Charge le modèle du mode ; décharge l'autre s'il est différent (pas l'embedding)."""
+    """Charge le modèle du mode ; décharge l'autre s'il est différent (pas l'embedding).
+
+    No-op (hors suivi du mode courant) si ``LLM_PROVIDER=openai_compat``.
+    """
     global _current_mode
     target = model_for_mode(mode)
+    if is_remote_provider():
+        with _lock:
+            _current_mode = mode
+        return {
+            "ok": True,
+            "mode": mode,
+            "active_model": target,
+            "provider": llm_provider(),
+            "unloaded": [],
+            "loaded": [],
+            "errors": [],
+            "skipped": "remote_provider",
+        }
     emb = embedding_model()
     big = big_models()
     same_chat_code = _same_model(chat_model(), code_model())
@@ -195,12 +227,16 @@ def ensure_mode(
 
 
 def runtime_status(base_url: str | None = None) -> dict[str, Any]:
+    provider = llm_provider()
     return {
         "ok": True,
+        "provider": provider,
+        "remote": provider == "openai_compat",
         "mode": _current_mode,
         "active_model": model_for_mode(_current_mode),
         "chat_model": chat_model(),
         "code_model": code_model(),
         "embedding_model": embedding_model(),
+        "vision_model": (os.getenv("LLM_MODEL_VISION") or "moondream:latest").strip(),
         "loaded": list_loaded(base_url),
     }
