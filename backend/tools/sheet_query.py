@@ -53,8 +53,27 @@ def _workspace_home() -> Path:
     return Path(__file__).resolve().parent.parent / "data" / "workspaces"
 
 
+def _safe_user_segment(user_id: str) -> str:
+    """Segment de chemin : identifiant, jamais ``..`` ni séparateur."""
+    from core.identity import is_valid_user_id
+
+    uid = (user_id or "").strip()
+    if not is_valid_user_id(uid) or any(c in uid for c in "/\\"):
+        raise ValueError("user_id invalide")
+    return uid
+
+
+def _contained(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def _active_export_dir(user_id: str) -> Path:
     """Dossier visible dans le workspace projet (pas ~/Documents/sindia-files)."""
+    uid = _safe_user_segment(user_id)
     proj = None
     try:
         from session.llm_scope import peek_conversation_project_id
@@ -83,11 +102,17 @@ def _active_export_dir(user_id: str) -> Path:
         slug = re.sub(r"[^\w.\-]+", "_", str(proj.get("name") or proj.get("id") or "projet"))[
             :48
         ]
-        base = _workspace_home() / str(user_id) / slug
+        base = (_workspace_home() / uid / slug).resolve()
+        home = _workspace_home().resolve()
+        if not _contained(base, home):
+            raise ValueError("export hors workspace")
         base.mkdir(parents=True, exist_ok=True)
         return base
 
-    base = _workspace_home() / str(user_id) / "exports"
+    base = (_workspace_home() / uid / "exports").resolve()
+    home = _workspace_home().resolve()
+    if not _contained(base, home):
+        raise ValueError("export hors workspace")
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -98,43 +123,61 @@ def _resolve_path(
     *,
     document_id: str | None = None,
 ) -> Path:
-    """Chemin absolu : document uploadé (id) > file_ops > disque > Downloads."""
+    """Document de l'utilisateur, ou un nom de fichier dans son workspace.
+
+    Pas de chemin absolu, pas de ``..``, pas de lecture arbitraire du disque.
+    """
+    uid = _safe_user_segment(user_id)
     doc_id = (document_id or "").strip()
     if not doc_id:
         m = re.search(r"(?i)\bid\s*=\s*([0-9a-f-]{8,})", fichier or "")
         if m:
             doc_id = m.group(1)
     if doc_id:
-        try:
-            from memory.documents import resolve_document_path
+        from memory.documents import resolve_document_path
 
-            resolved = resolve_document_path(user_id, doc_id)
-            if resolved.get("ok") and resolved.get("path"):
-                return Path(str(resolved["path"]))
-        except Exception:
-            pass
-
-    from tools.file_ops import read_local_file
+        resolved = resolve_document_path(uid, doc_id)
+        if resolved.get("ok") and resolved.get("path"):
+            return Path(str(resolved["path"]))
+        raise FileNotFoundError(doc_id)
 
     raw = (fichier or "").strip()
-    # « name.xlsx » éventuellement extrait d'un [joint: …]
     raw = re.sub(r"^\[joint:\s*", "", raw, flags=re.I).strip(" ]")
     if "|" in raw:
         raw = raw.split("|", 1)[0].strip()
-
-    probe = read_local_file(user_id, raw, max_chars=1)
-    if probe.get("ok") and probe.get("path"):
-        return Path(str(probe["path"]))
-    p = Path(raw).expanduser()
-    if p.is_file():
-        return p
     name = Path(raw).name
-    home = Path.home()
-    for folder in ("Téléchargements", "Downloads"):
-        cand = home / folder / name
-        if cand.is_file():
+    if (
+        not name
+        or name in {".", ".."}
+        or name != raw.replace("\\", "/").split("/")[-1]
+        or ".." in Path(raw).parts
+        or raw.startswith(("/", "\\"))
+        or Path(raw).is_absolute()
+    ):
+        raise FileNotFoundError("chemin refusé")
+
+    roots: list[Path] = []
+    try:
+        roots.append(_active_export_dir(uid))
+    except Exception:
+        pass
+    try:
+        from session.projects import get_active_project
+
+        proj = get_active_project(uid) or {}
+        root_raw = (proj.get("root_path") or "").strip()
+        if root_raw:
+            root = Path(root_raw).expanduser().resolve()
+            if root.is_dir():
+                roots.append(root)
+    except Exception:
+        pass
+
+    for root in roots:
+        cand = (root / name).resolve()
+        if cand.is_file() and _contained(cand, root):
             return cand
-    raise FileNotFoundError(fichier or doc_id or "?")
+    raise FileNotFoundError(fichier or "?")
 
 
 def _priority_filter_from_rows(
@@ -369,7 +412,7 @@ def sheet_query(
 
     try:
         path = _resolve_path(uid, fichier, document_id=document_id)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         return {"ok": False, "error": f"fichier introuvable : {fichier}"}
 
     loaded = read_sheet_rows(path)
@@ -486,7 +529,7 @@ def propose_sheet_filter(
     uid = (user_id or DEFAULT_USER_ID).strip() or DEFAULT_USER_ID
     try:
         path = _resolve_path(uid, fichier, document_id=document_id)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         return {"ok": False, "error": f"fichier introuvable : {fichier}"}
     loaded = read_sheet_rows(path)
     if not loaded.get("ok"):
@@ -649,7 +692,7 @@ def resume_sheet_filter_answer(
 
     try:
         path = _resolve_path(user_id, fichier, document_id=document_id)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         pop_pending_sheet(session_id)
         return {
             "ok": False,

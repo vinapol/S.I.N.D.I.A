@@ -9,8 +9,8 @@ from pydantic import BaseModel, Field
 from core.identity import DEFAULT_USER_ID
 
 class ChatRequest(BaseModel):
-    # Joints + contenu doc : 8k était trop bas (HTTP 422 sur extrait_tableur.md)
-    message: str = Field(..., max_length=100_000)
+    # Le texte des docs joints est lu côté serveur (pas dans le corps HTTP).
+    message: str = Field(..., max_length=8_000)
 
     user_id: str = Field(default=DEFAULT_USER_ID)
     session_id: str = Field(default="default", max_length=128)

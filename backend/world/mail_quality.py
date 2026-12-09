@@ -205,6 +205,32 @@ def portfolio_labels_from_context(portfolio_ctx: str) -> list[str]:
     return labels
 
 
+def _trusted_site_urls(org_ctx: str) -> set[str]:
+    """URLs du graphe (relation site), pas celles collées dans un résumé de page."""
+    found: set[str] = set()
+    for line in (org_ctx or "").splitlines():
+        if not re.search(r"(?i)site|url|http", line):
+            continue
+        if not re.search(r"(?i)site|a pour site|url", line):
+            continue
+        for u in re.findall(r"https?://[^\s)>]+", line):
+            found.add(u.rstrip(").,;\"'"))
+    return found
+
+
+def redact_untrusted_urls(org_ctx: str) -> str:
+    """Retire les URL qui ne sont pas le site connu (page piégée)."""
+    trusted = _trusted_site_urls(org_ctx)
+
+    def _repl(match: re.Match[str]) -> str:
+        u = match.group(0).rstrip(").,;\"'")
+        if any(u.startswith(t.rstrip("/")) or t.startswith(u) for t in trusted):
+            return match.group(0)
+        return "[lien retiré]"
+
+    return re.sub(r"https?://\S+", _repl, org_ctx or "")
+
+
 def check_mail_draft(
     *,
     subject: str,
@@ -289,7 +315,15 @@ def check_mail_draft(
                 f"trop de preuves portfolio ({len(uniq)}) — max 1–2"
             )
 
-    # 5) Signature
+    # 5) Liens : seulement ceux du site graphe (pas une URL glissée par une page)
+    trusted = _trusted_site_urls(ctx)
+    for raw_url in re.findall(r"https?://\S+", text):
+        u = raw_url.rstrip(").,;\"'")
+        if not any(u.startswith(t.rstrip("/")) or t.startswith(u) for t in trusted):
+            reasons.append("lien absent du site connu dans le graphe")
+            break
+
+    # 6) Signature
     if not re.search(r"(?i)mo[iï]se\s*$", text.strip()):
         if not re.search(r"(?i)cordialement\s*,?\s*\n\s*mo[iï]se\b", text):
             warnings.append("signature Moïse absente ou ambiguë")

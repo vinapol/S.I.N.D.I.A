@@ -752,7 +752,10 @@ def compose_mail_llm(
         for cand in extract_org_candidates(goal or ""):
             org_name = cand
             break
-    org_ctx = _org_graph_context(user_id, org_name) if org_name else ""
+    org_ctx_raw = _org_graph_context(user_id, org_name) if org_name else ""
+    from world.mail_quality import redact_untrusted_urls
+
+    org_ctx = redact_untrusted_urls(org_ctx_raw)
     offers = _offer_memory_context(user_id)
     examples = examples_prompt_block(limit=2)
 

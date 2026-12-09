@@ -9,6 +9,7 @@ from api.schemas import ChatRequest
 _JOINT_ID_RE = re.compile(
     r"(?i)\[joint:\s*([^|\]]+?)\s*\|\s*id\s*=\s*([0-9a-f-]{8,})\s*\]"
 )
+_MAX_JOINTS = 3
 
 
 def _expand_joint_message(user_id: str, message: str) -> str:
@@ -30,7 +31,8 @@ def _expand_joint_message(user_id: str, message: str) -> str:
 
     chunks: list[str] = []
     seen: set[str] = set()
-    for m in _JOINT_ID_RE.finditer(text):
+    matches = list(_JOINT_ID_RE.finditer(text))[:_MAX_JOINTS]
+    for m in matches:
         fname = (m.group(1) or "").strip()
         doc_id = (m.group(2) or "").strip()
         if not doc_id or doc_id in seen:
@@ -40,12 +42,8 @@ def _expand_joint_message(user_id: str, message: str) -> str:
             res = read_document(user_id=user_id, document_id=doc_id)
         except Exception:
             res = {"ok": False}
-        if not res.get("ok") and fname:
-            # Id périmé (ré-export) → retombe sur le filename
-            try:
-                res = read_document(user_id=user_id, title=fname)
-            except Exception:
-                res = {"ok": False}
+        # Pas de repli par nom de fichier : un [joint:] collé ne doit pas
+        # attacher un autre document du même compte.
         if not res.get("ok"):
             continue
         data = res.get("data") or {}
