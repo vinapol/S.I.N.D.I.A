@@ -383,6 +383,20 @@ def run_workflow(
     }
 
 
+def _flatten_tool_args(args: Any) -> dict[str, Any]:
+    """Déplie ``{"args": {"query": …}}`` (LLM) → ``{"query": …}``."""
+    if not isinstance(args, dict):
+        return {}
+    out = dict(args)
+    for _ in range(4):
+        inner = out.get("args")
+        if not isinstance(inner, dict):
+            break
+        out.pop("args", None)
+        out = {**inner, **out}
+    return out
+
+
 def _execute_action(
     user_id: str, action: dict[str, Any], ctx: dict[str, Any]
 ) -> dict[str, Any]:
@@ -395,7 +409,7 @@ def _execute_action(
         fn = get_tool(name)
         if not fn:
             return {"ok": False, "error": f"outil natif absent: {name}"}
-        args = dict(action.get("args") or {})
+        args = _flatten_tool_args(action.get("args") or {})
         args.pop("user_id", None)
         if ctx.get("query") and not args.get("query"):
             args["query"] = ctx["query"]

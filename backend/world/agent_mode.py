@@ -82,6 +82,10 @@ _FORBIDDEN = frozenset(
         "agenda_create",
         "create_structured_document",
         "draft_mail",  # pas d'envoi différé auto non plus
+        "tool",  # plans LLM (read_page / fill_relations…) → HITL humain
+        "enrich_doc_urls",
+        "fill_doc_relations",
+        "fill_relations",
     }
 )
 

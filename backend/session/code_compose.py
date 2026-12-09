@@ -47,19 +47,11 @@ def is_compose_utterance(message: str) -> bool:
 
 def _llm_json(prompt: str, *, max_tokens: int = 800) -> dict[str, Any] | None:
     try:
-        from openai import OpenAI
+        from input.models import client_for
         from input.ollama_runtime import ensure_mode
 
         ensure_mode("code")
-        model = (
-            os.getenv("CODER_MODEL")
-            or os.getenv("LLM_MODEL_CODE")
-            or "qwen2.5-coder:7b"
-        )
-        client = OpenAI(
-            base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
-            api_key=os.getenv("LLM_API_KEY", "ollama"),
-        )
+        client, model = client_for("code")
         resp = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
@@ -78,19 +70,11 @@ def _llm_json(prompt: str, *, max_tokens: int = 800) -> dict[str, Any] | None:
 
 def _llm_code(prompt: str, *, max_tokens: int = 2500) -> str:
     try:
-        from openai import OpenAI
+        from input.models import client_for
         from input.ollama_runtime import ensure_mode
 
         ensure_mode("code")
-        model = (
-            os.getenv("CODER_MODEL")
-            or os.getenv("LLM_MODEL_CODE")
-            or "qwen2.5-coder:7b"
-        )
-        client = OpenAI(
-            base_url=os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1"),
-            api_key=os.getenv("LLM_API_KEY", "ollama"),
-        )
+        client, model = client_for("code")
         resp = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],

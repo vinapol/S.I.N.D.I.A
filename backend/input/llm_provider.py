@@ -162,14 +162,65 @@ def openai_compat_chat(
                 )
                 time.sleep(min(2 ** attempt, 8))
                 continue
-            r.raise_for_status()
-            data = r.json() or {}
+            data: dict[str, Any] = {}
+            try:
+                data = r.json() or {}
+            except Exception:
+                data = {}
+            recorded = False
+            try:
+                from input.llm_usage import record_openai_response
+
+                uid = None
+                try:
+                    from auth.bind_user import peek_bound_user
+
+                    uid = peek_bound_user()
+                except Exception:
+                    uid = None
+                # usage réel si présent (y compris body d'erreur facturé)
+                recorded = bool(
+                    record_openai_response(
+                        user_id=uid,
+                        model=model,
+                        provider="openai_compat",
+                        response=data if isinstance(data, dict) else None,
+                    )
+                )
+            except Exception:
+                recorded = False
+            if not r.is_success:
+                r.raise_for_status()
             choices = data.get("choices") or []
             if not choices:
                 raise RuntimeError(f"openai_compat: pas de choices ({model})")
             msg = choices[0].get("message") or {}
             content = (msg.get("content") or "").strip()
             if content:
+                if not recorded:
+                    try:
+                        from input.llm_usage import record_openai_response
+
+                        uid = None
+                        try:
+                            from auth.bind_user import peek_bound_user
+
+                            uid = peek_bound_user()
+                        except Exception:
+                            uid = None
+                        prompt_chars = sum(
+                            len(str((m or {}).get("content") or ""))
+                            for m in messages
+                        )
+                        record_openai_response(
+                            user_id=uid,
+                            model=model,
+                            provider="openai_compat",
+                            estimate_prompt_chars=prompt_chars,
+                            estimate_completion_chars=len(content),
+                        )
+                    except Exception:
+                        pass
                 return content
             raise RuntimeError(f"openai_compat: content vide ({model})")
         except httpx.HTTPStatusError as exc:

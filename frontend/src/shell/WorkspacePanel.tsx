@@ -8,6 +8,10 @@ import {
 } from "react";
 import type { DocumentDetail, DocumentSummary } from "../api/documents";
 import { documentFileUrl } from "../api/documents";
+import {
+  listInvoices,
+  type InvoiceSummary,
+} from "../api/invoices";
 import { sendMailDraft } from "../api/mail";
 import { DocModal } from "../components/DocPreview/DocModal";
 import { DocPreview } from "../components/DocPreview/DocPreview";
@@ -81,11 +85,17 @@ type Props = {
   onRemoveDoc?: (id: string) => void;
   /** Préremplit le composer chat pour répondre avec S.I.N.D.I.A. */
   onAskSindia?: (prompt: string) => void;
+  /** Attache un document workspace au chat (joint: id) pour en discuter. */
+  onDiscussDoc?: (doc: DocumentSummary) => void;
+  /** Attache un artefact Workspace au chat pour en discuter. */
+  onDiscussArtifact?: (art: WorkspaceArtifact) => void;
   /** Focus un artefact (ex. brouillon mail depuis le chat). */
   focusArtifactId?: string | null;
   focusNonce?: number;
   /** Ouvre Suivi → Tri mail (ex. après « trie mes mails »). */
   focusSuiviTriNonce?: number;
+  /** Ouvre Suivi → Planification (pastille Plan en cours). */
+  focusSuiviPlansNonce?: number;
   /** Après envoi mail : injecte l’échange dans le chat. */
   onMailExchange?: (ex: { userText: string; reply: string }) => void;
   projects?: ProjectsHook;
@@ -422,11 +432,17 @@ const NAV: {
   icon: "rel" | "doc" | "ws" | "suivi" | "projet";
 }[] = [
   { id: "relation", label: "Relation", icon: "rel" },
-  { id: "document", label: "Document", icon: "doc" },
+  { id: "document", label: "Docs", icon: "doc" },
   { id: "workspace", label: "Workspace", icon: "ws" },
   { id: "suivi", label: "Suivi", icon: "suivi" },
   { id: "projet", label: "Projet", icon: "projet" },
 ];
+
+function isInvoiceDocName(doc: { filename?: string; title?: string }): boolean {
+  return /\b(?:FAC|AVOIR|BR)-\d{6}-/i.test(
+    `${doc.filename || ""} ${doc.title || ""}`,
+  );
+}
 
 function ProjectsPage({ projects }: { projects: ProjectsHook }) {
   const [name, setName] = useState("");
@@ -719,15 +735,35 @@ export function WorkspacePanel(p: Props) {
   const [artListExpanded, setArtListExpanded] = useState(false);
   const [pinnedArt, setPinnedArt] = useState<WorkspaceArtifact | null>(null);
   const [suiviRefreshKey, setSuiviRefreshKey] = useState(0);
+  const [invoices, setInvoices] = useState<InvoiceSummary[]>([]);
+  const [invoicePreview, setInvoicePreview] = useState<InvoiceSummary | null>(
+    null,
+  );
   const alerts = useChannelAlerts();
   const alertTone = alerts.tone;
 
+  useEffect(() => {
+    if (wsView !== "document") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await listInvoices();
+        if (!cancelled && res.ok && res.data) setInvoices(res.data);
+      } catch {
+        if (!cancelled) setInvoices([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [wsView]);
+
   /**
-   * Préfère .md/.html : masque .source.xml seulement s’il existe un frère
-   * non-XML (sinon on laisse le XML pour ne pas vider la liste).
+   * Bibliothèque Docs : hors factures (FAC/AVOIR → section dédiée).
+   * Préfère .md/.html : masque .source.xml s’il existe un frère non-XML.
    */
   const visibleDocs = useMemo(() => {
-    const docs = p.documents;
+    const docs = p.documents.filter((d) => !isInvoiceDocName(d));
     const hasRenderable = docs.some((d) => !isStructuredSourceXml(d));
     if (!hasRenderable) return docs;
     return docs.filter((d) => !isStructuredSourceXml(d));
@@ -778,6 +814,13 @@ export function WorkspacePanel(p: Props) {
     setSuiviRefreshKey((k) => k + 1);
     setWsView("suivi");
   }, [p.focusSuiviTriNonce]);
+
+  useEffect(() => {
+    if (!p.focusSuiviPlansNonce) return;
+    setSuiviPage("plans");
+    setSuiviRefreshKey((k) => k + 1);
+    setWsView("suivi");
+  }, [p.focusSuiviPlansNonce]);
 
   function openChannelAlert(alert: ChannelAlert) {
     const chan = (alert.channel || "").toLowerCase();
@@ -857,20 +900,24 @@ export function WorkspacePanel(p: Props) {
     wsView === "relation"
       ? "Relations"
       : wsView === "document"
-        ? "Documents"
+        ? "Bibliothèque"
         : wsView === "projet"
           ? "Projets"
           : wsView === "suivi"
             ? "Suivi"
-            : "Artefacts";
+            : p.scopeLabel
+              ? `Artefacts · ${p.scopeLabel}`
+              : "Artefacts (hors projet)";
 
   const viewerPath =
     wsView === "relation"
       ? selectedRel?.path || "Graphe de relations"
       : wsView === "document"
-        ? p.previewDoc
-          ? `docs/${p.previewDoc.filename || p.previewDoc.id}`
-          : "Sélectionnez un document"
+        ? invoicePreview
+          ? `factures/${invoicePreview.invoice_number}`
+          : p.previewDoc
+            ? `docs/${p.previewDoc.filename || p.previewDoc.id}`
+            : "Sélectionnez un document"
         : wsView === "projet"
           ? p.scopeLabel
             ? `projet / ${p.scopeLabel}`
@@ -889,7 +936,9 @@ export function WorkspacePanel(p: Props) {
                       : "suivi / planification"
             : selectedArt
               ? `workspace/${selectedArt.lang}/${selectedArt.id.slice(0, 8)}`
-              : "Sélectionnez un artefact";
+              : p.scopeLabel
+                ? `Workspace · ${p.scopeLabel}`
+                : "Sélectionnez un artefact du projet";
 
   const viewerBadge =
     wsView === "relation"
@@ -1097,7 +1146,10 @@ export function WorkspacePanel(p: Props) {
               type="button"
               className="ws-nav-btn"
               aria-pressed={wsView === n.id}
-              onClick={() => setWsView(n.id)}
+              onClick={() => {
+                setInvoicePreview(null);
+                setWsView(n.id);
+              }}
             >
               <NavIcon kind={n.icon} />
               {n.label}
@@ -1278,6 +1330,7 @@ export function WorkspacePanel(p: Props) {
                   title={doc.title || doc.filename}
                   aria-label={doc.title || doc.filename}
                   onClick={() => {
+                    setInvoicePreview(null);
                     setSelectedDocId(doc.id);
                     setDocListExpanded(false);
                     void p.onOpenDoc(doc);
@@ -1291,6 +1344,26 @@ export function WorkspacePanel(p: Props) {
                 </button>
               );
             })}
+            {invoices.map((inv) => (
+              <button
+                key={inv.id || inv.invoice_number}
+                type="button"
+                className="rel-side-btn"
+                aria-pressed={
+                  invoicePreview?.invoice_number === inv.invoice_number
+                }
+                title={inv.invoice_number}
+                aria-label={inv.invoice_number}
+                onClick={() => {
+                  p.onClosePreview();
+                  setSelectedDocId(null);
+                  setInvoicePreview(inv);
+                  setDocListExpanded(false);
+                }}
+              >
+                <span className="rel-side-short">FAC</span>
+              </button>
+            ))}
           </nav>
         ) : null}
 
@@ -1378,79 +1451,154 @@ export function WorkspacePanel(p: Props) {
 
           <div className="item-list" role="listbox" aria-label={listTitle}>
             {wsView === "document" ? (
-              visibleDocs.length === 0 ? (
-                <p className="ws-empty-list">
-                  Aucun document importé. Utilise les modèles à droite — brief,
-                  rapport ou présentation proposent « Créer avec recherche ».
+              <>
+                <p className="ws-empty-list" style={{ marginBottom: "0.5rem" }}>
+                  Docs = bibliothèque. Workspace = artefacts du projet actif.
                 </p>
-              ) : (
-                visibleDocs.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className="item-row"
-                    role="option"
-                    aria-current={
-                      selectedDocId === doc.id || p.previewDoc?.id === doc.id
-                        ? "true"
-                        : undefined
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="item-btn"
+                {visibleDocs.length === 0 ? (
+                  <p className="ws-empty-list">
+                    Aucun document importé (hors factures).
+                  </p>
+                ) : (
+                  visibleDocs.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="item-row"
+                      role="option"
                       aria-current={
                         selectedDocId === doc.id || p.previewDoc?.id === doc.id
+                          ? "true"
+                          : undefined
                       }
-                      onClick={() => {
-                        setSelectedDocId(doc.id);
-                        setDocListExpanded(false);
-                        setDocModalOpen(true);
-                        void p.onOpenDoc(doc);
-                      }}
                     >
-                      <span className="item-icon">DOC</span>
-                      <span className="item-meta">
-                        <span className="item-title od-clamp-2">
-                          {doc.title || doc.filename}
-                        </span>
-                        <span className="item-sub od-truncate">
-                          {[
-                            formatBytes(doc.byte_size),
-                            formatDateFr(doc.created_at),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                      </span>
-                    </button>
-                    {p.onRemoveDoc ? (
                       <button
                         type="button"
-                        className="item-del"
-                        title="Supprimer le document"
-                        aria-label={`Supprimer ${doc.title || doc.filename}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          p.onRemoveDoc?.(doc.id);
-                          if (selectedDocId === doc.id) {
-                            setSelectedDocId(null);
-                            setDocModalOpen(false);
-                          }
+                        className="item-btn"
+                        aria-current={
+                          selectedDocId === doc.id ||
+                          p.previewDoc?.id === doc.id
+                        }
+                        onClick={() => {
+                          setInvoicePreview(null);
+                          setSelectedDocId(doc.id);
+                          setDocListExpanded(false);
+                          setDocModalOpen(true);
+                          void p.onOpenDoc(doc);
                         }}
                       >
-                        ×
+                        <span className="item-icon">DOC</span>
+                        <span className="item-meta">
+                          <span className="item-title od-clamp-2">
+                            {doc.title || doc.filename}
+                          </span>
+                          <span className="item-sub od-truncate">
+                            {[
+                              formatBytes(doc.byte_size),
+                              formatDateFr(doc.created_at),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
                       </button>
-                    ) : null}
-                  </div>
-                ))
-              )
+                      {p.onDiscussDoc ? (
+                        <button
+                          type="button"
+                          className="item-del"
+                          title="Discuter de ce document dans le chat"
+                          aria-label={`Discuter ${doc.title || doc.filename}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            p.onDiscussDoc?.(doc);
+                          }}
+                        >
+                          ✎
+                        </button>
+                      ) : null}
+                      {p.onRemoveDoc ? (
+                        <button
+                          type="button"
+                          className="item-del"
+                          title="Supprimer le document"
+                          aria-label={`Supprimer ${doc.title || doc.filename}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            p.onRemoveDoc?.(doc.id);
+                            if (selectedDocId === doc.id) {
+                              setSelectedDocId(null);
+                              setDocModalOpen(false);
+                            }
+                          }}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </div>
+                  ))
+                )}
+                <p
+                  className="ws-empty-list"
+                  style={{ marginTop: "1rem", marginBottom: "0.35rem" }}
+                >
+                  Factures ({invoices.length})
+                </p>
+                {invoices.length === 0 ? (
+                  <p className="ws-empty-list">Aucune facture enregistrée.</p>
+                ) : (
+                  invoices.map((inv) => (
+                    <div
+                      key={inv.id || inv.invoice_number}
+                      className="item-row"
+                      role="option"
+                      aria-current={
+                        invoicePreview?.invoice_number === inv.invoice_number
+                          ? "true"
+                          : undefined
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="item-btn"
+                        aria-current={
+                          invoicePreview?.invoice_number === inv.invoice_number
+                        }
+                        onClick={() => {
+                          p.onClosePreview();
+                          setSelectedDocId(null);
+                          setInvoicePreview(inv);
+                          setDocListExpanded(false);
+                        }}
+                      >
+                        <span className="item-icon">FAC</span>
+                        <span className="item-meta">
+                          <span className="item-title od-clamp-2">
+                            {inv.invoice_number}
+                            {inv.client_name ? ` — ${inv.client_name}` : ""}
+                          </span>
+                          <span className="item-sub od-truncate">
+                            {[inv.status, inv.media_uri ? "PDF" : null]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+                  ))
+                )}
+              </>
             ) : null}
 
             {wsView === "workspace" ? (
               filteredArts.length === 0 ? (
                 <p className="ws-empty-list">
-                  Aucun artefact chat pour l’instant. Les blocs code / mail /
-                  texte des réponses apparaîtront ici.
+                  Aucun artefact pour{" "}
+                  {p.scopeLabel ? (
+                    <strong>{p.scopeLabel}</strong>
+                  ) : (
+                    "ce projet"
+                  )}
+                  . Exports tableur, code et mails du chat s’affichent ici
+                  (spécifique au projet — pas la bibliothèque Docs).
                 </p>
               ) : (
                 filteredArts.map((art) => (
@@ -1483,6 +1631,20 @@ export function WorkspacePanel(p: Props) {
                         </span>
                       </span>
                     </button>
+                    {p.onDiscussArtifact ? (
+                      <button
+                        type="button"
+                        className="item-del item-discuss"
+                        title="Discuter de cet artefact dans le chat"
+                        aria-label={`Discuter ${art.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          p.onDiscussArtifact?.(art);
+                        }}
+                      >
+                        Discuter
+                      </button>
+                    ) : null}
                     {p.onRemoveArtifact ? (
                       <button
                         type="button"
@@ -1519,13 +1681,43 @@ export function WorkspacePanel(p: Props) {
                 : viewerPath}
             </span>
             {wsView === "document" && p.previewDoc ? (
-              <button
-                type="button"
-                className="viewer-badge viewer-expand"
-                onClick={() => setDocModalOpen(true)}
-              >
-                Agrandir
-              </button>
+              <>
+                {p.onDiscussDoc ? (
+                  <button
+                    type="button"
+                    className="viewer-badge viewer-expand"
+                    title="Discuter de ce document dans le chat"
+                    onClick={() => {
+                      if (!p.previewDoc) return;
+                      p.onDiscussDoc?.({
+                        id: p.previewDoc.id,
+                        title: p.previewDoc.title,
+                        filename: p.previewDoc.filename,
+                      });
+                    }}
+                  >
+                    Discuter
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="viewer-badge viewer-expand"
+                  onClick={() => setDocModalOpen(true)}
+                >
+                  Agrandir
+                </button>
+              </>
+            ) : wsView === "workspace" && selectedArt ? (
+              p.onDiscussArtifact ? (
+                <button
+                  type="button"
+                  className="viewer-badge viewer-expand"
+                  title="Discuter de cet artefact dans le chat"
+                  onClick={() => p.onDiscussArtifact?.(selectedArt)}
+                >
+                  Discuter
+                </button>
+              ) : null
             ) : wsView === "relation" ? (
               <span className="viewer-badge">
                 {relPage === "list"
@@ -1583,7 +1775,33 @@ export function WorkspacePanel(p: Props) {
             ) : null}
 
             {wsView === "document" ? (
-              p.previewDoc ? (
+              invoicePreview ? (
+                <div className="ws-invoice-preview">
+                  <div className="ws-invoice-meta">
+                    <strong>{invoicePreview.invoice_number}</strong>
+                    {invoicePreview.media_uri ? (
+                      <a
+                        href={invoicePreview.media_uri}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Ouvrir le PDF
+                      </a>
+                    ) : null}
+                  </div>
+                  {invoicePreview.media_uri ? (
+                    <PdfCanvas
+                      fileSrc={invoicePreview.media_uri}
+                      title={invoicePreview.invoice_number}
+                    />
+                  ) : (
+                    <div className="viewer-empty">
+                      <strong>PDF indisponible</strong>
+                      <span>Pas de media_uri pour cette facture.</span>
+                    </div>
+                  )}
+                </div>
+              ) : p.previewDoc ? (
                 <DocPreview
                   doc={p.previewDoc}
                   fileSrc={documentFileUrl(p.previewDoc.id)}

@@ -12,8 +12,13 @@ import {
   parseHitlDocPayload,
 } from "../HitlDocCard/HitlDocCard";
 import {
+  HitlPlanCard,
+  parseHitlPlanPayload,
+} from "../HitlPlanCard/HitlPlanCard";
+import {
   artifactIdForFence,
   docLabel,
+  isChatProseFence,
   isCodeLang,
   splitCodeFences,
 } from "../../utils/fences";
@@ -33,6 +38,7 @@ type Props = {
 /**
  * Texte « document » (non dialogue) : multi-lignes structurées,
  * listes, champs labellisés, titres métier, etc.
+ * Le chitchat / prose orale reste une bulle (pas de panneau éditable).
  */
 function isDocumentText(text: string): boolean {
   const t = text.trim();
@@ -58,7 +64,7 @@ function isDocumentText(text: string): boolean {
   }
   // Réponses chat (analyse, refus, chitchat) — jamais un artefact fichier
   if (
-    /^(Je suis S\.?I\.?N\.?D\.?I\.?A|Ouais[, ]|Oklahoma|Pour (?:l['’]instant|analyser)|Je (?:n['’]ai pas|peux|vais|ne (?:peux|peux pas)))/i.test(
+    /^(Je suis S\.?I\.?N\.?D\.?I\.?A|Ouais[, ]|Oklahoma|Pour (?:l['’]instant|analyser)|Je (?:n['’]ai pas|peux|vais|ne (?:peux|peux pas)|connais|tiens|vois|retrouve)|J['’]ai\b|Voici\b|Dydu\b|Biolevate\b)/i.test(
       t,
     ) ||
     /\bassistant de traduction\b/i.test(t) ||
@@ -66,21 +72,33 @@ function isDocumentText(text: string): boolean {
   ) {
     return false;
   }
+  // Prose conversationnelle (phrases, pas structure document)
+  if (
+    !/^(À\s*:|Objet\s*:|Objectif\s*:|Hypothèse\s*:|Plan proposé|Plan prêt|Brouillon|Simulation|Snippet|Prospection|Fichier suggéré)/im.test(
+      t,
+    ) &&
+    !/^\s*#{1,3}\s+\S/m.test(t) &&
+    /[.!?…]/.test(t) &&
+    !/^\s*(\d+\.|[-•*])\s+\S/m.test(t)
+  ) {
+    return false;
+  }
 
   const lines = t.split(/\n/).filter((l) => l.trim().length > 0);
   if (lines.length <= 1 && t.length < 160) return false;
 
-  const structured =
-    /^(À\s*:|Objet\s*:|Objectif\s*:|Hypothèse\s*:|Plan proposé|Brouillon|Simulation|Snippet|Prospection|Fichier suggéré)/im.test(
+  // Uniquement structure document explicite (pas « long texte = fichier »)
+  return (
+    /^(À\s*:|Objet\s*:|Objectif\s*:|Hypothèse\s*:|Plan proposé|Plan prêt|Brouillon|Simulation|Snippet|Prospection|Fichier suggéré)/im.test(
       t,
     ) ||
     /^\s*(\d+\.|[-•*])\s+\S/m.test(t) ||
-    (lines.length >= 3 && /:\s*\S/.test(t));
-
-  if (structured) return true;
-  // Long texte multi-ligne hors petite réplique orale
-  return lines.length >= 4 || (lines.length >= 2 && t.length >= 220);
+    /^\s*#{1,3}\s+\S/m.test(t) ||
+    (lines.length >= 4 &&
+      lines.filter((l) => /:\s*\S/.test(l)).length >= 3)
+  );
 }
+
 
 function suggestPath(
   msgText: string,
@@ -478,6 +496,12 @@ export function MessageBubble({
               );
             }
           }
+          if ((p.lang || "").toLowerCase() === "hitl-plan") {
+            const hitlPlan = parseHitlPlanPayload(p.body);
+            if (hitlPlan) {
+              return <HitlPlanCard key={i} payload={hitlPlan} />;
+            }
+          }
           if (isCodeLang(p.lang)) {
             return (
               <CodeBlock
@@ -488,6 +512,14 @@ export function MessageBubble({
               />
             );
           }
+          // Prose dans un fence text/txt → bulle chat, pas artefact éditable
+          if (isChatProseFence(p.lang, p.body)) {
+            return (
+              <pre key={i} className="bubble-text">
+                {p.body}
+              </pre>
+            );
+          }
           const artId = artifactIdForFence(
             msg.id,
             thisFence,
@@ -496,11 +528,11 @@ export function MessageBubble({
           );
           const docLang = (p.lang || "text").toLowerCase();
           const writableDoc =
-            docLang === "text" ||
-            docLang === "txt" ||
             docLang === "md" ||
             docLang === "markdown" ||
-            docLang === "plain";
+            docLang === "doc" ||
+            docLang === "mail" ||
+            docLang === "plan";
           return (
             <DocPanel
               key={i}

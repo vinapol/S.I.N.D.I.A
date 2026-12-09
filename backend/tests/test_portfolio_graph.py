@@ -49,7 +49,7 @@ def test_match_alias_fintech():
     # react sert_a fintech via skill map mais match projet via themes du projet
     # sindia/zot n'ont pas fintech en porte_sur — score via skills seulement
     assert out["ok"]
-    assert any(m["project"] in {"sindia", "zot_si", "jst6"} for m in out["matches"])
+    assert any(m["project"] in {"sindia", "zot_si", "wasto"} for m in out["matches"])
 
 
 def test_seed_writes_sector_themes_and_cross_links(monkeypatch):

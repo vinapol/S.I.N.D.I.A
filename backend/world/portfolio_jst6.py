@@ -448,11 +448,25 @@ JS_PROJECTS: list[dict[str, Any]] = [
 
 
 def register_catalog() -> int:
-    """Merge les projets JST6 dans le catalogue runtime (idempotent, sans Neo4j)."""
+    """Enregistre le catalogue JST6 sans l'attribuer au portfolio Moïse.
+
+    Les entrées restent taguées ``owner=JS``. Les projets déjà présents chez
+    Moïse (marques partagées type zot/wasto) ne sont **pas** réécrits avec un
+    client JST — évite Pictaderm & co. dans les mails / matching Moïse.
+    """
     from world import portfolio_graph as pg
 
     existing = {p["id"]: i for i, p in enumerate(pg.PROJECTS)}
     added = 0
+    _shared = {
+        "zot_si",
+        "zot_ai",
+        "zot_web",
+        "wasto",
+        "wasto_tri_selectif",
+        "sindia",
+        "mi_koz",
+    }
     for proj in JS_PROJECTS:
         pid = norm_symbol(proj["id"])
         entry = {
@@ -473,6 +487,15 @@ def register_catalog() -> int:
             added += 1
             continue
         cur = pg.PROJECTS[existing[pid]]
+        # Marques partagées Techer : enrichir thèmes/skills, ne pas coller client JST
+        if pid in _shared:
+            cur["themes"] = list(
+                dict.fromkeys((cur.get("themes") or []) + entry["themes"])
+            )
+            cur["skills"] = list(
+                dict.fromkeys((cur.get("skills") or []) + entry["skills"])
+            )
+            continue
         cur["themes"] = list(dict.fromkeys((cur.get("themes") or []) + entry["themes"]))
         cur["skills"] = list(dict.fromkeys((cur.get("skills") or []) + entry["skills"]))
         cur["owner"] = JS
@@ -487,8 +510,8 @@ def register_catalog() -> int:
     return added
 
 
-# Catalogue disponible dès l'import (match offre sans re-seed Neo4j)
-register_catalog()
+# Pas d'auto-register à l'import : évite de polluer le catalogue Moïse.
+# Appeler ``register_catalog()`` / ``seed_jean_sebastien()`` explicitement si besoin.
 
 
 def seed_jean_sebastien(

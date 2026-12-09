@@ -14,6 +14,7 @@ export * from "./plans";
 export * from "./selfImprove";
 export * from "./files";
 export * from "./llmRuntime";
+export * from "./llmUsage";
 export * from "./codeChat";
 export * from "./mail";
 export * from "./consolidation";

@@ -229,9 +229,9 @@ function artifactKind(lang: string): ArtifactKind {
   const l = lang.toLowerCase();
   if (l === "mail") return "mail";
   if (isCodeLang(l)) return "code";
-  if (l === "text" || l === "plain" || l === "md" || l === "markdown") {
-    return "texte";
-  }
+  // Tableurs / notes .md → Docs (workspace Artefacts)
+  if (l === "md" || l === "markdown" || l === "doc") return "document";
+  if (l === "text" || l === "plain") return "texte";
   return "document";
 }
 
@@ -244,6 +244,7 @@ function artifactShort(kind: ArtifactKind, lang: string): string {
   }
   if (kind === "mail") return "MAIL";
   if (kind === "texte") return "TXT";
+  if (kind === "document" && (lang === "md" || lang === "markdown")) return "MD";
   if (isInvoiceLang(lang)) return "FAC";
   return "DOC";
 }
@@ -340,6 +341,27 @@ export function artifactIdForFence(
   return `${msgId}:f${fenceIndex}:${lang || "text"}`;
 }
 
+/** Fence text/txt/plain de prose chat — pas un artefact Workspace. */
+export function isChatProseFence(lang: string, body: string): boolean {
+  const l = (lang || "").toLowerCase();
+  if (l && !["text", "txt", "plain", "output", "texte", ""].includes(l)) {
+    return false;
+  }
+  const t = (body || "").trim();
+  if (!t) return true;
+  if (
+    /^(À\s*:|Objet\s*:|Objectif\s*:|Plan proposé|Plan prêt|Brouillon|Fichier suggéré)/im.test(
+      t,
+    )
+  ) {
+    return false;
+  }
+  if (/^\s*#{1,3}\s+\S/m.test(t) || /^\s*(\d+\.|[-•*])\s+\S/m.test(t)) {
+    return false;
+  }
+  return /[.!?…]/.test(t) || t.length < 80;
+}
+
 /** Extrait les fences des messages assistant → artefacts Workspace. */
 export function extractArtifactsFromMessages(messages: Msg[]): WorkspaceArtifact[] {
   const out: WorkspaceArtifact[] = [];
@@ -352,6 +374,11 @@ export function extractArtifactsFromMessages(messages: Msg[]): WorkspaceArtifact
       if (p.kind !== "fence") continue;
       const body = p.body.trim();
       if (!body) {
+        fenceIndex += 1;
+        continue;
+      }
+      // Chitchat en fence text → pas d'artefact éditable
+      if (isChatProseFence(p.lang, p.body)) {
         fenceIndex += 1;
         continue;
       }

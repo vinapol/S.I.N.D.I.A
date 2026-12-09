@@ -17,7 +17,7 @@ export function DocsHeader({ busy, onImport }: Props) {
           ref={ref}
           type="file"
           className="file-input"
-          accept=".txt,.md,.pdf,.csv,.json,.py,text/*,image/*"
+          accept=".txt,.md,.pdf,.csv,.tsv,.xlsx,.xlsm,.json,.py,text/*,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
           disabled={busy}
           onChange={(e) => onImport(e.target.files?.[0] ?? null)}
         />

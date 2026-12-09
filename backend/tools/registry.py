@@ -125,7 +125,7 @@ from tools.run_python import run_python
 from tools.speech_stt import speech_text, whisper_speech
 from tools.weather import weather_free
 from tools.research_document import research_and_document
-from tools.web_read import read_page
+from tools.web_read import read_page, read_site
 from tools.web_search import web_search
 from tools.notify import desktop_notify, ensure_world_plan
 from tools.analyze_image import analyze_image
@@ -216,6 +216,7 @@ TOOL_FUNCS: dict[str, ToolFn] = {
     "list_structured_templates": list_structured_templates,
     "web_search": web_search,
     "read_page": read_page,
+    "read_site": read_site,
     "research_and_document": research_and_document,
     "revise_structured_document": revise_structured_document,
     "secrets_checklist": secrets_checklist,
@@ -349,6 +350,7 @@ TOOL_META: dict[str, str] = {
     "list_structured_templates": "Lister les templates XML structurés disponibles",
     "web_search": "Recherche web (Serper/Brave, fallback DuckDuckGo)",
     "read_page": "Lire le texte complet d'une page web",
+    "read_site": "Lire un site (home + pages about/product same-origin)",
     "research_and_document": (
         "Recherche web (+ pages) → document structuré sourcé "
         "(research-notes / brief / rapport / présentation) → MD/HTML/PPTX/PDF"

@@ -40,7 +40,7 @@ def test_sheet_query_filtre_exact(xlsx_fixture: Path, tmp_path: Path, monkeypatc
     out = tmp_path / "export"
     out.mkdir()
     monkeypatch.setattr(sq, "_active_export_dir", lambda _uid: out)
-    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f: Path(f))
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
 
     res = sq.sheet_query(
         "moise",
@@ -63,7 +63,7 @@ def test_sheet_query_colonne_absente(xlsx_fixture: Path, tmp_path: Path, monkeyp
     out = tmp_path / "export"
     out.mkdir()
     monkeypatch.setattr(sq, "_active_export_dir", lambda _uid: out)
-    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f: Path(f))
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
 
     res = sq.sheet_query(
         "moise",
@@ -79,7 +79,7 @@ def test_sheet_query_fichier_vide(empty_xlsx: Path, tmp_path: Path, monkeypatch)
     out = tmp_path / "export"
     out.mkdir()
     monkeypatch.setattr(sq, "_active_export_dir", lambda _uid: out)
-    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f: Path(f))
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
 
     res = sq.sheet_query(
         "moise",
@@ -93,7 +93,7 @@ def test_sheet_query_fichier_vide(empty_xlsx: Path, tmp_path: Path, monkeypatch)
 
 
 def test_propose_filter_heuristic(xlsx_fixture: Path, monkeypatch):
-    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f: Path(f))
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
     res = sq.propose_sheet_filter(
         "moise",
         fichier=str(xlsx_fixture),
@@ -102,3 +102,38 @@ def test_propose_filter_heuristic(xlsx_fixture: Path, monkeypatch):
     assert res["ok"] is True
     assert res["filtre"]["colonne"] == "Priorité"
     assert str(res["filtre"]["valeur"]).casefold() == "top"
+
+
+def test_propose_filter_prioritaire_sans_top(xlsx_fixture: Path, monkeypatch):
+    """« prioritaire » sans mot Top → valeur haute déduite des cellules."""
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
+    res = sq.propose_sheet_filter(
+        "moise",
+        fichier=str(xlsx_fixture),
+        demande="extrait les startup prioritaire puis note dans un .md",
+    )
+    assert res["ok"] is True
+    assert res["filtre"]["colonne"] == "Priorité"
+    assert str(res["filtre"]["valeur"]).casefold() == "top"
+
+
+def test_resume_pending_column_name(xlsx_fixture: Path, tmp_path: Path, monkeypatch):
+    out = tmp_path / "export"
+    out.mkdir()
+    monkeypatch.setattr(sq, "_active_export_dir", lambda _uid: out)
+    monkeypatch.setattr(sq, "_resolve_path", lambda _uid, f, **_k: Path(f))
+
+    sq.set_pending_sheet(
+        "sess-1",
+        {
+            "user_id": "moise",
+            "fichier": str(xlsx_fixture),
+            "headers": ["Priorité", "Type", "Entreprise", "Email"],
+            "demande": "extrait les startup prioritaire",
+        },
+    )
+    res = sq.resume_sheet_filter_answer("moise", "sess-1", "Priorité")
+    assert res is not None
+    assert res["ok"] is True
+    assert res["n"] == 2
+    assert sq.peek_pending_sheet("sess-1") is None

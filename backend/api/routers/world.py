@@ -311,6 +311,14 @@ router.add_api_route(
     name='world_plans_create',
 )
 
+from api.handlers.world.world_plans_get import world_plans_get as _world_plans_get
+router.add_api_route(
+    '/world/plans/{plan_id}',
+    _world_plans_get,
+    methods=['GET'],
+    name='world_plans_get',
+)
+
 from api.handlers.world.world_plans_accept import world_plans_accept as _world_plans_accept
 router.add_api_route(
     '/world/plans/{plan_id}/accept',

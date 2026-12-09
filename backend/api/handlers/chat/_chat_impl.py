@@ -1,8 +1,64 @@
 """Implémentation interne /chat."""
 from __future__ import annotations
 
+import re
+
 from api._deps import *  # noqa: F403
 from api.schemas import ChatRequest
+
+_JOINT_ID_RE = re.compile(
+    r"(?i)\[joint:\s*([^|\]]+?)\s*\|\s*id\s*=\s*([0-9a-f-]{8,})\s*\]"
+)
+
+
+def _expand_joint_message(user_id: str, message: str) -> str:
+    """Ajoute le texte des docs joints pour que le LLM / FILL les voient.
+
+    Conserve les marqueurs ``[joint:…]`` (outils tableur, titres, etc.).
+    """
+    text = message or ""
+    if "[joint:" not in text.casefold():
+        return text
+    # Déjà enrichi (évite double inject sur retry)
+    if "--- Document joint :" in text or "--- Contenu joint :" in text:
+        return text
+
+    try:
+        from memory.documents import read_document
+    except Exception:
+        return text
+
+    chunks: list[str] = []
+    seen: set[str] = set()
+    for m in _JOINT_ID_RE.finditer(text):
+        fname = (m.group(1) or "").strip()
+        doc_id = (m.group(2) or "").strip()
+        if not doc_id or doc_id in seen:
+            continue
+        seen.add(doc_id)
+        try:
+            res = read_document(user_id=user_id, document_id=doc_id)
+        except Exception:
+            res = {"ok": False}
+        if not res.get("ok") and fname:
+            # Id périmé (ré-export) → retombe sur le filename
+            try:
+                res = read_document(user_id=user_id, title=fname)
+            except Exception:
+                res = {"ok": False}
+        if not res.get("ok"):
+            continue
+        data = res.get("data") or {}
+        body = (data.get("text") or "").strip()
+        if not body:
+            continue
+        label = data.get("filename") or data.get("title") or fname or doc_id
+        chunks.append(
+            f"--- Contenu joint : {label} ---\n{body[:12000]}\n--- Fin joint ---"
+        )
+    if not chunks:
+        return text
+    return f"{text.rstrip()}\n\n" + "\n\n".join(chunks)
 
 
 def _chat_impl(body: ChatRequest) -> dict:
@@ -73,12 +129,26 @@ def _chat_impl(body: ChatRequest) -> dict:
         }
     project_id = sess.get("project_id")
 
+    # [joint: fichier | id=…] → injecte le texte doc (chat / FILL / web)
+    # tout en gardant le marqueur pour sheet_query & co.
+    message = _expand_joint_message(body.user_id, body.message or "")
+    if message != (body.message or ""):
+        body = body.model_copy(update={"message": message})
+
     # Titre IA en parallèle du parse/dispatch (1er message seulement)
     title_fut = None
     if not history:
         from session.title_gen import submit_title
 
-        title_fut = submit_title(body.message)
+        # Sans le marqueur [joint:…] (sinon titre = dump technique)
+        title_src = body.message or ""
+        if "[joint:" in title_src.casefold():
+            import re as _re_title
+
+            title_src = _re_title.sub(
+                r"(?i)\[joint:[^\]]*\]\s*", "", title_src
+            ).strip() or body.message
+        title_fut = submit_title(title_src)
 
     parsed = parse(body.message, user_id=body.user_id)
     if not parsed.get("ok"):
@@ -103,6 +173,13 @@ def _chat_impl(body: ChatRequest) -> dict:
         ]
 
     try:
+        from input.llm_usage import peek_request_usage, reset_request_usage
+
+        reset_request_usage()
+    except Exception:
+        pass
+
+    try:
         result = dispatch(
             parsed["intent"],
             parsed["payload"],
@@ -115,6 +192,15 @@ def _chat_impl(body: ChatRequest) -> dict:
             "reply": f"Action interrompue : {exc}",
             "error": str(exc),
         }
+
+    try:
+        from input.llm_usage import peek_request_usage
+
+        usage = peek_request_usage()
+        if usage.get("total_tokens"):
+            result = {**result, "usage": usage}
+    except Exception:
+        pass
 
     reply = result.get("reply") or result.get("message") or ""
     conv_title = None
@@ -168,7 +254,7 @@ def _chat_impl(body: ChatRequest) -> dict:
         except Exception:
             audio_url = None
 
-    return {
+    out = {
         "ok": result.get("ok", False),
         "intent": parsed["intent"],
         "payload": parsed["payload"],
@@ -177,3 +263,6 @@ def _chat_impl(body: ChatRequest) -> dict:
         "title": conv_title,
         "result": result,
     }
+    if isinstance(result, dict) and result.get("usage"):
+        out["usage"] = result["usage"]
+    return out

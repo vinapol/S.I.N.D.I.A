@@ -435,7 +435,7 @@ CREATE TABLE IF NOT EXISTS world_plans (
     steps JSONB NOT NULL DEFAULT '[]'::jsonb,
     simulation JSONB,
     statut TEXT NOT NULL DEFAULT 'pending'
-        CHECK (statut IN ('pending', 'accepted', 'rejected', 'executed')),
+        CHECK (statut IN ('pending', 'running', 'accepted', 'rejected', 'executed')),
     source TEXT NOT NULL DEFAULT 'plan:v1',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TIMESTAMPTZ

@@ -1,7 +1,11 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useCallback, useState } from "react";
 import { setLlmMode } from "../api/llmRuntime";
 import type { Msg } from "../types/chat";
-import { push, uploadThenChat } from "./chatSendHelpers";
+import {
+  push,
+  uploadThenChat,
+  type PendingWorkspaceDoc,
+} from "./chatSendHelpers";
 
 type Opts = {
   sessionId: string;
@@ -10,6 +14,13 @@ type Opts = {
   /** Refresh liste Documents (poll léger) après création / upload. */
   onDocumentsChanged?: () => void;
   projectId?: string | null;
+  /** Doc ouvert dans le workspace → joint auto si pas déjà pending. */
+  getOpenDoc?: () => PendingWorkspaceDoc | null;
+  onUsage?: (usage: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  }) => void;
 };
 
 export function useChatSend({
@@ -18,25 +29,45 @@ export function useChatSend({
   onDone,
   onDocumentsChanged,
   projectId,
+  getOpenDoc,
+  onUsage,
 }: Opts) {
   const [input, setInput] = useState("");
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingDoc, setPendingDoc] = useState<PendingWorkspaceDoc | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
 
-  async function sendText(rawText: string, file: File | null = pendingFile) {
+  const discussDoc = useCallback((doc: PendingWorkspaceDoc) => {
+    setPendingFile(null);
+    setPendingDoc(doc);
+  }, []);
+
+  async function sendText(
+    rawText: string,
+    file: File | null = pendingFile,
+    doc: PendingWorkspaceDoc | null = pendingDoc,
+  ) {
     const text = rawText.trim();
-    if ((!text && !file) || loading) return;
+    const openDoc = !doc && !file ? getOpenDoc?.() ?? null : null;
+    const effectiveDoc = doc ?? openDoc;
+    if ((!text && !file && !effectiveDoc) || loading) return;
     const label = file
       ? text
         ? `📎 ${file.name}\n${text}`
         : `📎 Enregistrer : ${file.name}`
-      : text;
+      : effectiveDoc
+        ? text
+          ? `📎 ${effectiveDoc.filename || effectiveDoc.title}\n${text}`
+          : `📎 Document : ${effectiveDoc.filename || effectiveDoc.title}`
+        : text;
     setInput("");
     setPendingFile(null);
+    setPendingDoc(null);
     push(setMessages, "user", label);
     setLoading(true);
     try {
-      // Chat principal = instruct (décharge le coder si besoin)
       try {
         await setLlmMode("chat", false);
       } catch {
@@ -50,6 +81,8 @@ export function useChatSend({
         onDone,
         projectId,
         onDocumentsChanged,
+        effectiveDoc,
+        onUsage,
       );
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
@@ -65,7 +98,7 @@ export function useChatSend({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    await sendText(input, pendingFile);
+    await sendText(input, pendingFile, pendingDoc);
   }
 
   function injectExchange(userText: string, reply: string) {
@@ -78,6 +111,9 @@ export function useChatSend({
     setInput,
     pendingFile,
     setPendingFile,
+    pendingDoc,
+    setPendingDoc,
+    discussDoc,
     loading,
     submit,
     sendText,

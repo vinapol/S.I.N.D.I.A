@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from core.identity import DEFAULT_USER_ID
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., max_length=8000)
+    # Joints + contenu doc : 8k était trop bas (HTTP 422 sur extrait_tableur.md)
+    message: str = Field(..., max_length=100_000)
+
     user_id: str = Field(default=DEFAULT_USER_ID)
     session_id: str = Field(default="default", max_length=128)
     voice: bool = Field(default=False, description="Synthétiser la réponse (Pocket TTS)")
@@ -430,6 +432,8 @@ class WorldOpBody(BaseModel):
 class WorldPlanBody(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)
     goal: str
+    document_id: str | None = None
+    filename: str | None = None
 
 class CandidateDecision(BaseModel):
     user_id: str = Field(default=DEFAULT_USER_ID)

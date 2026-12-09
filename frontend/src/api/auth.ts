@@ -28,14 +28,26 @@ export function purgeLegacyAuthToken(): void {
 
 purgeLegacyAuthToken();
 
+const AUTH_TIMEOUT_MS = 8_000;
+
+function authSignal(): AbortSignal {
+  return AbortSignal.timeout(AUTH_TIMEOUT_MS);
+}
+
 export async function fetchAuthStatus(): Promise<AuthStatus> {
-  const res = await fetch("/auth/status", { credentials: "include" });
+  const res = await fetch("/auth/status", {
+    credentials: "include",
+    signal: authSignal(),
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 export async function fetchMe(): Promise<AuthUser & { ok: boolean; auth_disabled?: boolean }> {
-  const res = await fetch("/auth/me", { credentials: "include" });
+  const res = await fetch("/auth/me", {
+    credentials: "include",
+    signal: authSignal(),
+  });
   if (res.status === 401) throw new Error("unauthorized");
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

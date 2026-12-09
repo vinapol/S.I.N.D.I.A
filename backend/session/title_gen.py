@@ -55,9 +55,16 @@ def _strip_noise(text: str) -> str:
     return t
 
 
+_JOINT_RE = re.compile(r"(?i)\[joint:[^\]]*\]\s*")
+
+
+def _strip_joint(message: str) -> str:
+    return _JOINT_RE.sub("", message or "").strip()
+
+
 def fallback_title(message: str) -> str:
     """Titre déterministe : parse l'intention, sans coller l'URL brute."""
-    raw = (message or "").strip()
+    raw = _strip_joint(message or "").strip()
     if not raw:
         return "Nouvelle conversation"
 
@@ -124,7 +131,7 @@ def _clean(raw: str) -> str:
 def generate_conversation_title(message: str) -> str:
     """Titre IA ; repli texte si LLM indispo / vide / colle une URL."""
     fb = fallback_title(message)
-    text = (message or "").strip()
+    text = _strip_joint(message or "").strip()
     if not text:
         return fb
     try:

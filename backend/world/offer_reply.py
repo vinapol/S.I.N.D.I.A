@@ -18,9 +18,9 @@ Règles strictes :
 0) VOIX : tu ÉCRIS EN TANT QUE la personne de PERSONNALITÉ (candidat → client).
    Ouverture OBLIGATOIRE : « Bonjour, » puis « Je suis {name} » (nom de PERSONNALITÉ).
    Tu t'adresses au client, PAS à la personne à incarner.
-   INTERDIT : « Bonjour Jean-Sébastien », « Bonjour Moïse », signer « S.I.N.D.I.A. »,
-   parler COMME UN ASSISTANT qui relaie / présente / accueille la persona,
-   « accueillir chez », « bienvenue chez », « chez Moïse », « chez Moise »,
+   INTERDIT : saluer la persona par son prénom (« Bonjour {name} »),
+   signer « S.I.N.D.I.A. », parler COMME UN ASSISTANT qui relaie / présente /
+   accueille la persona, « accueillir chez », « bienvenue chez »,
    ou parler DE la persona à la 3e personne.
 1) Cite au plus 2 projets, UNIQUEMENT parmi MATCHES (ou « —construit→ » du graphe).
    Si MATCHES est vide : n'invente aucun projet. Si la consigne dit « pas d'exemple »
@@ -241,7 +241,8 @@ def _fallback_client_reply(
     name = profile.get("name") or "Moïse"
     org = profile.get("org") or ""
     org_bit = f" ({org})" if org else ""
-    tarifs = profile.get("tarifs_url") or "https://www.jst6.fr/tarifs/"
+    tarifs = (profile.get("tarifs_url") or "").strip()
+    tarifs_bit = f" Tarifs : {tarifs}\n\n" if tarifs else "\n"
     tjm = est.get("tjm_eur")
     price = ""
     if est.get("price_min_eur") and est.get("price_max_eur"):
@@ -262,7 +263,7 @@ def _fallback_client_reply(
         f"je peux prendre en charge l'intégration / le développement demandé.\n\n"
         f"{price}"
         f"Si vous le souhaitez, on peut caler un court échange pour cadrer "
-        f"le périmètre. Tarifs : {tarifs}\n\n"
+        f"le périmètre.{tarifs_bit}"
         f"Cordialement,\n{name}"
     )
 
@@ -294,8 +295,9 @@ def compose_offer_reply(
     if clf.get("verdict") in {"pedago", "no_go"} or est.get("model") == "pedago":
         name = profile.get("name") or "Moïse"
         org = profile.get("org") or ""
-        tarifs = profile.get("tarifs_url") or "https://www.jst6.fr/tarifs/"
+        tarifs = (profile.get("tarifs_url") or "").strip()
         org_bit = f" ({org})" if org else ""
+        tarifs_line = f"Barème public : {tarifs}\n\n" if tarifs else "\n"
         if clf.get("verdict") == "no_go":
             body = (
                 f"Bonjour,\n\n"
@@ -305,10 +307,11 @@ def compose_offer_reply(
                 f"Je préfère être transparent plutôt que de forcer un devis.\n\n"
                 f"Si vous le souhaitez, on peut faire un audit fit de 30 min "
                 f"(gratuit) pour clarifier le besoin ou une réorientation.\n"
-                f"Barème public : {tarifs}\n\n"
+                f"{tarifs_line}"
                 f"Cordialement,\n{name}"
             )
         else:
+            tarifs_tech = f"Tarifs tech : {tarifs}\n\n" if tarifs else "\n"
             body = (
                 f"Bonjour,\n\n"
                 f"Je suis {name}{org_bit}. Merci pour votre demande "
@@ -319,7 +322,7 @@ def compose_offer_reply(
                 f"Si votre besoin évolue vers un site / MVP / app, un audit fit "
                 f"de 30 min gratuit permet de cadrer — sinon je peux vous "
                 f"orienter vers un profil design adapté.\n"
-                f"Tarifs tech : {tarifs}\n\n"
+                f"{tarifs_tech}"
                 f"Cordialement,\n{name}"
             )
         return {

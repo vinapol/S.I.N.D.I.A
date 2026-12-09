@@ -23,6 +23,7 @@ def save_draft(
     body: str,
     goal: str | None = None,
     project_id: str | None = None,
+    quality: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _DIR.mkdir(parents=True, exist_ok=True)
     data = {
@@ -32,6 +33,8 @@ def save_draft(
         "goal": goal,
         "project_id": project_id,
     }
+    if quality is not None:
+        data["quality"] = quality
     _path(user_id).write_text(
         json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
     )

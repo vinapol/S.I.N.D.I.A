@@ -17,6 +17,7 @@ import { AttachChip } from "../components/AttachChip/AttachChip";
 import { useWakeWord } from "../hooks/useWakeWord";
 import { formatDateFr } from "../lib/dates";
 import { AvatarViewport } from "../components/AvatarViewport/AvatarViewport";
+import { PlansBanner } from "../components/PlansBanner/PlansBanner";
 import { ConvPopover } from "./ConvPopover";
 import { SysPopover } from "./SysPopover";
 
@@ -99,6 +100,12 @@ type Props = {
   setInput: (v: string) => void;
   pendingFile: File | null;
   setPendingFile: (f: File | null) => void;
+  pendingDoc?: { id: string; title?: string; filename: string } | null;
+  setPendingDoc?: (
+    d: { id: string; title?: string; filename: string } | null,
+  ) => void;
+  tokenToday?: number;
+  tokenLast?: number;
   onSubmit: (e: FormEvent) => void;
   /** Envoi texte (bypass form submit). */
   onSendText?: (text: string) => void | Promise<void>;
@@ -115,6 +122,8 @@ type Props = {
   scopeLabel?: string;
   /** Racine du projet code actif (chemins d’écriture). */
   projectRoot?: string | null;
+  /** Pastille Plan en cours → Suivi / Planification. */
+  onOpenPlansPanel?: () => void;
 };
 
 export function ChatPanel(p: Props) {
@@ -555,7 +564,7 @@ export function ChatPanel(p: Props) {
     });
   }
 
-  const canSend = Boolean(p.input.trim() || p.pendingFile);
+  const canSend = Boolean(p.input.trim() || p.pendingFile || p.pendingDoc);
   const anyOverlay = sysOpen || convOpen;
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -565,11 +574,14 @@ export function ChatPanel(p: Props) {
         ref={fileRef}
         type="file"
         className="file-input"
-        accept=".txt,.md,.pdf,.csv,.json,.py,text/*,image/*"
+        accept=".txt,.md,.pdf,.csv,.tsv,.xlsx,.xlsm,.json,.py,text/*,image/*,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
         disabled={p.loading}
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) p.setPendingFile(f);
+          if (f) {
+            p.setPendingFile(f);
+            p.setPendingDoc?.(null);
+          }
         }}
       />
       <button
@@ -580,16 +592,6 @@ export function ChatPanel(p: Props) {
       >
         Fichier
       </button>
-      {p.pendingFile ? (
-        <AttachChip
-          name={p.pendingFile.name}
-          disabled={p.loading}
-          onClear={() => {
-            p.setPendingFile(null);
-            if (fileRef.current) fileRef.current.value = "";
-          }}
-        />
-      ) : null}
     </>
   );
 
@@ -747,6 +749,7 @@ export function ChatPanel(p: Props) {
       </div>
 
       <div className="composer-wrap">
+        <PlansBanner onOpenPlansPanel={p.onOpenPlansPanel} />
         <div className="composer-chips">
           <button
             type="button"
@@ -843,6 +846,45 @@ export function ChatPanel(p: Props) {
                         : "MUTE"}
             </span>
           </button>
+          {p.pendingFile ? (
+            <AttachChip
+              name={p.pendingFile.name}
+              disabled={p.loading}
+              onClear={() => {
+                p.setPendingFile(null);
+                if (fileRef.current) fileRef.current.value = "";
+              }}
+            />
+          ) : null}
+          {p.pendingDoc ? (
+            <AttachChip
+              name={p.pendingDoc.filename || p.pendingDoc.title || "document"}
+              disabled={p.loading}
+              onClear={() => p.setPendingDoc?.(null)}
+            />
+          ) : null}
+          {typeof p.tokenToday === "number" ? (
+            <span
+              className="token-usage-chip"
+              title={
+                p.tokenLast
+                  ? `Dernier appel API : +${p.tokenLast.toLocaleString("fr-FR")} tok · Mois (Scaleway) : ${p.tokenToday.toLocaleString("fr-FR")} tok`
+                  : `Tokens API payants ce mois (Scaleway) : ${p.tokenToday.toLocaleString("fr-FR")}`
+              }
+              aria-label={`Tokens API payants ce mois ${p.tokenToday}`}
+            >
+              <span className="token-usage-label">
+                {p.tokenToday.toLocaleString("fr-FR")} tok
+                <span className="token-usage-delta"> / mois</span>
+                {p.tokenLast ? (
+                  <span className="token-usage-delta">
+                    {" "}
+                    · +{p.tokenLast.toLocaleString("fr-FR")}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+          ) : null}
         </div>
         {wake.phase === "armed" && wake.interim ? (
           <p className="listen-interim" aria-live="polite">

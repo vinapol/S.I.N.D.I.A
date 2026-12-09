@@ -2,7 +2,7 @@
 livraison est trop mince pour une base statistique.
 
 Ordres de grandeur freelance / ESN mid France (JH productifs), pas un devis.
-Sources indicatives : pratiques JST6/Texer + fourchettes marché courantes
+Sources indicatives : pratiques Techer Digital + fourchettes marché courantes
 (vitrine, SaaS MVP, medtech, etc.). Affiner plus tard avec jours_réels.
 """
 
@@ -14,7 +14,9 @@ from typing import Any
 from core.relations_store import norm_symbol
 
 SOURCE_MARKET = "market:effort_jh_fr_mid"
-SOURCE_JST6 = "https://www.jst6.fr/tarifs/"
+SOURCE_TECHER = "techer_digital:barèmes_internes"
+# Alias rétrocompat tests / imports
+SOURCE_JST6 = SOURCE_TECHER
 
 # Archetypes → jours min/max typiques (1 JH ≈ 1 jour senior productif)
 # Clés = thèmes portfolio / signaux texte.
@@ -108,7 +110,7 @@ MARKET_EFFORT: dict[str, dict[str, Any]] = {
         "days_min": 40,
         "days_max": 100,
         "themes": ("medtech", "sante", "pharmacie"),
-        "note": "HDS, traçabilité, validation — ordre Pictaderm-like",
+        "note": "HDS, traçabilité, validation clinique — buffer conformité",
     },
     "cybersecurite": {
         "label": "Cybersécurité / audit tech",

@@ -1,16 +1,15 @@
 """Classification + estimation d'offre — déterministe, ancrée graphe.
 
-Aligné Texer / JST6 :
   commercial_path ∈ {forfait, regie, pedago, zot_web}
   delivery_mode   ∈ {packaging, custom}
   verdict         ∈ {go, no_go, pedago}
   difficulté      ∈ {low, mid, high} → TJM
 
-Sources tarifs publics : https://www.jst6.fr/tarifs/
-  - Régie senior : 750 €/j (min 20 j → 15 k€), dégressif → 600 €/j à 24 mois
-  - Packaging kits (ZOT SDK / Zot Web) : forfait typ. 5–10 k€ (~20 j kit mid)
+Barèmes internes Techer Digital / Moïse :
+  - Régie high : 750 €/j (min 20 j), mid 450, low 300
+  - Packaging kits (Zot Web) : forfait typ. 5–10 k€ (~20 j kit mid)
   - Audit fit : gratuit 30 min
-Profils Texer (TJM) : JS 750, Tech Lead 450, Moïse 400, Junior ops 300.
+  - TJM Moïse référence : 400 €/j
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ ZOT_WEB_PACKAGES: dict[str, dict[str, Any]] = {
 }
 
 REGIE_MIN_DAYS = 20
-SOURCE_TARIFS = "https://www.jst6.fr/tarifs/"
+SOURCE_TARIFS = "techer_digital:barèmes_internes"
 
 _CUSTOM_THEMES = frozenset(
     {
@@ -484,10 +483,7 @@ def seed_offer_pricing_graph(user_id: str = "moise") -> dict[str, Any]:
         _inst(str(tjm), "nombre")
         _pair("a_pour_tjm", d, str(tjm))
 
-    # TJM personnes (Texer / JST6)
-    _inst("jean_sebastien_techer", "humain")
-    _inst("750", "nombre")
-    _pair("a_pour_tjm", "jean_sebastien_techer", "750")
+    # TJM Moïse (pas Jean-Sébastien / JST6)
     _inst("moise", "humain")
     _inst("400", "nombre")
     _pair("a_pour_tjm", "moise", "400")

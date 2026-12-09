@@ -156,7 +156,6 @@ THEME_ALIASES: dict[str, str] = {
     "ecommerce": "e_commerce",
     "e_commerce": "e_commerce",
     "shopify": "e_commerce",
-    "wordpress": "site_vitrine",
     "vitrine": "site_vitrine",
     "si": "systeme_information",
     "erp": "systeme_information",
@@ -328,7 +327,7 @@ PROJECTS: list[dict[str, Any]] = [
         "org": "techer_digital",
         "themes": ["site_vitrine", "pme", "marketing_digital", "e_commerce"],
         "skills": ["html_css", "apis_rest", "content_creation"],
-        "blurb": "Sites WordPress / vitrines",
+        "blurb": "Vitrines web / sites produit sur mesure",
     },
     {
         "id": "mi_koz",
@@ -337,23 +336,6 @@ PROJECTS: list[dict[str, Any]] = [
         "themes": ["culture", "education", "outre_mer", "application_web"],
         "skills": ["react", "html_css", "content_creation"],
         "blurb": "Produit autour du créole réunionnais",
-    },
-    {
-        "id": "jst6",
-        "sets": ["projet", "marque"],
-        "org": "techer_digital",
-        "themes": ["startup", "saas_b2b", "application_web", "product_management"],
-        "skills": ["typescript", "react", "nodejs", "git", "cadrage_backlog"],
-        "blurb": "Rôle founding engineer / early product",
-    },
-    {
-        "id": "site_offre",
-        "sets": ["projet"],
-        "org": None,
-        "themes": ["freelance", "marketing_digital", "site_vitrine"],
-        "skills": ["html_css", "marketing", "linkedin", "commercial", "content_creation"],
-        "url": "https://vinapol.github.io/site-offre/",
-        "blurb": "Site offre / positionnement freelance",
     },
 ]
 
@@ -500,9 +482,22 @@ def seed_portfolio_graph(
             if th in THEMES:
                 _pair("sert_a", sk, th)
 
+    # Projets (hors parcours OpenClassrooms — formation, pas flagship Moïse)
+    try:
+        from world.portfolio_import import is_openclassrooms_project
+    except Exception:  # pragma: no cover
+        def is_openclassrooms_project(project_id: str = "", **_kw: Any) -> bool:
+            return False
+
     # Projets
     for proj in PROJECTS:
         pid = norm_symbol(proj["id"])
+        if is_openclassrooms_project(
+            pid,
+            name=str(proj.get("id") or ""),
+            description=str(proj.get("blurb") or ""),
+        ):
+            continue
         for st in proj.get("sets") or ["projet"]:
             _inst(pid, st)
         _pair("construit", person, pid)
@@ -596,12 +591,7 @@ def match_offer_to_projects(
     + pont compétence→thème d'offre via SKILL_TO_THEMES (1) pour
     secteurs sans projet dédié (finance, aéro…).
     """
-    try:
-        from world.portfolio_jst6 import register_catalog
-
-        register_catalog()
-    except Exception:
-        pass
+    # Pas d'auto-merge JST6 dans le catalogue Moïse (missions Jean-Sébastien).
     want_skills = {norm_symbol(s) for s in skills if s}
     want_themes = {_canonicalize_theme(t) for t in themes if t}
     want_themes.discard("")
@@ -647,12 +637,6 @@ def match_offer_to_projects(
 
 
 def portfolio_catalog() -> dict[str, Any]:
-    try:
-        from world.portfolio_jst6 import register_catalog
-
-        register_catalog()
-    except Exception:
-        pass
     return {
         "ok": True,
         "person": ME,
@@ -665,6 +649,9 @@ def portfolio_catalog() -> dict[str, Any]:
                 "blurb": p.get("blurb"),
             }
             for p in PROJECTS
+            if str(p.get("owner") or ME) == ME
+            and str(p.get("id") or "") not in {"jst6"}
+            and not p.get("client")
         ],
         "themes": [
             {"id": k, **{kk: vv for kk, vv in v.items() if kk != "label"}, "label": v.get("label")}

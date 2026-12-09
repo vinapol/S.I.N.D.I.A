@@ -64,6 +64,26 @@ def _extract_text(data: bytes, filename: str, mime: str | None) -> str:
         except Exception as e:
             return f"[PDF non lisible: {e}]"
 
+    if lower.endswith((".xlsx", ".xlsm")) or "spreadsheetml" in mime or "ms-excel" in mime:
+        try:
+            from io import BytesIO
+
+            from openpyxl import load_workbook
+
+            wb = load_workbook(BytesIO(data), read_only=True, data_only=True)
+            ws = wb.active
+            lines: list[str] = []
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= 40:
+                    break
+                cells = [str(c).strip() if c is not None else "" for c in row]
+                if any(cells):
+                    lines.append(" | ".join(cells))
+            wb.close()
+            return "\n".join(lines).strip()
+        except Exception as e:
+            return f"[Excel non lisible: {e}]"
+
     return ""
 
 
@@ -145,7 +165,13 @@ def save_document(
     }
 
 
-def list_documents(user_id: str) -> dict:
+def _is_invoice_filename(filename: str | None, title: str | None = None) -> bool:
+    blob = f"{filename or ''} {title or ''}"
+    return bool(re.search(r"(?i)\b(?:FAC|AVOIR|BR)-\d{6}-", blob))
+
+
+def list_documents(user_id: str, *, include_invoices: bool = False) -> dict:
+    """Bibliothèque Documents (hors factures par défaut — registre /invoices)."""
     conn = get_connection()
     try:
         rows = conn.execute(
@@ -165,6 +191,10 @@ def list_documents(user_id: str) -> dict:
             item["id"] = str(item["id"])
             if item.get("created_at") is not None:
                 item["created_at"] = item["created_at"].isoformat()
+            is_inv = _is_invoice_filename(item.get("filename"), item.get("title"))
+            item["is_invoice"] = is_inv
+            if is_inv and not include_invoices:
+                continue
             data.append(item)
         return {"ok": True, "data": data}
     except Exception as e:
@@ -253,6 +283,32 @@ def _can_preview(filename: str, mime: str | None) -> bool:
     )
 
 
+def _invoice_archive_fallback(user_id: str, filename: str) -> Path | None:
+    """Si la copie Documents manque, retombe sur l'archive factures immuable."""
+    name = Path(filename or "").name
+    if not re.match(r"(?i)^(FAC|AVOIR|BR)-\d{6}-", name):
+        return None
+    try:
+        import os
+
+        inv_root = (os.getenv("INVOICE_PATH") or "").strip()
+        if inv_root:
+            root = Path(inv_root).expanduser()
+        else:
+            data = (os.getenv("SINDIA_DATA_DIR") or "").strip()
+            root = (
+                Path(data).expanduser() / "invoices"
+                if data
+                else Path(__file__).resolve().parent.parent / "data" / "invoices"
+            )
+        cand = root / user_id / "archive" / name
+        if cand.is_file():
+            return cand
+    except Exception:
+        return None
+    return None
+
+
 def resolve_document_path(user_id: str, document_id: str) -> dict:
     """Chemin disque + mime pour servir le fichier original."""
     conn = get_connection()
@@ -268,7 +324,11 @@ def resolve_document_path(user_id: str, document_id: str) -> dict:
             return {"ok": False, "error": "document introuvable"}
         path = MEDIA_ROOT / row["storage_path"]
         if not path.is_file():
-            return {"ok": False, "error": "fichier absent sur disque"}
+            fb = _invoice_archive_fallback(user_id, str(row.get("filename") or ""))
+            if fb is not None:
+                path = fb
+            else:
+                return {"ok": False, "error": "fichier absent sur disque"}
         return {
             "ok": True,
             "path": path,

@@ -384,7 +384,8 @@ def wants_web_search(msg: str) -> bool:
 
 
 _FILL_RE = re.compile(
-    r"(?i)\b(remplis?\s+les\s+relations|extrais?\s+les\s+(?:ensembles|relations)|"
+    r"(?i)\b(remplis?\s+les\s+relations|"
+    r"extrai(?:re|s|t)?\s+les\s+(?:ensembles|relations)|"
     r"mets?\s+[àa]\s+jour\s+le\s+graphe|alimente\s+le\s+graphe)\b"
 )
 # Ensemble commun / relation entre A et B (graphe symbolique)
@@ -811,6 +812,14 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         "REVISE_STRUCTURED_DOCUMENT",
     }:
         return "CREATE_STRUCTURED_DOCUMENT", _structured_document_payload(msg)
+
+    # Tableur joint mal classé en PROSPECT (« tri les prospects … .xlsx »)
+    # Ne pas voler une demande de plan (urls → relations, etc.)
+    if _wants_sheet_query(msg) and intent not in {"SHEET_QUERY", "PLANIFY"}:
+        from world.plan import is_plan_utterance as _is_plan
+
+        if not _is_plan(msg):
+            return "SHEET_QUERY", _nulled(text=msg, content=msg, query=None)
 
     # Salutation / « prévu aujourd'hui » mal classés (QUANT_QUERY etc.) → CHITCHAT
     if (
@@ -1515,6 +1524,32 @@ def _backup_payload(msg: str) -> dict:
         passphrase=pass_m.group(1).strip() if pass_m else None,
         include_env=True,
     )
+
+
+def _wants_sheet_query(msg: str) -> bool:
+    """Tableur local (xlsx/csv joint) → filtre/tri/export .md ; pas la prospection MCP."""
+    text = msg or ""
+    has_sheet = bool(
+        re.search(
+            r"(?i)(?:\.xlsx|\.xlsm|\.csv|\.tsv|tableur|excel|\[joint:|"
+            r"fichier\s+\S+\.(?:xlsx|xlsm|csv|tsv)|ce\s+tableau|ce\s+fichier)",
+            text,
+        )
+    )
+    if not has_sheet:
+        return False
+    has_action = bool(
+        re.search(
+            r"(?i)\b(?:extrait|extraire|filtre|filtrer|s[eé]lectionne|"
+            r"tri(?:er)?|classe(?:r)?|note(?:r)?|export(?:e(?:r)?)?|"
+            r"liste(?:r)?)\b",
+            text,
+        )
+    )
+    has_md = bool(re.search(r"(?i)(?:\.md\b|markdown|\bfichier\b.{0,20}\bmd\b|note)", text))
+    # Priorité / top sans .md explicite mais avec tableur joint
+    has_prio = bool(re.search(r"(?i)priorit", text))
+    return has_action and (has_md or has_prio)
 
 
 def _wants_structured_document(msg: str) -> bool:
@@ -2222,6 +2257,14 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
             out["path"] = pm.group(1)
         return "READ_LOCAL_FILE", out
 
+    # Plan dynamique AVANT fill / sheet (ex. « extraire… + créer un plan + urls »)
+    from world.plan import extract_goal, is_plan_utterance
+
+    if is_plan_utterance(msg):
+        return "PLANIFY", _nulled(
+            goal=extract_goal(msg), text=msg, content=msg, query=None
+        )
+
     # Remplir le graphe depuis un texte
     if _FILL_RE.search(msg):
         return "FILL_RELATIONS", _nulled(content=msg, query=None)
@@ -2322,14 +2365,10 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     if _dg2:
         return _dg2
 
-    # Prospection (listes / leads — pas le mot « pipeline » seul)
-    if re.search(
-        r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
-        r"pipeline\s+(?:commercial|sdr|vente)|"
-        r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
-        msg,
-    ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
-        return "PROSPECT", _nulled(content=msg, text=msg, query=None)
+    # Tableur AVANT PROSPECT (« tri les prospects … .xlsx … .md » ≠ MCP)
+    # sauf si demande de plan (déjà traitée plus haut via is_plan_utterance)
+    if _wants_sheet_query(msg):
+        return "SHEET_QUERY", _nulled(text=msg, content=msg, query=None)
 
     # Lucidité — faiblesses / limites (2e personne seulement ; pas « mes … »)
     if re.search(
@@ -2342,24 +2381,14 @@ def fast_path(message: str, user_id: str | None = None) -> tuple[str, dict] | No
     ):
         return "SELF_WEAKNESSES", _nulled(text=msg, content=msg, query=None)
 
-    # Tableur : extrait / filtre → .md (outil déterministe sheet_query)
+    # Prospection (listes / leads — pas le mot « pipeline » seul)
     if re.search(
-        r"(?i)\b(?:extrait|extraire|filtre|filtrer|s[eé]lectionne)\b",
+        r"(?i)\b(?:prospect(?:s|er|ion)?|leads?|opportunit[eé]s?|"
+        r"pipeline\s+(?:commercial|sdr|vente)|"
+        r"relance(?:r)?\s+(?:les\s+)?(?:clients?|leads?|prospects?))\b",
         msg,
-    ) and re.search(
-        r"(?i)(?:\.xlsx|\.xlsm|\.csv|\.tsv|tableur|excel|joint:|"
-        r"fichier\s+\S+\.(?:xlsx|csv)|priorit)",
-        msg,
-    ) and re.search(r"(?i)(?:\.md|markdown|note)", msg):
-        return "SHEET_QUERY", _nulled(text=msg, content=msg, query=None)
-
-    # Phase 15 — « prépare un plan pour… » / « planifie… »
-    from world.plan import extract_goal, is_plan_utterance
-
-    if is_plan_utterance(msg):
-        return "PLANIFY", _nulled(
-            goal=extract_goal(msg), text=msg, content=msg, query=None
-        )
+    ) and not re.search(r"(?i)\b(?:mail|e-?mail|courriel|texte|propos)", msg):
+        return "PROSPECT", _nulled(content=msg, text=msg, query=None)
 
     # Phase 12 — « et si… » / « simule… » → SIMULATE
     if re.match(

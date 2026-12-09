@@ -51,3 +51,15 @@ def test_repo_to_project_ids():
     )
     assert p["id"] == "argent_bank"
     assert p["source"] == "github"
+
+
+def test_openclassrooms_detection():
+    from world.portfolio_import import is_openclassrooms_project
+
+    assert is_openclassrooms_project("gh_booki")
+    assert is_openclassrooms_project("argent_bank")
+    assert is_openclassrooms_project(name="ohmyfood_")
+    assert is_openclassrooms_project(name="kasa-project")
+    assert not is_openclassrooms_project("sindia")
+    assert not is_openclassrooms_project("hominid_ai")
+    assert not is_openclassrooms_project(name="Booster-Simulator")
