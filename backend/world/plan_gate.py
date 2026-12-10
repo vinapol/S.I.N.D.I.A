@@ -1,16 +1,24 @@
-"""Gate HITL des plans — destructif / doute (E[U]) / auto-accept.
+"""Gate HITL des plans — fail-closed, liste blanche lecture seule.
 
 Routage intent→outil reste déterministe (pas de poids ``route_vers``).
-Ici on décide seulement si un plan déjà formé demande une validation humaine.
+Ici on décide seulement si un plan déjà formé peut s'auto-exécuter.
+
+Règle : auto **uniquement** si **toutes** les actions ∈ ``AUTO_SAFE_ACTIONS``
+(lecture / listage / UI). Tout effet de bord, outil inconnu, ou contenu
+non fiable → HITL. E[U] / p restent des signaux de doute additionnels,
+jamais une autorisation d'écrire.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Any
 
 from world.eu import expected_utility
+
+_log = logging.getLogger("sindia.plan_gate")
 
 # Kill-switch : 0 = toujours pending (comportement historique)
 AUTO_ENABLED = os.getenv("WORLD_PLAN_AUTO", "1").strip().lower() not in {
@@ -23,28 +31,74 @@ AUTO_ENABLED = os.getenv("WORLD_PLAN_AUTO", "1").strip().lower() not in {
 
 DOUBT_P_MIN = float(os.getenv("PLAN_DOUBT_P_MIN") or "0.45")
 DOUBT_EU_MIN = float(os.getenv("PLAN_DOUBT_EU_MIN") or "0")
-# Prior si aucune statistique humaine
+# Prior si aucune statistique humaine (informatif seulement — pas une autorisation)
 DEFAULT_P = float(os.getenv("PLAN_GATE_DEFAULT_P") or "0.72")
 
-# Toujours HITL — suppression / envoi / écriture irréversible
+# Auto-exec : lecture / listage / UI uniquement (pas d'écriture, mail, code, mémoire)
+_DEFAULT_AUTO_SAFE = (
+    "noop,"
+    "open_panel,"
+    "agenda_list,"
+    "mail_list,"
+    "mail_triage_run,"
+    "mcp_prospect_list,"
+    "relations_pending_count,"
+    "codeur_suivi_list,"
+    "explore_sujets,"
+    "recall_memory,"
+    "system_stats,"
+    "read_page,"
+    "read_site,"
+    "web_search,"
+    "read_local_file,"
+    "read_document,"
+    "list_files,"
+    "list_agenda"
+)
+
+
+def _parse_csv(raw: str) -> frozenset[str]:
+    return frozenset(
+        p.strip().casefold() for p in (raw or "").split(",") if p.strip()
+    )
+
+
+AUTO_SAFE_ACTIONS = _parse_csv(
+    os.getenv("WORLD_PLAN_AUTO_SAFE") or _DEFAULT_AUTO_SAFE
+)
+
+# Toujours HITL — suppression / envoi / écriture irréversible (filet redondant)
 DESTRUCTIVE_ACTIONS = frozenset(
     {
         "mail_send",
+        "confirm_mail",
         "mail_triage_apply",
         "cad_delete_mesh",
         "ide_workspace_delete",
         "delete_invoice_draft",
-        "ide_fs_write",  # patch libre : risque
+        "ide_fs_write",
         "ide_exec",
+        "scaffold_tool",
+        "code_plan_write",
+        "create_file",
+        "create_memory",
+        "draft_mail",
+        "agenda_create",
+        "create_structured_document",
+        "fill_doc_relations",
+        "fill_relations",
+        "enrich_doc_urls",
+        "save_document",
     }
 )
 
 _DESTRUCTIVE_TOOL_RE = re.compile(
     r"(?i)(^delete_|_delete$|remove_|_remove$|^drop_|unlink|rm_tree|"
-    r"send_mail|mail_send|send_invoice|publish_)"
+    r"send_mail|mail_send|confirm_mail|send_invoice|publish_|"
+    r"scaffold_tool|code_plan_write|create_file|create_memory)"
 )
 
-# Coût proxy plus élevé si effet de bord (brouillon / graphe / fichier)
+# Effets de bord / contenu persistant — jamais auto (même hors regex)
 _SIDE_EFFECT_ACTIONS = frozenset(
     {
         "draft_mail",
@@ -58,6 +112,24 @@ _SIDE_EFFECT_ACTIONS = frozenset(
         "agenda_create",
         "scaffold_tool",
         "code_plan_write",
+        "save_document",
+        "mail_send",
+        "mail_triage_apply",
+    }
+)
+
+_SIDE_EFFECT_TOOLS = frozenset(
+    {
+        "create_memory",
+        "create_file",
+        "fill_relations",
+        "draft_mail",
+        "confirm_mail",
+        "scaffold_tool",
+        "code_plan_write",
+        "save_document",
+        "write_file",
+        "run_python",
     }
 )
 
@@ -91,6 +163,30 @@ def iter_step_actions(steps: list[Any] | None) -> list[tuple[str, str]]:
     return out
 
 
+def action_key(atype: str, tool_name: str = "") -> str:
+    """Identifiant unique pour la liste blanche (outil → name, sinon type)."""
+    if atype == "tool":
+        return (tool_name or "").strip().casefold()
+    return (atype or "").strip().casefold()
+
+
+def is_auto_safe_action(atype: str, tool_name: str = "") -> bool:
+    key = action_key(atype, tool_name)
+    return bool(key) and key in AUTO_SAFE_ACTIONS
+
+
+def is_side_effect_action(atype: str, tool_name: str = "") -> bool:
+    if atype in _SIDE_EFFECT_ACTIONS or atype in DESTRUCTIVE_ACTIONS:
+        return True
+    if atype == "tool" and tool_name:
+        name = tool_name.casefold()
+        if name in _SIDE_EFFECT_TOOLS or name in DESTRUCTIVE_ACTIONS:
+            return True
+        if _DESTRUCTIVE_TOOL_RE.search(name):
+            return True
+    return False
+
+
 def is_destructive_step(atype: str, tool_name: str = "") -> bool:
     if atype in DESTRUCTIVE_ACTIONS:
         return True
@@ -107,13 +203,22 @@ def plan_is_destructive(steps: list[Any] | None) -> tuple[bool, list[str]]:
     return (len(hits) > 0), hits
 
 
+def plan_unsafe_actions(steps: list[Any] | None) -> list[str]:
+    """Actions hors liste blanche (fail-closed)."""
+    bad: list[str] = []
+    for atype, tool in iter_step_actions(steps):
+        if not is_auto_safe_action(atype, tool):
+            bad.append(tool or atype or "?")
+    return bad
+
+
 def estimate_plan_eu(
     user_id: str,
     steps: list[Any] | None,
     *,
     priority_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """E[U] déterministe du plan (pas de tirage aléatoire).
+    """E[U] déterministe du plan (signal de doute, pas une autorisation d'écrire).
 
     ``p`` : préférence humaine (planning_priority) si dispo, sinon prior fixe.
     ``utility`` / ``cost`` : proxies selon le nombre d'étapes et effets de bord.
@@ -129,7 +234,6 @@ def estimate_plan_eu(
         except (TypeError, ValueError):
             p = DEFAULT_P
     else:
-        # Essai stats sur la 1ʳᵉ action native connue
         try:
             from world.action_stats import planning_priority
 
@@ -145,10 +249,7 @@ def estimate_plan_eu(
             pass
 
     side = sum(
-        1
-        for atype, tool in actions
-        if atype in _SIDE_EFFECT_ACTIONS
-        or (atype == "tool" and tool in {"create_memory", "create_file", "fill_relations"})
+        1 for atype, tool in actions if is_side_effect_action(atype, tool)
     )
     utility = 40.0 + 25.0 * n
     cost = 12.0 + 18.0 * side
@@ -169,12 +270,14 @@ def evaluate_plan_gate(
     goal: str = "",
     priority_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Décide auto vs HITL.
+    """Décide auto vs HITL — fail-closed.
 
-    Retour : auto, hitl, reason, destructive, doubt, eu_detail.
+    Auto seulement si : AUTO activé + étapes OK + **toutes** les actions
+    ∈ liste blanche lecture + pas destructif + pas de doute p/E[U].
     """
     _ = goal
     destructive, dest_hits = plan_is_destructive(steps)
+    unsafe = plan_unsafe_actions(steps)
     eu_detail = estimate_plan_eu(user_id, steps, priority_meta=priority_meta)
     p = float(eu_detail.get("p") or 0.0)
     eu = float(eu_detail.get("eu") or 0.0)
@@ -191,49 +294,64 @@ def evaluate_plan_gate(
         doubt = True
         doubt_reasons.append(f"E[U]={eu:.1f} < {DOUBT_EU_MIN}")
 
-    if not AUTO_ENABLED:
+    def _hitl(
+        reason: str,
+        *,
+        destructive_flag: bool = False,
+        doubt_flag: bool = False,
+        extra_doubt: list[str] | None = None,
+    ) -> dict[str, Any]:
         return {
             "auto": False,
             "hitl": True,
-            "reason": "WORLD_PLAN_AUTO=0",
-            "destructive": destructive,
-            "doubt": True,
+            "reason": reason,
+            "destructive": destructive_flag or destructive,
+            "doubt": doubt_flag or doubt,
             "destructive_actions": dest_hits,
-            "doubt_reasons": ["auto désactivé"],
+            "unsafe_actions": unsafe,
+            "doubt_reasons": list(extra_doubt or doubt_reasons),
             "eu_detail": eu_detail,
         }
 
-    if destructive:
-        return {
-            "auto": False,
-            "hitl": True,
-            "reason": "destructif : " + ", ".join(dest_hits[:4]),
-            "destructive": True,
-            "doubt": False,
-            "destructive_actions": dest_hits,
-            "doubt_reasons": [],
-            "eu_detail": eu_detail,
-        }
+    if not AUTO_ENABLED:
+        return _hitl(
+            "WORLD_PLAN_AUTO=0",
+            doubt_flag=True,
+            extra_doubt=["auto désactivé"],
+        )
+
+    if not actions_ok(steps):
+        return _hitl("doute : étapes incomplètes ou vides", doubt_flag=True)
+
+    if destructive or any(is_side_effect_action(a, t) for a, t in iter_step_actions(steps)):
+        hits = dest_hits or [
+            (t or a)
+            for a, t in iter_step_actions(steps)
+            if is_side_effect_action(a, t)
+        ]
+        return _hitl(
+            "effet de bord : " + ", ".join(hits[:4]),
+            destructive_flag=True,
+        )
+
+    if unsafe:
+        return _hitl(
+            "hors liste blanche : " + ", ".join(unsafe[:4]),
+            doubt_flag=True,
+            extra_doubt=["actions non autorisées en auto"] + unsafe[:4],
+        )
 
     if doubt:
-        return {
-            "auto": False,
-            "hitl": True,
-            "reason": "doute : " + "; ".join(doubt_reasons[:3]),
-            "destructive": False,
-            "doubt": True,
-            "destructive_actions": [],
-            "doubt_reasons": doubt_reasons,
-            "eu_detail": eu_detail,
-        }
+        return _hitl("doute : " + "; ".join(doubt_reasons[:3]), doubt_flag=True)
 
     return {
         "auto": True,
         "hitl": False,
-        "reason": "auto",
+        "reason": "auto (lecture seule)",
         "destructive": False,
         "doubt": False,
         "destructive_actions": [],
+        "unsafe_actions": [],
         "doubt_reasons": [],
         "eu_detail": eu_detail,
     }
@@ -308,3 +426,29 @@ def apply_plan_funnel(
     out["query"] = None
     out["funneled_from"] = (intent or "").strip().upper()
     return "PLANIFY", out
+
+
+def safe_apply_plan_funnel(
+    intent: str,
+    payload: dict[str, Any] | None,
+    message: str,
+) -> tuple[str, dict[str, Any]]:
+    """Funnel avec fail-closed : en cas d'erreur, forcer PLANIFY si actionnable."""
+    try:
+        return apply_plan_funnel(intent, payload, message)
+    except Exception as exc:
+        _log.warning("plan funnel erreur (%s) — fail-closed", exc)
+        out = dict(payload or {})
+        if should_funnel_to_plan(intent):
+            msg = (message or "").strip() or str(
+                out.get("content") or out.get("goal") or ""
+            )
+            out["goal"] = msg
+            out["content"] = msg
+            out["text"] = msg
+            out["query"] = None
+            out["funneled_from"] = (intent or "").strip().upper()
+            out["funnel_error"] = str(exc)[:200]
+            return "PLANIFY", out
+        out["funnel_error"] = str(exc)[:200]
+        return intent, out

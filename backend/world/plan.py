@@ -729,20 +729,34 @@ def _promote_workspace_file_to_docs(
     path: str,
     content: str,
     title: str | None = None,
+    trusted: bool = False,
 ) -> dict[str, Any]:
-    """Enregistre aussi dans Documents (visible Docs / Workspace)."""
+    """Enregistre dans Documents (Docs / RAG) seulement si ``trusted``.
+
+    Contenu web / synthèse pages → refus (empoisonnement persistant).
+    Le fichier workspace peut exister ; Docs/RAG exigent une source fiable
+    ou une validation explicite hors plan auto.
+    """
+    if not trusted:
+        return {
+            "ok": False,
+            "skipped": True,
+            "error": "contenu non fiable — pas de promotion Docs/RAG",
+        }
     try:
         from memory.documents import save_document
 
         name = Path(path).name if path else "synthese.md"
-        if not name.endswith(".md"):
-            name = f"{name}.md"
+        # Ne pas réutiliser un nom dérivé d'un message / URL
+        safe = re.sub(r"[^a-zA-Z0-9._\-]+", "_", name).strip("._") or "synthese.md"
+        if not safe.endswith(".md"):
+            safe = f"{safe}.md"
         out = save_document(
             user_id,
-            filename=name,
+            filename=safe[:120],
             data=(content or "").encode("utf-8"),
             mime_type="text/markdown",
-            title=(title or Path(name).stem)[:120],
+            title=(title or Path(safe).stem)[:120],
         )
         return out if isinstance(out, dict) else {"ok": False, "error": "save_document"}
     except Exception as exc:
@@ -1607,21 +1621,35 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                                 }
                             )
                             continue
-                    # create_file : remplir depuis pages lues + promouvoir Docs
+                    # create_file : remplir depuis pages lues (workspace only ;
+                    # Docs/RAG seulement si contenu de confiance, jamais web brut)
+                    from_web = False
                     if name == "create_file":
+                        # Chemin fixe sous notes/ — ignore un path dérivé du message
+                        from world.plan_generate import _notes_path
+
+                        flat_args = {
+                            **flat_args,
+                            "path": _notes_path(
+                                str(chain_ctx.get("query") or plan_id or "synthese")
+                            ),
+                        }
                         content = str(flat_args.get("content") or "").strip()
                         if _is_placeholder_memory(content) or len(content) < 80:
                             synth = _synthesis_markdown_from_chain(
                                 chain_ctx,
                                 goal=str(
                                     chain_ctx.get("query")
-                                    or flat_args.get("path")
                                     or ""
                                 ),
                             )
                             if synth:
                                 flat_args = {**flat_args, "content": synth}
                                 content = synth
+                                from_web = bool(
+                                    chain_ctx.get("page_texts")
+                                    or chain_ctx.get("pages_meta")
+                                )
                         if _is_placeholder_memory(content) or len(content) < 40:
                             # Pas skipped : le plan doit échouer si le livrable manque
                             out = {
@@ -1662,41 +1690,32 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                             ctx=chain_ctx,
                         )
                     # Ancrer les résumés produits au graphe (pairs + liens fait)
+                    # Contenu web → pas d'ancrage auto (empoisonnement graphe)
                     if (
                         name == "create_memory"
                         and out.get("ok")
                         and chain_ctx.get("page_texts")
                     ):
-                        try:
-                            _anchor_product_summaries_to_graph(
-                                user_id,
-                                fact_id=str(
-                                    (
-                                        (out.get("data") or {})
-                                        if isinstance(out.get("data"), dict)
-                                        else {}
-                                    ).get("id")
-                                    or out.get("id")
-                                    or ""
-                                ),
-                                pages=list(chain_ctx.get("pages_meta") or []),
-                                url_to_startup=dict(
-                                    chain_ctx.get("url_to_startup") or {}
-                                ),
-                            )
-                        except Exception:
-                            pass
-                    # create_file réussi → aussi dans Documents (UI Docs)
+                        hints.append(
+                            "Souvenir créé — ancrage graphe/RAG web non appliqué "
+                            "(contenu non fiable, validation séparée)"
+                        )
+                    # create_file réussi → Docs/RAG seulement si trusted (pas web)
                     if name == "create_file" and out.get("ok"):
                         body = str(flat_args.get("content") or "")
                         path_written = str(
-                            out.get("path") or flat_args.get("path") or "synthese.md"
+                            out.get("path") or flat_args.get("path") or "notes/synthese.md"
                         )
                         doc = _promote_workspace_file_to_docs(
                             user_id,
                             path=path_written,
                             content=body,
-                            title=Path(path_written).stem.replace("_", " ")[:120],
+                            title="synthèse",
+                            trusted=not from_web
+                            and not bool(
+                                chain_ctx.get("page_texts")
+                                or chain_ctx.get("pages_meta")
+                            ),
                         )
                         if doc.get("ok"):
                             out["document_id"] = (doc.get("data") or {}).get("id") or doc.get(
@@ -1716,9 +1735,9 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                             )
                         else:
                             hints.append(
-                                f"Fichier écrit : {path_written}"
+                                f"Fichier workspace : {path_written}"
                                 + (
-                                    f" — Docs : {doc.get('error')}"
+                                    f" — {doc.get('error')}"
                                     if doc.get("error")
                                     else ""
                                 )

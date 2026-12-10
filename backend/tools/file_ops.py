@@ -1,10 +1,9 @@
 """Tools fichiers — lecture, création, listage.
 
-Périmètre écriture : racines allowlistées seulement (projet code actif,
+Périmètre : racines allowlistées seulement (projet code actif,
 ``SINDIA_WORKSPACES`` ou ``SINDIA_DATA_DIR/workspaces``, et
-``SINDIA_FILE_ROOTS``). Lecture : mêmes racines + boîtes de réception
-lecture seule (``Téléchargements`` / ``Downloads``) pour un fichier
-nommé explicitement — pas d'écriture ni de listage libre.
+``SINDIA_FILE_ROOTS``). Pas de lecture de ``~/Téléchargements`` /
+``~/Downloads`` (secrets, relevés, `.env` / `.pem`).
 
 ``Path.resolve`` puis contrôle d'inclusion ; un lien qui sort de la
 racine est refusé. Les secrets (``.env*``, ``auth_secret``, ``*token*``,
@@ -50,7 +49,18 @@ _SECRET_FILENAMES = {
     "mcp_servers.json",
     "mcp_catalog.json",
 }
-_SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3"}
+_SECRET_SUFFIXES = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".sqlite",
+    ".sqlite3",
+    ".env",
+    ".asc",
+    ".gpg",
+    ".kdbx",
+}
 _FORBIDDEN_PREFIXES = ("/proc", "/sys", "/dev")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BROAD_ROOTS = {
@@ -178,27 +188,6 @@ def _extra_roots() -> list[Path]:
     return roots
 
 
-def _read_inbox_roots() -> list[Path]:
-    """Dossiers utilisateur en lecture seule (pas d'écriture / pas de listage libre).
-
-    ``Téléchargements`` / ``Downloads`` sont trop larges pour être des racines
-    d'écriture, mais un fichier nommé explicitement doit pouvoir être lu.
-    """
-    try:
-        home = Path.home().resolve(strict=False)
-    except OSError:
-        return []
-    out: list[Path] = []
-    for name in ("Téléchargements", "Downloads"):
-        cand = home / name
-        try:
-            if cand.is_dir() and not _forbidden_prefix(cand):
-                out.append(cand)
-        except OSError:
-            continue
-    return out
-
-
 def _allowed_roots(user_id: str | None) -> list[Path]:
     roots: list[Path] = []
     active = _active_code_root(user_id)
@@ -214,15 +203,8 @@ def _allowed_roots(user_id: str | None) -> list[Path]:
 
 
 def _read_roots(user_id: str | None) -> list[Path]:
-    """Racines pour lecture : allowlist écriture + boîtes de réception."""
-    roots = list(_allowed_roots(user_id))
-    seen = {_resolved(r) for r in roots}
-    for inbox in _read_inbox_roots():
-        key = _resolved(inbox)
-        if key not in seen:
-            roots.append(inbox)
-            seen.add(key)
-    return roots
+    """Racines pour lecture = mêmes racines d'écriture (pas Downloads)."""
+    return _allowed_roots(user_id)
 
 
 def _resolve(path: str, user_id: str | None = None) -> Path:
@@ -498,7 +480,7 @@ def read_local_file(
 ) -> dict[str, Any]:
     """Fichier texte / tableur → { ok, path, chars, data: [{path, name, text}] }.
 
-    Inclut la lecture sous ``Téléchargements`` / ``Downloads`` (fichier nommé).
+    Lecture limitée aux racines allowlistées (pas Downloads / Téléchargements).
     """
     if path and "\x00" in path:
         return {"ok": False, "error": "chemin invalide", "path": path}

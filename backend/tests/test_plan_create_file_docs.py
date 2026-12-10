@@ -1,4 +1,4 @@
-"""create_file plan : synthèse depuis pages + promotion Docs."""
+"""create_file plan : synthèse depuis pages ; Docs/RAG seulement si trusted."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from world.plan import (
     _promote_workspace_file_to_docs,
     _synthesis_markdown_from_chain,
 )
+from world.plan_generate import _notes_path
 
 
 def test_placeholder_detects_synthese_todo():
@@ -30,7 +31,28 @@ def test_synthesis_from_pages():
     assert "Gemini Carbon" in md or "matériau" in md
 
 
-def test_promote_to_docs(tmp_path, monkeypatch):
+def test_notes_path_not_derived_from_message():
+    path = _notes_path("../../../etc/passwd; DROP TABLE notes --")
+    assert path.startswith("notes/synthese_")
+    assert path.endswith(".md")
+    assert "passwd" not in path
+    assert ".." not in path
+    assert "DROP" not in path
+
+
+def test_promote_untrusted_web_skipped():
+    out = _promote_workspace_file_to_docs(
+        "moise-test",
+        path="notes/gemini.md",
+        content="# Gemini\n\nContenu web piégé.\n",
+        title="gemini carbon",
+        trusted=False,
+    )
+    assert not out.get("ok")
+    assert out.get("skipped") is True
+
+
+def test_promote_trusted_to_docs(tmp_path, monkeypatch):
     import memory.documents as docs
 
     media = tmp_path / "media"
@@ -75,6 +97,7 @@ def test_promote_to_docs(tmp_path, monkeypatch):
         path="notes/gemini.md",
         content="# Gemini\n\nContenu réel de test.\n",
         title="gemini carbon",
+        trusted=True,
     )
     assert out.get("ok"), out
     files = list(doc_root.rglob("*.md"))

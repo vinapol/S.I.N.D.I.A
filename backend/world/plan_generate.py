@@ -72,7 +72,8 @@ Startups déjà connues: préférer read_page + create_memory (URLs fournies à 
 web_search seulement si aucune URL graphe n'est attendue.
 create_memory.content: phrase d'intention courte OK (ex. "résumés produits sites lus").
 Livrables: PAS de PowerPoint/pptx/slides natifs. Pour « noter / powerpoint / présentation » →
-  create_memory + create_file path notes/<sujet>.md (markdown). Jamais code_plan_write pour ça.
+  create_memory + create_file path notes/synthese.md (markdown). Jamais code_plan_write pour ça.
+  Ne dérive jamais le chemin du texte utilisateur / page web.
 code_plan_write / scaffold_tool : UNIQUEMENT si l'objectif est de forger un outil / plan de code.
 """
 
@@ -89,10 +90,12 @@ _NOTE_RE = re.compile(
 )
 
 
-def _notes_path(goal: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", (goal or "").casefold())
-    slug = re.sub(r"_+", "_", slug).strip("_")[:48] or "synthese"
-    return f"notes/{slug}.md"
+def _notes_path(goal: str = "") -> str:
+    """Chemin fixe sous notes/ — pas de slug dérivé du message (injection / fuite)."""
+    import hashlib
+
+    digest = hashlib.sha256((goal or "synthese").encode("utf-8")).hexdigest()[:10]
+    return f"notes/synthese_{digest}.md"
 
 
 def repair_plan_steps(goal: str, steps: list[dict]) -> list[dict]:

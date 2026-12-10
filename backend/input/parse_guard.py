@@ -1067,14 +1067,11 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         for k in ("element", "set_name", "child", "parent"):
             out[k] = None
 
-    # Funnel actionnable → PLANIFY (auto/HITL décidé par plan_gate / E[U])
+    # Funnel actionnable → PLANIFY (auto/HITL décidé par plan_gate fail-closed)
     # SHEET_QUERY / CONFIRM_MAIL / conversation restent hors funnel.
-    try:
-        from world.plan_gate import apply_plan_funnel
+    from world.plan_gate import safe_apply_plan_funnel
 
-        intent, out = apply_plan_funnel(intent, out, msg)
-    except Exception:
-        pass
+    intent, out = safe_apply_plan_funnel(intent, out, msg)
 
     return intent, out
 
