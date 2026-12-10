@@ -105,7 +105,12 @@ _STARTUP_PRODUCT_RE = re.compile(
 )
 _WEB_RESEARCH_RE = re.compile(
     r"(?i)\b(recherche\s+web|cherche\s+sur\s+le\s+web|fais\s+une\s+recherche)\b"
+    r"|\bcherche\s+(?:moi\s+)?(?:des\s+)?infos?\s+sur\b"
     r"|\b(web_search|google)\b.{0,40}\b(et\s+)?(lis|r[eé]sume|m[eé]morise)?\b"
+)
+_WEB_NOTE_RE = re.compile(
+    r"(?i)\b(?:note[rs]?|m[eé]morise|synth[eè]se|powerpoint|power\s*point|"
+    r"\.pptx|pr[eé]sentation|slides?|fichier\s+\.md)\b"
 )
 _DOC_EMAIL_RE = re.compile(
     r"(?i)"
@@ -460,8 +465,15 @@ def steps_for_intent(
             ),
         ]
     elif intent == WEB_RESEARCH:
+        from world.plan_generate import _notes_path
+
+        q = re.sub(
+            r"(?i)\s+et\s+(?:note|m[eé]morise|r[eé]sume).*$",
+            "",
+            g,
+        ).strip() or g[:200]
         raw = [
-            _tool("web_search", {"query": g[:200]}, label="Recherche web"),
+            _tool("web_search", {"query": q[:200]}, label="Recherche web"),
             _tool("read_page", {}, label="Lire les pages trouvées"),
             _tool(
                 "create_memory",
@@ -469,6 +481,17 @@ def steps_for_intent(
                 label="Mémoriser la recherche",
             ),
         ]
+        if _WEB_NOTE_RE.search(g):
+            raw.append(
+                _tool(
+                    "create_file",
+                    {
+                        "path": _notes_path(g),
+                        "content": "synthèse à compléter depuis la recherche",
+                    },
+                    label="Écrire la synthèse en Markdown (pas de PowerPoint natif)",
+                )
+            )
     elif intent == CODE_PLAN:
         raw = [
             _native(

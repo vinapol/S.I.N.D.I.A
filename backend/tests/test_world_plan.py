@@ -151,6 +151,11 @@ def test_propose_plan_llm_ok(monkeypatch):
 
     monkeypatch.setattr(wp, "ACTIVE", True)
     monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
+    # Exercer le chemin pending (auto testé dans test_plan_gate)
+    monkeypatch.setenv("WORLD_PLAN_AUTO", "0")
+    import world.plan_gate as gate
+
+    monkeypatch.setattr(gate, "AUTO_ENABLED", False)
 
     res = wp.propose_plan(uid, "prépare un plan pour voir mon agenda", llm_call=fake_llm)
     assert res["ok"] is True
@@ -307,11 +312,13 @@ def test_plan_infeasible_mars_refuse(monkeypatch):
 
 def test_plan_voyage_lyon_ok(monkeypatch):
     from world.plan_feasibility import assess_feasibility
+    import world.plan_gate as gate
 
     assert assess_feasibility("un voyage à Lyon demain")["feasible"] is True
 
     monkeypatch.setattr(wp, "ACTIVE", True)
     monkeypatch.setattr(wp, "_queue_plan_action", lambda *_a, **_k: None)
+    monkeypatch.setattr(gate, "AUTO_ENABLED", False)
 
     def fake_llm(*_a, **_k):
         return [{"kind": "note", "label": "réserver", "action": {"type": "noop"}}]
@@ -328,6 +335,9 @@ def test_plan_voyage_lyon_ok(monkeypatch):
             return _R()
 
         def commit(self):
+            return None
+
+        def rollback(self):
             return None
 
         def close(self):

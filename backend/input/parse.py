@@ -180,6 +180,12 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
     fp = fast_path(message, user_id=user_id)
     if fp is not None:
         intent, payload = fp
+        try:
+            from world.plan_gate import apply_plan_funnel
+
+            intent, payload = apply_plan_funnel(intent, payload, message)
+        except Exception:
+            pass
         payload["user_id"] = user_id
         return {"ok": True, "intent": intent, "payload": payload, "fast_path": True}
 
@@ -247,6 +253,12 @@ def parse(message: str, user_id: str = DEFAULT_USER_ID) -> dict:
         fp2 = fast_path(message, user_id=user_id)
         if fp2 is not None:
             intent2, payload2 = fp2
+            try:
+                from world.plan_gate import apply_plan_funnel
+
+                intent2, payload2 = apply_plan_funnel(intent2, payload2, message)
+            except Exception:
+                pass
             payload2["user_id"] = user_id
             return {
                 "ok": True,

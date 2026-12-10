@@ -877,8 +877,10 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         if not out.get("content") and not out.get("query"):
             out["content"] = msg
     # PROSPECT avant SEARCH_WEB : « cherche des prospects… » match wants_web_search
+    # (funnel PLANIFY en fin de correct_intent)
     elif _wants_prospect(msg) and intent in {"CHITCHAT", "RECALL", "SEARCH_WEB"}:
-        return "PROSPECT", _nulled(content=msg, text=msg, query=None)
+        intent = "PROSPECT"
+        out = _nulled(content=msg, text=msg, query=None)
     elif wants_web_search(msg) and intent in {"CHITCHAT", "RECALL"}:
         intent = "SEARCH_WEB"
         if not out.get("query"):
@@ -1064,6 +1066,15 @@ def correct_intent(message: str, intent: str, payload: dict) -> tuple[str, dict]
         intent = "CHITCHAT"
         for k in ("element", "set_name", "child", "parent"):
             out[k] = None
+
+    # Funnel actionnable → PLANIFY (auto/HITL décidé par plan_gate / E[U])
+    # SHEET_QUERY / CONFIRM_MAIL / conversation restent hors funnel.
+    try:
+        from world.plan_gate import apply_plan_funnel
+
+        intent, out = apply_plan_funnel(intent, out, msg)
+    except Exception:
+        pass
 
     return intent, out
 

@@ -66,13 +66,14 @@ def test_open_question_stays_chitchat():
 
 def test_search_and_fill_guards():
     i1, p1 = correct_intent("cherche Ollama news", "CHITCHAT", {})
-    assert i1 == "SEARCH_WEB" and "Ollama" in (p1.get("query") or "")
-    i2, _ = correct_intent(
+    assert i1 == "PLANIFY" and p1.get("funneled_from") == "SEARCH_WEB"
+    assert "Ollama" in (p1.get("goal") or "")
+    i2, p2 = correct_intent(
         "remplis les relations depuis ce texte",
         "SEARCH_WEB",
         {"query": "x"},
     )
-    assert i2 == "FILL_RELATIONS"
+    assert i2 == "PLANIFY" and p2.get("funneled_from") == "FILL_RELATIONS"
 
 
 def test_drive_sheets_guards():
@@ -101,7 +102,7 @@ def test_drive_sheets_guards():
     i, o = _run("ajoute dupont, 35 à ma feuille de notes", "CHITCHAT")
     assert i == "SHEETS_APPEND" and o["values"] == [["dupont", "35"]]
     i, o = _run("liste les fichiers du dossier Documents", "LIST_FILES")
-    assert i == "LIST_FILES"
+    assert i == "PLANIFY" and o.get("funneled_from") == "LIST_FILES"
 
 
 def test_question_subset_plurielle():
@@ -162,9 +163,11 @@ def test_sheet_query_beats_prospect():
     i, _ = correct_intent(msg, "PROSPECT", {"content": msg})
     assert i == "SHEET_QUERY"
 
-    i2, _ = correct_intent(
+    i2, payload2 = correct_intent(
         "cherche des prospects freelance",
         "CHITCHAT",
         {},
     )
-    assert i2 == "PROSPECT"
+    # Funnel plan : PROSPECT → PLANIFY (auto/HITL via gate)
+    assert i2 == "PLANIFY"
+    assert payload2.get("funneled_from") == "PROSPECT"
