@@ -60,6 +60,34 @@ def test_rejects_symlink_escape_and_outside_write(tmp_path: Path, monkeypatch):
     assert not denied["ok"]
 
 
+def test_downloads_inbox_is_denied(tmp_path: Path, monkeypatch):
+    """Téléchargements / Downloads : hors périmètre (pas de lecture secrets/relevés)."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    inbox = tmp_path / "Downloads"
+    inbox.mkdir()
+    sample = inbox / "prospects.csv"
+    sample.write_text("nom,score\nA,1\n", encoding="utf-8")
+    secret = inbox / ".env"
+    secret.write_text("SECRET=1\n", encoding="utf-8")
+    _allow(monkeypatch, root)
+
+    got = read_local_file("u", str(sample))
+    assert not got["ok"], got
+    assert "nom,score" not in str(got)
+
+    env_got = read_local_file("u", str(secret))
+    assert not env_got["ok"]
+    assert "SECRET" not in str(env_got)
+
+    wrote = create_file("u", str(inbox / "pwn.txt"), "x")
+    assert not wrote["ok"], wrote
+    assert not (inbox / "pwn.txt").exists()
+
+    listed = list_files("u", str(inbox))
+    assert not listed["ok"]
+
+
 def test_cannot_write_mcp_servers_even_inside_project(tmp_path: Path, monkeypatch):
     """Écrire mcp_servers.json relance une commande au prochain sondage."""
     repo = tmp_path / "repo"

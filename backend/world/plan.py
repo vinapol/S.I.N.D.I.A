@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from db import get_connection
@@ -417,6 +418,49 @@ def propose_plan(
                 (data.get("prior_hint") + "\n" if data.get("prior_hint") else "")
                 + f"Priorité action : {bits}"
             )
+    # Gate : auto-accept sauf destructif / doute (E[U])
+    try:
+        from world.plan_gate import evaluate_plan_gate
+
+        gate = evaluate_plan_gate(
+            user_id,
+            steps,
+            goal=goal,
+            priority_meta=priority_meta,
+        )
+    except Exception as exc:
+        gate = {
+            "auto": False,
+            "hitl": True,
+            "reason": f"gate erreur : {exc}",
+            "destructive": False,
+            "doubt": True,
+        }
+    data["gate"] = gate
+    if isinstance(sim, dict):
+        sim = {**sim, "gate": gate}
+        data["simulation"] = sim
+        try:
+            conn_g = get_connection()
+            try:
+                conn_g.execute(
+                    """
+                    UPDATE world_plans
+                    SET simulation = %s::jsonb
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (
+                        json.dumps(sim, ensure_ascii=False, default=str),
+                        plan_id,
+                        user_id,
+                    ),
+                )
+                conn_g.commit()
+            finally:
+                conn_g.close()
+        except Exception:
+            pass
+
     out: dict[str, Any] = {
         "ok": True,
         "via": "llm",
@@ -425,6 +469,37 @@ def propose_plan(
     if proposal:
         out["proposal"] = proposal
         out["via"] = "action"
+
+    if gate.get("auto") and plan_id:
+        try:
+            decided = decide_plan(user_id, plan_id, True)
+        except Exception as exc:
+            decided = {"ok": False, "error": str(exc)}
+        data["statut"] = (
+            (decided.get("data") or {}).get("statut")
+            if decided.get("ok")
+            else "pending"
+        )
+        if decided.get("ok"):
+            data["auto_executed"] = True
+            data["execution"] = (
+                decided.get("execution")
+                or (decided.get("data") or {}).get("execution")
+            )
+            out["auto_executed"] = True
+            out["execution"] = data.get("execution")
+            out["decide"] = decided
+        else:
+            # Échec auto → reste pending HITL
+            data["auto_executed"] = False
+            data["auto_error"] = decided.get("error") or "auto-accept échoué"
+            data["statut"] = "pending"
+            data["gate"] = {
+                **gate,
+                "auto": False,
+                "hitl": True,
+                "reason": data["auto_error"],
+            }
     return out
 
 
@@ -546,7 +621,17 @@ _PLACEHOLDER_MEMORY = frozenset(
         "resume du produit de [nom_startup] : [resume]",
         "souvenir",
         "create_memory",
+        "notes de recherche web",
+        "synthèse de la recherche",
+        "synthese de la recherche",
+        "synthèse à compléter depuis la recherche",
+        "synthese a completer depuis la recherche",
     }
+)
+
+_PLACEHOLDER_FILE_RE = re.compile(
+    r"(?i)^\s*(?:synth[eè]se\s+[aà]\s+compl[eé]ter|notes?\s+de\s+recherche|"
+    r"synth[eè]se\s+de\s+la\s+recherche|todo|tbd|placeholder)\b"
 )
 
 _NOISE_PRODUCT_RE = re.compile(
@@ -588,10 +673,94 @@ def _is_placeholder_memory(content: str) -> bool:
         return True
     if c in _PLACEHOLDER_MEMORY:
         return True
+    if _PLACEHOLDER_FILE_RE.match(c):
+        return True
     # template non remplacé
     if "[" in c and "]" in c and "nom_" in c:
         return True
     return False
+
+
+def _synthesis_markdown_from_chain(
+    chain_ctx: dict[str, Any],
+    *,
+    goal: str = "",
+) -> str:
+    """Construit un .md utilisable depuis pages lues / meta recherche."""
+    pages_meta = list(chain_ctx.get("pages_meta") or [])
+    page_texts = [t for t in (chain_ctx.get("page_texts") or []) if str(t).strip()]
+    query = str(chain_ctx.get("query") or goal or "").strip()
+    lines: list[str] = []
+    title = query or "Synthèse recherche"
+    lines.append(f"# {title[:120]}")
+    lines.append("")
+    if pages_meta:
+        lines.append("## Sources")
+        for row in pages_meta[:12]:
+            if not isinstance(row, dict):
+                continue
+            t = str(row.get("title") or "").strip()
+            u = str(row.get("url") or "").strip()
+            if t or u:
+                lines.append(f"- {t or u}" + (f" — {u}" if t and u else ""))
+        lines.append("")
+    if page_texts:
+        lines.append("## Notes")
+        lines.append("")
+        body = "\n\n---\n\n".join(page_texts)[:8000]
+        lines.append(body)
+    elif pages_meta:
+        lines.append("## Notes")
+        lines.append("")
+        for row in pages_meta[:8]:
+            if not isinstance(row, dict):
+                continue
+            excerpt = str(row.get("text") or row.get("excerpt") or "").strip()
+            if excerpt:
+                lines.append(excerpt[:1200])
+                lines.append("")
+    text = "\n".join(lines).strip()
+    return text if len(text) > 40 else ""
+
+
+def _promote_workspace_file_to_docs(
+    user_id: str,
+    *,
+    path: str,
+    content: str,
+    title: str | None = None,
+    trusted: bool = False,
+) -> dict[str, Any]:
+    """Enregistre dans Documents (Docs / RAG) seulement si ``trusted``.
+
+    Contenu web / synthèse pages → refus (empoisonnement persistant).
+    Le fichier workspace peut exister ; Docs/RAG exigent une source fiable
+    ou une validation explicite hors plan auto.
+    """
+    if not trusted:
+        return {
+            "ok": False,
+            "skipped": True,
+            "error": "contenu non fiable — pas de promotion Docs/RAG",
+        }
+    try:
+        from memory.documents import save_document
+
+        name = Path(path).name if path else "synthese.md"
+        # Ne pas réutiliser un nom dérivé d'un message / URL
+        safe = re.sub(r"[^a-zA-Z0-9._\-]+", "_", name).strip("._") or "synthese.md"
+        if not safe.endswith(".md"):
+            safe = f"{safe}.md"
+        out = save_document(
+            user_id,
+            filename=safe[:120],
+            data=(content or "").encode("utf-8"),
+            mime_type="text/markdown",
+            title=(title or Path(safe).stem)[:120],
+        )
+        return out if isinstance(out, dict) else {"ok": False, "error": "save_document"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def _product_symbol_from_title(title: str) -> str:
@@ -1452,8 +1621,54 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                                 }
                             )
                             continue
+                    # create_file : remplir depuis pages lues (workspace only ;
+                    # Docs/RAG seulement si contenu de confiance, jamais web brut)
+                    from_web = False
+                    if name == "create_file":
+                        # Chemin fixe sous notes/ — ignore un path dérivé du message
+                        from world.plan_generate import _notes_path
+
+                        flat_args = {
+                            **flat_args,
+                            "path": _notes_path(
+                                str(chain_ctx.get("query") or plan_id or "synthese")
+                            ),
+                        }
+                        content = str(flat_args.get("content") or "").strip()
+                        if _is_placeholder_memory(content) or len(content) < 80:
+                            synth = _synthesis_markdown_from_chain(
+                                chain_ctx,
+                                goal=str(
+                                    chain_ctx.get("query")
+                                    or ""
+                                ),
+                            )
+                            if synth:
+                                flat_args = {**flat_args, "content": synth}
+                                content = synth
+                                from_web = bool(
+                                    chain_ctx.get("page_texts")
+                                    or chain_ctx.get("pages_meta")
+                                )
+                        if _is_placeholder_memory(content) or len(content) < 40:
+                            # Pas skipped : le plan doit échouer si le livrable manque
+                            out = {
+                                "ok": False,
+                                "error": "fichier vide — aucune page lue à synthétiser",
+                            }
+                            results.append(
+                                {
+                                    "type": atype,
+                                    "name": name,
+                                    "ok": False,
+                                    "deferred": False,
+                                    "error": out["error"],
+                                    "detail": {},
+                                }
+                            )
+                            continue
                     # Arg critique encore placeholder → skip (sauf content géré plus haut)
-                    if name != "create_memory" and _has_unresolved_placeholder(
+                    if name not in {"create_memory", "create_file"} and _has_unresolved_placeholder(
                         {
                             k: flat_args.get(k)
                             for k in ("url", "query", "path", "filename")
@@ -1475,30 +1690,58 @@ def _execute_accepted_steps(user_id: str, plan_id: str, steps: list) -> dict | N
                             ctx=chain_ctx,
                         )
                     # Ancrer les résumés produits au graphe (pairs + liens fait)
+                    # Contenu web → pas d'ancrage auto (empoisonnement graphe)
                     if (
                         name == "create_memory"
                         and out.get("ok")
                         and chain_ctx.get("page_texts")
                     ):
-                        try:
-                            _anchor_product_summaries_to_graph(
-                                user_id,
-                                fact_id=str(
-                                    (
-                                        (out.get("data") or {})
-                                        if isinstance(out.get("data"), dict)
-                                        else {}
-                                    ).get("id")
-                                    or out.get("id")
-                                    or ""
-                                ),
-                                pages=list(chain_ctx.get("pages_meta") or []),
-                                url_to_startup=dict(
-                                    chain_ctx.get("url_to_startup") or {}
-                                ),
+                        hints.append(
+                            "Souvenir créé — ancrage graphe/RAG web non appliqué "
+                            "(contenu non fiable, validation séparée)"
+                        )
+                    # create_file réussi → Docs/RAG seulement si trusted (pas web)
+                    if name == "create_file" and out.get("ok"):
+                        body = str(flat_args.get("content") or "")
+                        path_written = str(
+                            out.get("path") or flat_args.get("path") or "notes/synthese.md"
+                        )
+                        doc = _promote_workspace_file_to_docs(
+                            user_id,
+                            path=path_written,
+                            content=body,
+                            title="synthèse",
+                            trusted=not from_web
+                            and not bool(
+                                chain_ctx.get("page_texts")
+                                or chain_ctx.get("pages_meta")
+                            ),
+                        )
+                        if doc.get("ok"):
+                            out["document_id"] = (doc.get("data") or {}).get("id") or doc.get(
+                                "id"
                             )
-                        except Exception:
-                            pass
+                            out["document_title"] = (doc.get("data") or {}).get(
+                                "title"
+                            ) or doc.get("title")
+                            hints.append(
+                                f"Document « {out.get('document_title') or Path(path_written).name} » "
+                                f"dans Docs"
+                                + (
+                                    f" (fichier {path_written})"
+                                    if path_written
+                                    else ""
+                                )
+                            )
+                        else:
+                            hints.append(
+                                f"Fichier workspace : {path_written}"
+                                + (
+                                    f" — {doc.get('error')}"
+                                    if doc.get("error")
+                                    else ""
+                                )
+                            )
             except Exception as exc:
                 out = {"ok": False, "error": str(exc)}
             ok_tool = bool(out.get("ok"))
@@ -1827,10 +2070,14 @@ def format_plan_reply(result: dict) -> str:
     data = result.get("data") or result
     steps = data.get("steps") or []
     plan_id = str(data.get("id") or data.get("plan_id") or "")
+    gate = data.get("gate") if isinstance(data.get("gate"), dict) else {}
+    auto = bool(data.get("auto_executed") or result.get("auto_executed"))
+    statut = str(data.get("statut") or ("executed" if auto else "pending"))
     payload = {
         "plan_id": plan_id,
         "goal": data.get("goal") or "",
         "scenario": data.get("scenario") or "organisation",
+        "statut": statut,
         "steps": [
             {
                 "kind": (s.get("kind") if isinstance(s, dict) else None) or "",
@@ -1841,9 +2088,29 @@ def format_plan_reply(result: dict) -> str:
         ],
     }
     fence = json.dumps(payload, ensure_ascii=False)
-    intro = (
-        f"Plan prêt ({payload['scenario']}) — valide-le ici ou dans la barre Plans."
-    )
+    if auto and statut in {"executed", "running", "accepted"}:
+        hint = ""
+        exec_block = data.get("execution") or result.get("execution") or {}
+        if isinstance(exec_block, dict) and exec_block.get("hint"):
+            hint = f"\n{exec_block['hint']}"
+        intro = f"Plan exécuté ({payload['scenario']}).{hint}"
+    else:
+        why = str(gate.get("reason") or "").strip()
+        if gate.get("destructive"):
+            intro = (
+                f"Plan à valider — action sensible"
+                f"{f' ({why})' if why else ''}."
+            )
+        elif gate.get("doubt"):
+            intro = (
+                f"Plan à valider — doute"
+                f"{f' ({why})' if why else ''}."
+            )
+        else:
+            intro = (
+                f"Plan prêt ({payload['scenario']}) — "
+                "valide-le ici ou dans la barre Plans."
+            )
     return f"{intro}\n\n```hitl-plan\n{fence}\n```"
 
 

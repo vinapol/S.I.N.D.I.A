@@ -22,6 +22,7 @@ ALLOWED_TOOLS = frozenset(
         "agenda_list",
         "mail_list",
         "create_memory",
+        "create_file",
     }
 )
 
@@ -60,7 +61,7 @@ _ID_RE = re.compile(
 SYSTEM_PROMPT = """Planificateur SINDIA. JSON seul, sans markdown :
 {"steps":[{"kind":"...","label":"...","action":{...}}]}
 Actions :
-- {"type":"tool","name":"read_document|read_local_file|web_search|read_page|fill_relations|agenda_list|mail_list|create_memory","args":{}}
+- {"type":"tool","name":"read_document|read_local_file|web_search|read_page|read_site|fill_relations|agenda_list|mail_list|create_memory|create_file","args":{}}
 - {"type":"fill_doc_relations","document_id":"...","filename":"..."}  # champs du doc (emails…) → candidats graphe
 - {"type":"enrich_doc_urls","document_id":"...","filename":"...","max_urls":10}  # fichier/joint → URLs → relations
 - natives: agenda_list, agenda_create, mail_triage_run, mcp_prospect_list, code_plan_write, scaffold_tool, codeur_suivi_list, relations_pending_count, open_panel, explore_sujets, draft_mail, confirm_mail, noop
@@ -70,7 +71,110 @@ Args concrets seulement, ou args vides / intention courte — l'exécuteur compl
 Startups déjà connues: préférer read_page + create_memory (URLs fournies à l'exécution);
 web_search seulement si aucune URL graphe n'est attendue.
 create_memory.content: phrase d'intention courte OK (ex. "résumés produits sites lus").
+Livrables: PAS de PowerPoint/pptx/slides natifs. Pour « noter / powerpoint / présentation » →
+  create_memory + create_file path notes/synthese.md (markdown). Jamais code_plan_write pour ça.
+  Ne dérive jamais le chemin du texte utilisateur / page web.
+code_plan_write / scaffold_tool : UNIQUEMENT si l'objectif est de forger un outil / plan de code.
 """
+
+_CODE_GOAL_RE = re.compile(
+    r"(?i)\b(?:plan\s+de\s+code|forge|scaffold|outil\s+python|creer\s+un\s+outil|"
+    r"cr[eé]e[rs]?\s+(?:moi\s+)?(?:un\s+)?outil|code_plan)\b"
+)
+_SLIDES_RE = re.compile(
+    r"(?i)\b(?:powerpoint|power\s*point|\.pptx|slides?|pr[eé]sentation)\b"
+)
+_NOTE_RE = re.compile(
+    r"(?i)\b(?:note[rs]?|m[eé]morise|synth[eè]se|r[eé]sume|fichier\s+\.md|"
+    r"dans\s+un\s+(?:fichier|doc|document|md))\b"
+)
+
+
+def _notes_path(goal: str = "") -> str:
+    """Chemin fixe sous notes/ — pas de slug dérivé du message (injection / fuite)."""
+    import hashlib
+
+    digest = hashlib.sha256((goal or "synthese").encode("utf-8")).hexdigest()[:10]
+    return f"notes/synthese_{digest}.md"
+
+
+def repair_plan_steps(goal: str, steps: list[dict]) -> list[dict]:
+    """Corrige les livrables impossibles (ex. PowerPoint → markdown + mémoire).
+
+    Empêche ``code_plan_write`` d'être utilisé comme faux PowerPoint.
+    """
+    g = goal or ""
+    if not steps:
+        return steps
+    wants_slides = bool(_SLIDES_RE.search(g) or _NOTE_RE.search(g))
+    code_goal = bool(_CODE_GOAL_RE.search(g))
+    out: list[dict] = []
+    remapped = False
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        action = step.get("action") if isinstance(step.get("action"), dict) else {}
+        atype = str(action.get("type") or "").strip()
+        if atype in {"code_plan_write", "scaffold_tool"} and (
+            wants_slides or not code_goal
+        ):
+            remapped = True
+            continue
+        tool = str(action.get("name") or "").strip().casefold()
+        if atype == "tool" and tool in {"powerpoint", "pptx", "make_pptx", "slides"}:
+            remapped = True
+            continue
+        out.append(step)
+
+    if remapped or (wants_slides and not any(
+        (s.get("action") or {}).get("name") == "create_file"
+        or (s.get("action") or {}).get("type") == "create_file"
+        for s in out
+        if isinstance(s, dict)
+    )):
+        # Ajouter mémoire + fichier md si demande de noter / slides
+        if wants_slides or remapped:
+            has_mem = any(
+                (s.get("action") or {}).get("name") == "create_memory"
+                for s in out
+                if isinstance(s, dict)
+            )
+            if not has_mem:
+                out.append(
+                    {
+                        "kind": "create_memory",
+                        "label": "Mémoriser la synthèse",
+                        "action": {
+                            "type": "tool",
+                            "name": "create_memory",
+                            "args": {
+                                "content": "synthèse de la recherche",
+                                "tags": ["web", "notes"],
+                            },
+                        },
+                    }
+                )
+            has_file = any(
+                (s.get("action") or {}).get("name") == "create_file"
+                for s in out
+                if isinstance(s, dict)
+            )
+            if not has_file:
+                out.append(
+                    {
+                        "kind": "create_file",
+                        "label": "Écrire la synthèse en Markdown (pas de PowerPoint natif)",
+                        "action": {
+                            "type": "tool",
+                            "name": "create_file",
+                            "args": {
+                                "path": _notes_path(g),
+                                "content": "synthèse à compléter depuis la recherche",
+                            },
+                        },
+                    }
+                )
+    return validate_steps(out)
 
 def parse_doc_hints(goal: str, doc_hints: dict[str, Any] | None = None) -> dict[str, Any]:
     """Extrait document_id / filename depuis hints ou marqueurs [joint:]."""
@@ -297,6 +401,8 @@ def generate_plan_steps(
                 )
             else:
                 steps = _llm_once(user_id, goal, hints)
+            if steps:
+                steps = repair_plan_steps(goal, steps)
             if steps:
                 return {
                     "ok": True,

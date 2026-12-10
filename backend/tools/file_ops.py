@@ -2,10 +2,13 @@
 
 Périmètre : racines allowlistées seulement (projet code actif,
 ``SINDIA_WORKSPACES`` ou ``SINDIA_DATA_DIR/workspaces``, et
-``SINDIA_FILE_ROOTS``). ``Path.resolve`` puis contrôle d'inclusion ;
-un lien qui sort de la racine est refusé. Les secrets (``.env*``,
-``auth_secret``, ``*token*``, ``~/.ssh``, ``~/.config``) sont refusés
-même à l'intérieur d'une racine. ``backend/data`` hors workspaces aussi.
+``SINDIA_FILE_ROOTS``). Pas de lecture de ``~/Téléchargements`` /
+``~/Downloads`` (secrets, relevés, `.env` / `.pem`).
+
+``Path.resolve`` puis contrôle d'inclusion ; un lien qui sort de la
+racine est refusé. Les secrets (``.env*``, ``auth_secret``, ``*token*``,
+``~/.ssh``, ``~/.config``) sont refusés même à l'intérieur d'une racine.
+``backend/data`` hors workspaces aussi.
 """
 
 from __future__ import annotations
@@ -46,7 +49,18 @@ _SECRET_FILENAMES = {
     "mcp_servers.json",
     "mcp_catalog.json",
 }
-_SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3"}
+_SECRET_SUFFIXES = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".sqlite",
+    ".sqlite3",
+    ".env",
+    ".asc",
+    ".gpg",
+    ".kdbx",
+}
 _FORBIDDEN_PREFIXES = ("/proc", "/sys", "/dev")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _BROAD_ROOTS = {
@@ -186,6 +200,11 @@ def _allowed_roots(user_id: str | None) -> list[Path]:
         if not _too_broad(extra) and not _forbidden_prefix(extra):
             roots.append(extra)
     return roots
+
+
+def _read_roots(user_id: str | None) -> list[Path]:
+    """Racines pour lecture = mêmes racines d'écriture (pas Downloads)."""
+    return _allowed_roots(user_id)
 
 
 def _resolve(path: str, user_id: str | None = None) -> Path:
@@ -408,7 +427,8 @@ def write_checked(user_id: str, path: Path, content: str) -> str | None:
 def read_checked(user_id: str, path: Path) -> tuple[str | None, str | None]:
     """(texte, None) ou (None, erreur). Fichier absent → ('', None) si le chemin est autorisé."""
     try:
-        err = _guard(path, user_id)
+        roots = _read_roots(user_id)
+        err = _guard(path, user_id, roots)
     except (OSError, ValueError):
         return None, "chemin invalide"
     if err:
@@ -419,7 +439,7 @@ def read_checked(user_id: str, path: Path) -> tuple[str | None, str | None]:
         return "", None
     if path.is_dir():
         return None, "cible = dossier"
-    open_err, fd = _open_checked(path, os.O_RDONLY, user_id)
+    open_err, fd = _open_checked(path, os.O_RDONLY, user_id, roots)
     if open_err or fd is None:
         return None, open_err or "lecture refusée"
     try:
@@ -429,16 +449,43 @@ def read_checked(user_id: str, path: Path) -> tuple[str | None, str | None]:
         return None, f"lecture échouée : {exc}"
 
 
+def _spreadsheet_text(path: Path, cap: int) -> str | None:
+    """Texte extrait d'un tableur, ou None si ce n'est pas un tableur lisible."""
+    lower = path.name.casefold()
+    if not lower.endswith((".xlsx", ".xlsm")):
+        return None
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(path, read_only=True, data_only=True)
+        ws = wb.active
+        lines: list[str] = []
+        for i, row in enumerate(ws.iter_rows(values_only=True)):
+            if i >= 80:
+                break
+            cells = [str(c).strip() if c is not None else "" for c in row]
+            if any(cells):
+                lines.append(" | ".join(cells))
+        wb.close()
+        text = "\n".join(lines).strip()
+        return text[:cap] if text else ""
+    except Exception as exc:
+        return f"[Tableur non lisible: {exc}]"
+
+
 def read_local_file(
     user_id: str,
     path: str,
     max_chars: int = 0,
 ) -> dict[str, Any]:
-    """Fichier texte → { ok, path, name, chars, data: [{path, name, text}] }."""
+    """Fichier texte / tableur → { ok, path, chars, data: [{path, name, text}] }.
+
+    Lecture limitée aux racines allowlistées (pas Downloads / Téléchargements).
+    """
     if path and "\x00" in path:
         return {"ok": False, "error": "chemin invalide", "path": path}
     try:
-        roots = _allowed_roots(user_id)
+        roots = _read_roots(user_id)
         p = _resolve(path, user_id=user_id)
     except (OSError, ValueError):
         return {"ok": False, "error": "chemin invalide", "path": path}
@@ -451,6 +498,25 @@ def read_local_file(
         return {"ok": False, "error": "fichier introuvable", "path": str(p)}
     if p.is_dir():
         return {"ok": False, "error": "cible = dossier (utilise list_files)", "path": str(p)}
+
+    cap = max_chars or _max_read_chars()
+    sheet = _spreadsheet_text(p, cap)
+    if sheet is not None:
+        # Garde chemin (pas de symlink) puis parse tableur.
+        err, fd = _open_checked(p, os.O_RDONLY, user_id, roots)
+        if err or fd is None:
+            return {"ok": False, "error": err or "lecture refusée", "path": str(p)}
+        os.close(fd)
+        if len(sheet) < 1:
+            return {"ok": False, "error": "fichier vide", "path": str(p)}
+        return {
+            "ok": True,
+            "user_id": user_id,
+            "path": str(p),
+            "chars": len(sheet),
+            "data": [{"path": str(p), "name": p.name, "text": sheet}],
+        }
+
     err, fd = _open_checked(p, os.O_RDONLY, user_id, roots)
     if err or fd is None:
         return {"ok": False, "error": err or "lecture refusée", "path": str(p)}
@@ -459,7 +525,6 @@ def read_local_file(
             raw = f.read()
     except OSError as e:
         return {"ok": False, "error": f"lecture échouée : {e}", "path": str(p)}
-    cap = max_chars or _max_read_chars()
     text = raw[:cap]
     if len(text) < 1:
         return {"ok": False, "error": "fichier vide", "path": str(p)}
