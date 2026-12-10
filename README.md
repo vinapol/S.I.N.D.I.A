@@ -2,6 +2,14 @@
 
 **Symbolique Inference Network Deterministic Intelligence Assistant**
 
+**Langues :** [Français](#français) · [English](#english)
+
+---
+
+<a id="français"></a>
+
+## Français
+
 Assistant local : le LLM comprend, une couche **déterministe** (ensembles / relations) route et déduit, les **tools** exécutent, la **mémoire** ancre (SQL, RAG, Neo4j).
 
 > Hub : [Chatbot Architectures Showcase](https://github.com/vinapol/chatbot-architectures-showcase)
@@ -18,7 +26,7 @@ Mémoire (Postgres · RAG · médias · Neo4j)
 
 ---
 
-## Prérequis
+### Prérequis
 
 - Docker + Docker Compose (recommandé pour la stack de données)
 - Optionnel : Podman + paquet `podman-compose` (voir note Podman ci-dessous)
@@ -39,7 +47,7 @@ ollama pull moondream
 
 ---
 
-## Installation
+### Installation
 
 Les commandes se lancent depuis la **racine du dépôt** (`sindia/` — là où se
 trouvent `Makefile` et `docker-compose.yml`) :
@@ -54,7 +62,7 @@ make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
 `AUTH_BOOTSTRAP_PASSWORD`, `REDIS_PASSWORD` et `QDRANT_API_KEY`. Un `.env`
 existant n'est jamais écrasé (volumes / mots de passe Postgres·Neo4j inchangés).
 
-### Podman et volumes
+#### Podman et volumes
 
 Par défaut, `make` préfère **Docker** (`ENGINE` / `COMPOSE` auto-détectés ;
 surcharge : `ENGINE=podman` ou `COMPOSE="podman compose"`). Les volumes Docker
@@ -82,7 +90,7 @@ Personnalise ensuite `backend/.env` (et `frontend/.env.local` si besoin) :
 Les valeurs avec espaces dans `.env` doivent être **entre guillemets**.  
 Les `.env` locaux, `data/`, tokens et `mcp_servers.json` sont gitignorés.
 
-### Sécurité locale (bind + secrets)
+#### Sécurité locale (bind + secrets)
 
 - Ports Compose publiés sur **`127.0.0.1`** par défaut (`SINDIA_BIND_ADDR`).
 - API / Vite : **`127.0.0.1`** par défaut. Opt-in LAN : `make backend SINDIA_BIND_LAN=1`
@@ -110,7 +118,7 @@ make down
 make up
 ```
 
-### Après un pull
+#### Après un pull
 
 Après un `git pull`, vérifie les nouvelles clés d'environnement sans toucher aux
 valeurs secrètes :
@@ -131,7 +139,7 @@ Recopie manuellement les clés manquantes depuis `backend/.env.example` vers
 
 ---
 
-## Lancer
+### Lancer
 
 ```bash
 make backend        # API  → http://127.0.0.1:8000
@@ -170,7 +178,7 @@ cd backend && PYTHONPATH=. ../.venv/bin/python scripts/seed_graph.py
 
 ---
 
-## Mobile (Expo)
+### Mobile (Expo)
 
 App Expo **SDK 58** (`mobile/`, versionné dans le dépôt).
 
@@ -199,7 +207,7 @@ besoin de `BACKEND_CORS_DEV=1`.
 
 ---
 
-## IDE sandbox (image locale)
+### IDE sandbox (image locale)
 
 Bac à sable code via Podman (`IDE_ENABLED`, `IDE_BACKEND=podman|auto`). L'image
 `sindia-ide-base` est **construite en local seulement** (aucun push registre) :
@@ -217,7 +225,230 @@ Spec : `backend/ide/ide.spec.json`. Toolchains rust/go/java : hors périmètre d
 
 ---
 
-## Documentation
+### Documentation
 
 S.I.N.D.I.A est aujourd'hui **cliente** MCP (`backend/tools/mcp_client.py`, routes `/mcp/servers`).
 La note [docs/mcp.md](docs/mcp.md) décrit un **serveur** MCP encore à construire : JARVIS, FRIDAY, EDITH, Ultron et Vision pourraient lui **apprendre** des choses (contexte filtré, leçons en attente validées par Moïse). Ils n'agissent ni à sa place, ni par son intermédiaire.
+
+---
+
+<a id="english"></a>
+
+## English
+
+Local assistant: the LLM understands, a **deterministic** layer (sets / relations) routes and deduces, **tools** execute, **memory** anchors (SQL, RAG, Neo4j).
+
+> Hub: [Chatbot Architectures Showcase](https://github.com/vinapol/chatbot-architectures-showcase)
+
+```
+Input (LLM + vision)
+        ↓
+Determinism (sets · relations · routing)
+        ↓
+Tools (code · compute · PDF · …)
+        ↓
+Memory (Postgres · RAG · media · Neo4j)
+```
+
+---
+
+### Prerequisites
+
+- Docker + Docker Compose (recommended for the data stack)
+- Optional: Podman + `podman-compose` package (see Podman note below)
+- Python 3.12+
+- Node.js 20+
+- [Ollama](https://ollama.com) running locally (outside Compose)
+- (optional IDE) rootless [Podman](https://podman.io) for `make ide-image`
+
+Useful models:
+
+```bash
+ollama pull qwen2.5:3b
+ollama pull qwen2.5-coder:7b
+ollama pull nomic-embed-text
+# optional vision
+ollama pull moondream
+```
+
+---
+
+### Installation
+
+Run commands from the **repository root** (`sindia/` — where `Makefile` and
+`docker-compose.yml` live):
+
+```bash
+cd sindia           # S.I.N.D.I.A. repo root (not a subdirectory)
+make setup          # venv + Python deps + npm + .env from .env.example
+make up             # Postgres, Qdrant, Neo4j, Redis (bind 127.0.0.1)
+```
+
+`make env` creates `backend/.env` **only if it is missing**: random secrets for
+`AUTH_BOOTSTRAP_PASSWORD`, `REDIS_PASSWORD`, and `QDRANT_API_KEY`. An existing
+`.env` is never overwritten (Postgres·Neo4j volumes / passwords stay as-is).
+
+#### Podman and volumes
+
+By default, `make` prefers **Docker** (`ENGINE` / `COMPOSE` auto-detected;
+override: `ENGINE=podman` or `COMPOSE="podman compose"`). Docker volumes are
+**not visible** to Podman: no migration — keep the data stack on Docker. The IDE
+sandbox uses Podman **independently** of the Compose stack. For `podman compose`,
+install the `podman-compose` package (Debian/Ubuntu: `sudo apt install podman-compose`).
+Diagnostics: `make stack-status`.
+
+Then customize `backend/.env` (and `frontend/.env.local` if needed):
+
+| Variable | Role |
+|----------|------|
+| `DEFAULT_USER_ID` | Memory / media partition |
+| `OWNER_DISPLAY_NAME` | Persona vocative |
+| `AUTH_BOOTSTRAP_*` | Initial account when auth is enabled |
+| `VITE_DEFAULT_USER_ID` | Same id on the UI (`frontend/.env.local`) |
+| `SINDIA_BIND_ADDR` | Docker port bind (default `127.0.0.1`) |
+| `REDIS_PASSWORD` | If set: Redis `requirepass` + clients |
+| `QDRANT_API_KEY` | If set: Qdrant API key + client |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` | Compose Postgres (default `sindia` / `sindia`) |
+| `NEO4J_PASSWORD` | Compose Neo4j (default `sindia`) |
+| `SINDIA_ALLOW_INSECURE` | Explicit bypass of the startup guard |
+
+Values with spaces in `.env` must be **quoted**.  
+Local `.env` files, `data/`, tokens, and `mcp_servers.json` are gitignored.
+
+#### Local security (bind + secrets)
+
+- Compose ports published on **`127.0.0.1`** by default (`SINDIA_BIND_ADDR`).
+- API / Vite: **`127.0.0.1`** by default. LAN opt-in: `make backend SINDIA_BIND_LAN=1`
+  (or `HOST=0.0.0.0`).
+- Off loopback (`SINDIA_BIND_ADDR` / `SINDIA_HOST`): `AUTH_ENABLED=0`, bootstrap
+  `change-me-now`, or default Postgres/Neo4j/Redis passwords → startup refused
+  (unless `SINDIA_ALLOW_INSECURE=1`).
+- **Existing `.env`**: `make bootstrap-env` does not overwrite it. Rotate passwords
+  (`POSTGRES_PASSWORD`, `NEO4J_PASSWORD`, `REDIS_PASSWORD`,
+  `AUTH_BOOTSTRAP_PASSWORD`) if the install predates hardening — a Docker volume
+  keeps the old secret until you change it on the service side.
+- Redis / Qdrant: auth **only** when the matching variable is set
+  (existing installs without a secret keep working).
+
+Enable Redis / Qdrant auth on an existing install:
+
+```bash
+# 1. Generate and add to backend/.env
+# REDIS_PASSWORD=$(openssl rand -hex 16)
+# QDRANT_API_KEY=$(openssl rand -hex 24)
+# REDIS_URL=redis://:${REDIS_PASSWORD}@127.0.0.1:6380/0
+
+# 2. Recreate the related services (keeps volumes)
+make down
+make up
+```
+
+#### After a pull
+
+After `git pull`, check for new environment keys without touching secret values:
+
+```bash
+make env-diff   # key names in backend/.env.example missing from backend/.env
+```
+
+Copy missing keys manually from `backend/.env.example` into `backend/.env`
+(never commit `.env`). Recent notes:
+
+- `HITL_AUTO_ACCEPT=0` and `WORLD_PREDICT_ACTIVE=0` — **defaults changed**; existing
+  installs must set them explicitly to `0` if still at `1`
+- `SELF_IMPROVE_*` — kill switch and self-improve budgets (off by default)
+- `IDE_*` — IDE sandbox (disabled by default)
+- `PLAN_NEXT_AUTO_REMEMBER` — auto-remember plans
+- `LEVEL2_ENABLED` was **removed** — do not add it back
+
+---
+
+### Run
+
+```bash
+make backend        # API  → http://127.0.0.1:8000
+make frontend       # UI   → http://127.0.0.1:5175
+# or explore targets (stack already up):
+make help           # list of targets
+```
+
+| Service | Port | Default bind |
+|---------|------|--------------|
+| API | `8000` | `127.0.0.1` |
+| Frontend | `5175` | `127.0.0.1` |
+| Postgres | `5433` | `127.0.0.1` |
+| Qdrant | `6335` | `127.0.0.1` |
+| Neo4j | `7474` / `7687` | `127.0.0.1` |
+| Redis | `6380` | `127.0.0.1` |
+
+Browsers with credentials are allowed only for Vite on port `5175`
+(`localhost` and `127.0.0.1`) and Tauri 2 origins
+(`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`).
+A frontend on `5176`, or Expo web (`http://localhost:8081`), requires
+`BACKEND_CORS_DEV=1` (or `true`) in `backend/.env`, then an API restart.
+Details and extra origins: `backend/.env.example` (`BACKEND_CORS_ORIGINS`).
+
+Symbolic engine: Python by default (`INFER_BACKEND=python`). `clingo`
+reproduces the same closure and accepts rules with variables. Details:
+`backend/core/MODELE_SYMBOLIQUE_ASP.md`.
+
+Graph / memory seed (optional, generic ontology):
+
+```bash
+cd backend && PYTHONPATH=. ../.venv/bin/python scripts/seed_graph.py
+# if seed_profile.local.py exists → local profile; else public demo
+```
+
+---
+
+### Mobile (Expo)
+
+Expo app **SDK 58** (`mobile/`, versioned in the repo).
+
+An iPhone reaching the API on the LAN needs an explicit bind + real auth:
+
+```bash
+# 1. Auth on + password ≠ change-me-now in backend/.env
+# 2. API exposed on the LAN
+make backend SINDIA_BIND_LAN=1
+
+# 3. Then mobile
+make mobile-env   # detect LAN IPv4 → EXPO_PUBLIC_API_BASE in mobile/.env
+make mobile       # mobile-env then expo start --lan
+```
+
+| Target | `EXPO_PUBLIC_API_BASE` |
+|--------|------------------------|
+| Real phone (same Wi‑Fi) | `http://<LAN-IP>:8000` via `make mobile-env` |
+| Android emulator | `http://10.0.2.2:8000` (host localhost alias) |
+
+Auth: `EXPO_PUBLIC_AUTH_USER` / `EXPO_PUBLIC_AUTH_PASSWORD` (and `EXPO_PUBLIC_DEFAULT_USER_ID`) in `mobile/.env` — see `mobile/.env.example`. On the LAN, the API listens on `0.0.0.0` only after `make backend SINDIA_BIND_LAN=1`.
+
+The native app does not send an `Origin`: CORS does not apply. Expo web
+(`expo start` then w, origin `http://localhost:8081`) does, and needs
+`BACKEND_CORS_DEV=1`.
+
+---
+
+### IDE sandbox (local image)
+
+Code sandbox via Podman (`IDE_ENABLED`, `IDE_BACKEND=podman|auto`). The
+`sindia-ide-base` image is **built locally only** (no registry push):
+
+```bash
+# Debian bookworm-slim base pinned by digest (see backend/ide/image/Containerfile)
+podman pull docker.io/library/debian:bookworm-slim   # once, if missing
+make ide-image          # tag sindia-ide-base:0.1.0 (+ :latest), 2.5 GiB cap
+make ide-image-check    # pytest spec + size check without rebuild
+```
+
+In `backend/.env`: `IDE_IMAGE=localhost/sindia-ide-base:0.1.0` (see `.env.example`).
+IDE `podman run` uses `--pull=never`; unqualified short-names are rejected.
+Spec: `backend/ide/ide.spec.json`. rust/go/java toolchains: out of scope for this base.
+
+---
+
+### Documentation
+
+S.I.N.D.I.A is currently an MCP **client** (`backend/tools/mcp_client.py`, `/mcp/servers` routes).
+The note [docs/mcp.md](docs/mcp.md) describes an MCP **server** still to build: JARVIS, FRIDAY, EDITH, Ultron, and Vision could **teach** it things (filtered context, pending lessons validated by Moïse). They neither act in its place nor through it.
